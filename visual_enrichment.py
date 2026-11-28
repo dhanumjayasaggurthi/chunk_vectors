@@ -285,7 +285,7 @@ def validate_response(raw,prepared,config,*,corrective=False):
     return result
 
 
-def call_prepared(prepared,config,*,reserve,corrective=False):
+def call_prepared(prepared,config,*,reserve,corrective=False,session=None,metrics=None):
     """One provider attempt; caller supplies quota reservation and retry policy.
 
     Must not be scheduled before the endpoint and transmission are approved.
@@ -306,12 +306,19 @@ def call_prepared(prepared,config,*,reserve,corrective=False):
         payload[0]["content"]+="\nContract recovery:\n"+CORRECTION
     from azure_client import call_visual_structured
     reserve(prepared["request_id"],len(_json_bytes(payload))+len(_json_bytes(schema)),cfg["max_output_tokens"])
-    raw,usage=call_visual_structured(payload,schema,section=cfg["section"],
-                                    deployment=cfg["deployment"],model=cfg["model"],
-                                    token_parameter=cfg["token_parameter"],
-                                    max_output_tokens=cfg["max_output_tokens"],
-                                    temperature=cfg["temperature"],
-                                    timeout_seconds=cfg["timeout_seconds"])
+    tick=time.monotonic()
+    try:
+        raw,usage=call_visual_structured(payload,schema,section=cfg["section"],
+                                        deployment=cfg["deployment"],model=cfg["model"],
+                                        token_parameter=cfg["token_parameter"],
+                                        max_output_tokens=cfg["max_output_tokens"],
+                                        temperature=cfg["temperature"],
+                                        timeout_seconds=cfg["timeout_seconds"],
+                                        **({"session":session} if session is not None else {}))
+    finally:
+        if metrics is not None:
+            metrics["provider_seconds"]=metrics.get("provider_seconds",0)+time.monotonic()-tick
+            metrics["provider_calls"]=metrics.get("provider_calls",0)+1
     result=validate_response(raw,prepared,cfg,corrective=corrective)
     result["usage"]=usage
     return result
@@ -491,18 +498,29 @@ def _read_cached(path,prepared,config):
     return result
 
 
-def _execute_page(root,prepared,config,cfg,quota,locks):
+def _execute_page(root,prepared,config,cfg,quota,locks,*,session=None,metrics=None):
     rid=prepared["request_id"]
     lock=locks[int(rid[:8],16)%len(locks)]
     path=_cache_path(root,prepared)
+    tick=time.monotonic()
     with lock:
+        if metrics is not None:
+            metrics["cache_lock_wait_seconds"]=time.monotonic()-tick
         if path.exists():
             checked=_read_cached(path,prepared,config)
             return {"status":"SKIPPED_VERIFIED","request_id":rid,"provider_attempts":0,"verified_result":checked}
+        def reserve(*args):
+            started=time.monotonic()
+            try:
+                quota.reserve(*args)
+            finally:
+                if metrics is not None:
+                    metrics["quota_wait_seconds"]=metrics.get("quota_wait_seconds",0)+time.monotonic()-started
         corrective=False
         for attempt in range(1,cfg["max_attempts"]+1):
             try:
-                result=call_prepared(prepared,config,reserve=quota.reserve,corrective=corrective)
+                result=call_prepared(prepared,config,reserve=reserve,corrective=corrective,
+                                     session=session,metrics=metrics)
             except VisualObservationContractError:
                 # One transition to corrective mode, within the same quota and
                 # attempt budget. A second invalid response is terminal.
@@ -611,26 +629,18 @@ def probe_page(root,capture_id,number,*,visual_settings,config,execution,apply=F
     return report
 
 
-def run_pages(root,pages,*,visual_settings,config,execution,include_result=False,quota=None,
-              document_pages=None):
-    """Bounded page enrichment for caller-selected (capture_id, physical_page).
+@contextlib.contextmanager
+def visual_runtime(root,*,visual_settings,config,execution,quota=None,stopped=None):
+    """One process-reader pool, one network pool and quota per coordinator.
 
-    One local coordinator, one shared process pool for PyMuPDF, concurrent
-    network workers. Results are stored beside existing evidence, not in new
-    tables. Each yielded outcome is small; caller owns scheduling/reconciliation.
-    Failures are explicit outcomes, never successful completion.
-
-    The standalone caller is limited by max_pages. The production document
-    coordinator can provide its already-selected physical page count instead:
-    the old coordinator processed every one of those pages in separate
-    max_pages windows, repeatedly spawning pools. The worker bound, quota,
-    cache identity, and source selection do not change.
+    Global admission bounds outstanding futures, not merely active threads.
+    Sessions are thread-owned and closed only after all admitted work drains.
+    The root lease excludes other local coordinators. This is operational
+    scheduling only: prepared request identity and cache validation are unchanged.
     """
+    import requests
     cfg_model=settings(config)
     cfg=execution_settings(execution,cfg_model)
-    if document_pages is not None and (type(document_pages) is not int or document_pages<1):
-        raise ValueError("Invalid selected document page count")
-    page_limit=cfg["max_pages"] if document_pages is None else document_pages
     vs=_settings(visual_settings)
     root=Path(root).resolve(strict=True)
     if not root.is_dir():
@@ -640,46 +650,114 @@ def run_pages(root,pages,*,visual_settings,config,execution,include_result=False
     if not cfg_model["authorized_provider"]:
         raise PermissionError("Explicit provider transmission authorization required")
     quota=quota if quota is not None else LocalQuota(cfg)
-    locks=[threading.Lock() for _ in range(cfg["workers"])]
+    # Separate request-key lock striping from the network worker count.
+    # Duplicate IDs still serialize; unrelated requests collide much less often.
+    locks=[threading.Lock() for _ in range(256)]
+    slots=threading.BoundedSemaphore(cfg["workers"])
+    local=threading.local()
+    sessions=[]
+    session_lock=threading.Lock()
     with _local_run_lock(root):
-        with concurrent.futures.ProcessPoolExecutor(
-                max_workers=cfg["read_workers"],
-                mp_context=multiprocessing.get_context("spawn")) as readers:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=cfg["workers"]) as network:
-                def work(cid,number):
-                    prepared=readers.submit(prepare_page,root,cid,number,
-                                            visual_settings=vs,config=cfg_model).result()
-                    return _execute_page(root,prepared,cfg_model,cfg,quota,locks)
-                pending={}
-                iterator=iter(pages)
-                submitted=0
-                exhausted=False
-                while pending or not exhausted:
-                    while not exhausted and len(pending)<cfg["workers"]:
-                        if submitted>=page_limit:
-                            exhausted=True
-                            break
+        try:
+            with concurrent.futures.ProcessPoolExecutor(
+                    max_workers=cfg["read_workers"],
+                    mp_context=multiprocessing.get_context("spawn")) as readers:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=cfg["workers"]) as network:
+                    def work(cid,number):
+                        metrics={}
                         try:
-                            cid,number=next(iterator)
-                        except StopIteration:
-                            exhausted=True
-                            break
-                        _hash_id(cid)
-                        _full_range(number,number)
-                        future=network.submit(work,cid,number)
-                        pending[future]=(cid,number)
-                        submitted+=1
-                    if not pending:
-                        break
-                    done,_=concurrent.futures.wait(pending,return_when=concurrent.futures.FIRST_COMPLETED)
-                    for future in done:
-                        cid,number=pending.pop(future)
-                        try:
-                            outcome=future.result()
+                            if stopped is not None and stopped.is_set():
+                                raise RuntimeError("Visual coordinator stopped")
+                            tick=time.monotonic()
+                            try:
+                                prepared=readers.submit(prepare_page,root,cid,number,
+                                                        visual_settings=vs,config=cfg_model).result()
+                            finally:
+                                metrics["prepare_seconds"]=time.monotonic()-tick
+                            if stopped is not None and stopped.is_set():
+                                raise RuntimeError("Visual coordinator stopped")
+                            if not hasattr(local,"session"):
+                                local.session=requests.Session()
+                                with session_lock:
+                                    sessions.append(local.session)
+                            outcome=_execute_page(root,prepared,cfg_model,cfg,quota,locks,
+                                                  session=local.session,metrics=metrics)
                         except Exception as exc:
-                            # Do not include provider response bodies or source text.
                             outcome={"status":"FAILED","error_type":type(exc).__name__,
                                      "error_code":safe_failure_code(exc)}
-                        if not include_result:
-                            outcome.pop("verified_result",None)
-                        yield {"capture_id":cid,"source_page":number,**outcome}
+                        return {**outcome,"runtime_metrics":metrics}
+
+                    def submit(cid,number):
+                        slots.acquire()
+                        try:
+                            future=network.submit(work,cid,number)
+                        except BaseException:
+                            slots.release()
+                            raise
+                        future.add_done_callback(lambda _:slots.release())
+                        return future
+                    yield {"root":root,"model":cfg_model,"execution":cfg,"visual_settings":vs,
+                           "quota":quota,"submit":submit,"stopped":stopped}
+        finally:
+            for session in sessions:
+                session.close()
+
+
+def run_pages(root,pages,*,visual_settings,config,execution,include_result=False,quota=None,
+              document_pages=None,runtime=None):
+    """Bounded standalone or shared page enrichment; no semantic change.
+
+    The standalone limit remains max_pages. Production provides the complete
+    selected count. A shared runtime is owned by the document coordinator;
+    each generator drains only its own admitted futures on close.
+    """
+    cfg_model=settings(config)
+    cfg=execution_settings(execution,cfg_model)
+    if document_pages is not None and (type(document_pages) is not int or document_pages<1):
+        raise ValueError("Invalid selected document page count")
+    page_limit=cfg["max_pages"] if document_pages is None else document_pages
+    owner=(visual_runtime(root,visual_settings=visual_settings,config=cfg_model,
+                          execution=cfg,quota=quota) if runtime is None
+           else contextlib.nullcontext(runtime))
+    with owner as active:
+        if (active["root"]!=Path(root).resolve(strict=True) or active["model"]!=cfg_model
+                or active["execution"]!=cfg or active["visual_settings"]!=_settings(visual_settings)
+                or (quota is not None and active["quota"] is not quota)):
+            raise ValueError("Shared visual runtime configuration mismatch")
+        pending={}
+        iterator=iter(pages)
+        submitted=0
+        exhausted=False
+        stopped=active["stopped"]
+        try:
+            while pending or not exhausted:
+                while not exhausted and len(pending)<cfg["workers"]:
+                    if submitted>=page_limit or (stopped is not None and stopped.is_set()):
+                        exhausted=True
+                        break
+                    try:
+                        cid,number=next(iterator)
+                    except StopIteration:
+                        exhausted=True
+                        break
+                    _hash_id(cid)
+                    _full_range(number,number)
+                    future=active["submit"](cid,number)
+                    pending[future]=(cid,number)
+                    submitted+=1
+                if not pending:
+                    break
+                done,_=concurrent.futures.wait(pending,return_when=concurrent.futures.FIRST_COMPLETED)
+                for future in done:
+                    cid,number=pending.pop(future)
+                    outcome=future.result()
+                    if not include_result:
+                        outcome.pop("verified_result",None)
+                    yield {"capture_id":cid,"source_page":number,**outcome}
+        finally:
+            # On a document failure do not abandon readers/network calls that
+            # still depend on this document's evidence. Other docs can proceed.
+            for future in pending:
+                future.cancel()
+            if pending:
+                concurrent.futures.wait(pending)

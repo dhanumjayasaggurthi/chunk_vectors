@@ -133,6 +133,7 @@ def resolve_configuration(path="config.ini"):
     if not 1<=finish_workers<=8:
         raise ValueError("finish_workers must be 1..8")
     limits["finish_workers"]=finish_workers
+    limits["shared_visual_runtime"]=dep.getboolean("shared_visual_runtime",fallback=False)
     if retrieval["embedding"]["enabled"] is not False:
         raise ValueError("Deployment policy embedding.enabled must remain false; use explicit embed command")
     vision=None
@@ -186,7 +187,8 @@ def plan(d):
             "native_table_prepass_qualified_runtime":__import__("native_table_prepass").qualified_runtime(),
             "retrieval_profile_hash":d["retrieval"]["_fingerprint"],
             "workers_max":d["batch"]["workers"],
-            "finish_documents_max":d["limits"].get("finish_workers",1),"writes":False,
+            "finish_documents_max":d["limits"].get("finish_workers",1),
+            "shared_visual_runtime":d["limits"].get("shared_visual_runtime",False),"writes":False,
             "cloud_calls":False}
 
 
@@ -388,7 +390,7 @@ def finish_captured(d,receipt,*,records=None,admit=None):
     from collections import Counter
     import deferred_ocr as ocr
     from reuse_materialize import run_one,run_docx,verify_output
-    from visual_enrichment import run_pages,LocalQuota,safe_failure_code
+    from visual_enrichment import run_pages,LocalQuota,safe_failure_code,visual_runtime
     p,q=d["capture"],d["retrieval"]
     quota=LocalQuota(d["visual_llm"][1]) if d["visual_llm"] else None
     names=verify_output(q)
@@ -411,14 +413,19 @@ def finish_captured(d,receipt,*,records=None,admit=None):
         admit=_enrichment_admission(d["batch"])
     stopped=threading.Event()
     systemic={"HTTP_401","HTTP_403","HTTP_404","MODEL_DEPLOYMENT_MISMATCH"}
-    ocr_gate,visual_gate,materialize_gate=(threading.Lock() for _ in range(3))
+    shared_visual=bool(d["limits"].get("shared_visual_runtime",False) and d["visual_llm"])
+    runtime=None
+    ocr_gate,materialize_gate=threading.Lock(),threading.Lock()
+    visual_gate=threading.BoundedSemaphore(workers) if shared_visual else threading.Lock()
 
     class _FinishStopped(Exception):
         pass
 
     @contextlib.contextmanager
-    def stage_gate(gate):
+    def stage_gate(gate,doc,stage):
+        tick=time.monotonic()
         with gate:
+            entered=time.monotonic()
             if stopped.is_set():
                 raise _FinishStopped()
             try:
@@ -427,6 +434,9 @@ def finish_captured(d,receipt,*,records=None,admit=None):
                 if gate is visual_gate and safe_failure_code(exc) in systemic:
                     stopped.set()
                 raise
+            finally:
+                log.info("finish doc=%s stage_gate=%s wait_seconds=%.3f service_seconds=%.3f",
+                         doc[:12],stage,entered-tick,time.monotonic()-entered)
 
     def finish_one(row):
         doc=row["doc_id"]
@@ -439,13 +449,13 @@ def finish_captured(d,receipt,*,records=None,admit=None):
                 return "NOT_ADMITTED_SYSTEMIC"
             if row["format"]=="docx":
                 stage="docx_materialize"
-                with stage_gate(materialize_gate):
+                with stage_gate(materialize_gate,doc,stage):
                     result=run_docx(d["evidence"],row["capture_id"],q,config=d["docx"],
                                     doc_id=doc,file_name=row["file_name"],allow_logical_locators=True,translator=translator)
             else:
                 stage="ocr_discovery"
                 tick=time.monotonic()
-                with stage_gate(ocr_gate):
+                with stage_gate(ocr_gate,doc,stage):
                     discovered=ocr.enqueue(p,doc_id=doc,max_docs=1,apply=True)
                     log.info("finish doc=%s stage=%s candidates=%s inserted=%s elapsed=%.2fs",
                              doc[:12],stage,discovered["candidates"],discovered["inserted"],time.monotonic()-tick)
@@ -469,25 +479,30 @@ def finish_captured(d,receipt,*,records=None,admit=None):
                 stage="visual_llm"
                 tick=time.monotonic()
                 if visual_pages:
-                    with stage_gate(visual_gate):
+                    with stage_gate(visual_gate,doc,stage):
                         if not d["visual_llm"]:
                             raise PermissionError("Visual LLM authorization/configuration required")
                         model,execution=d["visual_llm"]
                         # One bounded pool for the selected pages of this document.
                         # Explicitly close on error so no new work is admitted.
                         observed_pages=set()
+                        visual_metrics=Counter()
                         outcomes=run_pages(d["evidence"],((row["capture_id"],n) for n in visual_pages),
                                 visual_settings=p["extraction"]["retained_evidence"]["visual_settings"],
                                 config=model,execution=execution,include_result=True,quota=quota,
-                                document_pages=len(visual_pages))
+                                document_pages=len(visual_pages),
+                                **({"runtime":runtime} if runtime is not None else {}))
                         with contextlib.closing(outcomes) as stream:
                             for outcome in stream:
+                                visual_metrics.update(outcome.get("runtime_metrics",{}))
+                                visual_metrics["cache_hits"]+=int(outcome["status"]=="SKIPPED_VERIFIED")
                                 if outcome["status"] not in ("COMPLETED_UNVERIFIED","SKIPPED_VERIFIED"):
                                     failure_code=outcome.get("error_code",outcome.get("error_type","VISUAL_FAILED"))
                                     log.error("finish doc=%s stage=visual_llm page=%s code=%s",
                                               doc[:12],outcome["source_page"],failure_code)
                                     if failure_code in systemic:
                                         stopped.set()
+                                    log.info("finish doc=%s visual_metrics=%s",doc[:12],dict(visual_metrics))
                                     raise RuntimeError("Visual model enrichment failed")
                                 observed_pages.add(outcome["source_page"])
                                 result=outcome["verified_result"]
@@ -505,13 +520,16 @@ def finish_captured(d,receipt,*,records=None,admit=None):
                                                                        "uncertainty":item.get("uncertainty")}
                                                                       for item in result["result"]["observations"]]}})
                         if observed_pages!=set(visual_pages):
+                            if stopped.is_set():
+                                raise _FinishStopped()
                             raise RuntimeError("Visual page coverage incomplete")
                         log.info("finish doc=%s visual_pages_completed=%s",doc[:12],len(observed_pages))
+                        log.info("finish doc=%s visual_metrics=%s",doc[:12],dict(visual_metrics))
                 log.info("finish doc=%s stage=%s elapsed=%.2fs",doc[:12],stage,time.monotonic()-tick)
                 stage="translation_materialize"
                 tick=time.monotonic()
                 parts.sort(key=lambda item:(item["page"],item["kind"],json.dumps(item["provenance"],sort_keys=True)))
-                with stage_gate(materialize_gate):
+                with stage_gate(materialize_gate,doc,stage):
                     result=run_one(doc,q,names,enrichment=parts,expected_source_hash=row["source_sha256"],translator=translator)
             log.info("finish doc=%s stage=%s status=%s total_elapsed=%.2fs",
                      doc[:12],stage,result["status"],time.monotonic()-started)
@@ -537,7 +555,14 @@ def finish_captured(d,receipt,*,records=None,admit=None):
             if row["status"]=="LOCAL_CAPTURE_VERIFIED":
                 yield row
 
-    with (Path(receipt).open(encoding="utf-8") if records is None else contextlib.nullcontext(records)) as stream:
+    with contextlib.ExitStack() as resources:
+        if shared_visual:
+            model,execution=d["visual_llm"]
+            runtime=resources.enter_context(visual_runtime(d["evidence"],
+                visual_settings=p["extraction"]["retained_evidence"]["visual_settings"],
+                config=model,execution=execution,quota=quota,stopped=stopped))
+        stream=resources.enter_context(Path(receipt).open(encoding="utf-8") if records is None
+                                       else contextlib.nullcontext(records))
         if workers==1:
             for row in ready_rows(stream):
                 if admit is not None and not admit():

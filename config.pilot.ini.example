@@ -42,6 +42,8 @@ preflight_min_free_gib = 10
 preflight_statement_timeout_ms = 15000
 ; Bounded document-stage overlap, independent of per-feature workers (1..8).
 finish_workers = 4
+; Opt-in shared reader/network pools across admitted documents (qualify first).
+shared_visual_runtime = false
 ; Opt-in qualification on isolated native/chunk tables. Changes native extraction identity.
 native_table_prepass = true
 ; Separate source-linked physical lines, not logical rows. Isolated qualification only.

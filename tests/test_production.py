@@ -153,6 +153,38 @@ class DeploymentTests(unittest.TestCase):
         self.assertTrue(all(v==["ocr","visual","publish"] for v in stages.values()))
         self.assertFalse(live)
 
+    def test_opt_in_shared_visual_runtime_is_single_owner(self):
+        import contextlib
+        import threading
+        from production import finish_captured
+        d={"capture":{"extraction":{"retained_evidence":{"visual_settings":{}}}},
+           "retrieval":{},"visual_llm":({},{}),"translation":{"model":"nmt"},
+           "gcp_key":"unused","authorized_ocr":True,
+           "limits":{"ocr_max_jobs":100,"finish_workers":2,"shared_visual_runtime":True},
+           "evidence":"unused"}
+        records=[json.dumps({"doc_id":str(i)*64,"status":"LOCAL_CAPTURE_VERIFIED",
+                 "format":"pdf","source_sha256":"a"*64,"capture_id":str(i)*64}) for i in (1,2)]
+        token=object()
+        rendezvous=threading.Barrier(2,timeout=5)
+        @contextlib.contextmanager
+        def owner(*args,**kwargs):
+            yield token
+        def visual(root,pages,**kw):
+            self.assertIs(kw["runtime"],token)
+            rendezvous.wait()
+            cid,n=next(iter(pages))
+            yield {"status":"COMPLETED_UNVERIFIED","source_page":n,
+                   "verified_result":{"request_id":cid,"result":{"observations":[],"limitations":[]}}}
+        with (patch("visual_enrichment.LocalQuota"),patch("reuse_materialize.verify_output"),
+              patch("translation_stage.GoogleTranslation"),
+              patch("deferred_ocr.enqueue",return_value={"candidates":1,"inserted":0}),
+              patch("deferred_ocr.retrieval_results",return_value=([],[7])),
+              patch("visual_enrichment.visual_runtime",side_effect=owner) as runtime,
+              patch("visual_enrichment.run_pages",side_effect=visual),
+              patch("reuse_materialize.run_one",return_value={"status":"SUCCESS"})):
+            self.assertEqual(finish_captured(d,None,records=records),{"SUCCESS":2})
+            runtime.assert_called_once()
+
     def test_parallel_finish_stops_new_visual_calls_on_systemic_error(self):
         import threading
         from production import finish_captured
@@ -188,9 +220,11 @@ class DeploymentTests(unittest.TestCase):
             d=resolve_configuration(path)
             self.assertEqual(d["limits"]["finish_workers"],1)
             c["DEPLOYMENT"]["finish_workers"]="3"
+            c["DEPLOYMENT"]["shared_visual_runtime"]="true"
             save(path,c)
             parallel=resolve_configuration(path)
             self.assertEqual(parallel["limits"]["finish_workers"],3)
+            self.assertTrue(parallel["limits"]["shared_visual_runtime"])
             self.assertEqual(parallel["retrieval"]["_fingerprint"],d["retrieval"]["_fingerprint"])
             self.assertEqual(parallel["capture"]["_fingerprint"],d["capture"]["_fingerprint"])
             parallel["visual_llm"]=({}, {"read_workers":1})

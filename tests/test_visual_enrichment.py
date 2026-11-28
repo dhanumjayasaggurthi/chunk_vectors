@@ -187,6 +187,72 @@ class VisualEnrichmentTests(unittest.TestCase):
                 list(run_pages(retained,[(cid,1)],visual_settings=vs,config=cfg,
                                execution={**exec_cfg,"authorized_result_storage":False}))
 
+    def test_shared_visual_runtime_bounds_and_reuses_sessions(self):
+        import concurrent.futures
+        import threading
+        import time
+        from visual_enrichment import run_pages,visual_runtime
+        import fitz
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/"source.pdf"
+            with fitz.open() as doc:
+                for _ in range(8):
+                    doc.new_page(width=100,height=100).draw_rect((10,10,80,80))
+                doc.save(source)
+            vs={"dpi":150}
+            retained=root/"retained"
+            cap=capture(source,retained,1,8,settings=vs,policy_id="test",
+                        authorized_page_derivatives=True)
+            cid=cap["capture_id"]
+            cfg={**configuration(),"authorized_provider":True}
+            exec_cfg=json.loads((Path(__file__).resolve().parents[1]/"profiles"/
+                       "visual_enrichment_execution_example.json").read_text(encoding="utf-8"))
+            exec_cfg.update(workers=3,read_workers=1,rpm=60000,tpm=10000000,
+                            authorized_result_storage=True,max_pages=8)
+            raw=json.dumps({"observations":[{"target":"page","observation":"A shape is visible",
+                       "caption_quote":"","uncertainty":"limited"}],"limitations":[]})
+            lock=threading.Lock()
+            active=peak=0
+            sessions={}
+            class Session:
+                def __init__(self):
+                    self.owner=threading.get_ident()
+                    self.closed=False
+                def close(self): self.closed=True
+            def provider(*args,**kwargs):
+                nonlocal active,peak
+                session=kwargs["session"]
+                self.assertEqual(session.owner,threading.get_ident())
+                with lock:
+                    sessions[id(session)]=session
+                    active+=1
+                    peak=max(peak,active)
+                try:
+                    time.sleep(.04)
+                    return raw,{}
+                finally:
+                    with lock: active-=1
+            with (patch("requests.Session",side_effect=Session),
+                  patch("azure_client.call_visual_structured",side_effect=provider) as api):
+                with visual_runtime(retained,visual_settings=vs,config=cfg,execution=exec_cfg) as rt:
+                    def consume(numbers):
+                        return list(run_pages(retained,[(cid,n) for n in numbers],visual_settings=vs,
+                            config=cfg,execution=exec_cfg,document_pages=len(numbers),runtime=rt))
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as docs:
+                        first=docs.submit(consume,[1,2,3,4,5])
+                        second=docs.submit(consume,[4,5,6,7,8])
+                        results=first.result()+second.result()
+                    self.assertEqual(len(results),10)
+                    self.assertEqual(sum(x["status"]=="COMPLETED_UNVERIFIED" for x in results),8)
+                    self.assertEqual(sum(x["status"]=="SKIPPED_VERIFIED" for x in results),2)
+                    self.assertEqual(api.call_count,8)
+                    self.assertLessEqual(peak,3)
+                    self.assertLessEqual(len(sessions),3)
+                    self.assertEqual(sum(x["runtime_metrics"].get("provider_calls",0) for x in results),8)
+                    self.assertTrue(all("prepare_seconds" in x["runtime_metrics"] for x in results))
+                self.assertTrue(all(s.closed for s in sessions.values()))
+
     def test_bounded_contract_correction_and_replay(self):
         import fitz
         import threading

@@ -91,8 +91,8 @@ def call_chat(
 
 def call_visual_structured(messages, schema, *, section, deployment, model,
                            token_parameter, max_output_tokens, temperature,
-                           timeout_seconds):
-    """Explicit opt-in adapter; do not change existing call_chat/GPT5 behavior."""
+                           timeout_seconds, session=None):
+    """Explicit opt-in adapter; optional worker-owned HTTP session."""
     c = _load(section)
     if c["deployment"] != deployment or c.get("model", c["deployment"]) != model:
         raise ValueError("Configured model/deployment differs from requested enrichment identity")
@@ -103,8 +103,9 @@ def call_visual_structured(messages, schema, *, section, deployment, model,
                  "name":"visual_observations_v1","strict":True,"schema":schema}}}
     if temperature is not None:
         payload["temperature"]=temperature
-    resp=requests.post(_url(c["api_base"],deployment,"chat/completions",c["api_version"]),
-                       headers=_json_headers(c["api_key"]),json=payload,timeout=timeout_seconds)
+    post=requests.post if session is None else session.post
+    resp=post(_url(c["api_base"],deployment,"chat/completions",c["api_version"]),
+              headers=_json_headers(c["api_key"]),json=payload,timeout=timeout_seconds)
     resp.raise_for_status()
     data=resp.json()
     choice=data["choices"][0]
