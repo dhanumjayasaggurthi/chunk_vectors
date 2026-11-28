@@ -16,6 +16,8 @@ import os
 import re
 import tempfile
 import time
+import struct
+import zlib
 from pathlib import Path
 
 SCHEMA = "rendered-page-evidence-v1"
@@ -68,6 +70,45 @@ def _timed(timings, key, operation, *args, **kwargs):
         return operation(*args, **kwargs)
     finally:
         timings[key] = timings.get(key, 0.0) + time.monotonic() - started
+
+
+def _png_chunk(kind, payload):
+    return (struct.pack(">I", len(payload)) + kind + payload
+            + struct.pack(">I", zlib.crc32(payload, zlib.crc32(kind))))
+
+
+def _encode_page_png(pix, settings):
+    """Optional lossless RGB PNG with bounded compression work and memory.
+
+    PNG filter 0 and zlib level 1 avoid per-pixel predictor selection. Feed
+    scanlines to zlib without copying the entire uncompressed image. The
+    normal renderer codec remains the fallback when the byte budget is hit.
+    All stored images still pass the existing independent full decode.
+    """
+    if settings["png_encoding"] == "rgb_filter0_zlib1":
+        if pix.n != 3 or pix.alpha or pix.stride != pix.width * 3:
+            raise ValueError("Fast PNG requires packed RGB pixels")
+        cap = settings["max_png_bytes"]
+        compressor = zlib.compressobj(1)
+        compressed = bytearray()
+        samples = pix.samples_mv
+        stride = pix.stride
+        # Fixed PNG overhead is 78 bytes (signature, IHDR, pHYs, IDAT, IEND).
+        for offset in range(0, stride * pix.height, stride):
+            compressed.extend(compressor.compress(b"\x00"))
+            compressed.extend(compressor.compress(samples[offset:offset+stride]))
+            if len(compressed) + 78 > cap:
+                return pix.tobytes("png")
+        compressed.extend(compressor.flush())
+        if len(compressed) + 78 <= cap:
+            return (b"\x89PNG\r\n\x1a\n"
+                    + _png_chunk(b"IHDR", struct.pack(">IIBBBBB",
+                                 pix.width, pix.height, 8, 2, 0, 0, 0))
+                    + _png_chunk(b"pHYs", struct.pack(">IIB",
+                                 round(pix.xres / 0.0254), round(pix.yres / 0.0254), 1))
+                    + _png_chunk(b"IDAT", bytes(compressed))
+                    + _png_chunk(b"IEND", b""))
+    return pix.tobytes("png")
 
 
 def _json_bytes(value):
@@ -575,6 +616,7 @@ _DEFAULT_SETTINGS = {
     "dpi": 300, "workers": 1, "batch_pages": 16, "max_in_flight": 2,
     "max_pixels": MAX_PIXELS, "max_png_bytes": MAX_PNG_BYTES,
     "selection_mode": "all_pages", "min_native_chars": 100,
+    "png_encoding": "mupdf",
     "max_native_json_bytes": MAX_NATIVE_BYTES,
     "capture_rasters": False, "max_raster_occurrences": 256,
     "max_raster_pixels": MAX_PIXELS, "max_raster_bytes": MAX_PNG_BYTES,
@@ -613,6 +655,8 @@ def _settings(value):
         raise ValueError("capture_figures must be boolean")
     if any(result[k] for k in ("capture_rasters","capture_vectors","capture_figures")) and result["selection_mode"] != "all_pages":
         raise ValueError("Raster/vector/figure pilot requires all_pages to retain compositing fallback")
+    if result["png_encoding"] not in ("mupdf", "rgb_filter0_zlib1"):
+        raise ValueError("Unsupported evidence PNG encoding")
     if result["selection_mode"] not in ("all_pages", "native_text_or_render"):
         raise ValueError("Unsupported visual evidence selection_mode")
     if result["max_in_flight"] < result["workers"]:
@@ -734,7 +778,7 @@ def _capture_open_page(source, root, pdf, number, identity, state, source_count,
                  alpha=False, annots=True)
     if pix.width * pix.height > max_pixels:
         raise ValueError(f"PAGE_RENDER_PIXEL_LIMIT: physical page {number}")
-    data = _timed(timings, "png_encode", pix.tobytes, "png")
+    data = _timed(timings, "png_encode", _encode_page_png, pix, settings)
     if not 0 < len(data) <= max_png_bytes:
         raise ValueError(f"PAGE_RENDER_BYTE_LIMIT: physical page {number}")
     record = {
@@ -834,6 +878,11 @@ def capture_identity(source_hash, settings, policy_id, renderer):
         "dpi": settings["dpi"], "policy_id": policy_id, "renderer": renderer,
         "colorspace": "RGB", "alpha": False, "annotations": True,
     }
+    # Opt-in encoder identity prevents replay/orphan/cache collisions. The
+    # default identity remains exactly compatible with existing evidence.
+    if settings["png_encoding"] == "rgb_filter0_zlib1":
+        identity.update(png_encoding="rgb_filter0_zlib1_v1",
+                        png_zlib_version=zlib.ZLIB_RUNTIME_VERSION)
     if settings["selection_mode"] == "native_text_or_render":
         identity.update(selection_mode="native_text_or_render_v1",
                         min_native_chars=settings["min_native_chars"],
