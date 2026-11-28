@@ -53,6 +53,49 @@ def make_pdf(where):
 
 
 class DeferredOcrUnitTests(unittest.TestCase):
+    def test_continuous_refill_does_not_wait_for_slowest_group(self):
+        from collections import Counter
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        third_started=Event()
+        jobs=[(i,"doc","source","version") for i in range(5)]
+        claims=[]
+        def claim(limit):
+            claims.append(limit)
+            picked=jobs[:limit]
+            del jobs[:limit]
+            return picked
+        def process(group):
+            if group[0][0]==0:
+                # The first group must remain active while the third starts.
+                # Wave scheduling cannot satisfy this without waiting.
+                if not third_started.wait(3):
+                    raise AssertionError("OCR refill blocked behind slow group")
+            elif group[0][0]==2:
+                third_started.set()
+            return Counter(TEXT_READY=len(group))
+        counts=Counter()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            ocr._refill_claimed_groups(executor,counts,3,2,1,claim,process)
+        self.assertEqual(counts,{"TEXT_READY":3})
+        self.assertEqual(claims,[2,1])
+        self.assertEqual([j[0] for j in jobs],[3,4])
+
+    def test_refill_claim_miss_drains_pending_and_preserves_budget(self):
+        from collections import Counter
+        from concurrent.futures import ThreadPoolExecutor
+        jobs=[(0,"doc","source","version")]
+        claims=[]
+        def claim(limit):
+            claims.append(limit)
+            return [jobs.pop()] if jobs else []
+        counts=Counter()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            ocr._refill_claimed_groups(executor,counts,10,2,2,claim,
+                                       lambda group: Counter(TEXT_READY=len(group)))
+        self.assertEqual(counts,{"TEXT_READY":1})
+        self.assertEqual(claims,[4,4])
+
     def test_retained_crop_normalizes_only_subpixel_boundary_noise(self):
         from visual_evidence import capture, read_region
         with tempfile.TemporaryDirectory() as folder:
