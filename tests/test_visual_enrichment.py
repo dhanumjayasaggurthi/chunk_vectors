@@ -50,6 +50,15 @@ class VisualEnrichmentTests(unittest.TestCase):
             self.assertEqual(actual.samples,expected.samples)
             old,_=read_region(root/"retained",legacy["capture_id"],1,settings=base)
             self.assertEqual(fitz.Pixmap(old).samples,actual.samples)
+            bbox=[40,80,250,300]
+            old_crop,old_meta=read_region(root/"retained",legacy["capture_id"],1,bbox,settings=base)
+            new_crop,new_meta=read_region(root/"retained",cid,1,bbox,settings=fast)
+            old_pix,new_pix=fitz.Pixmap(old_crop),fitz.Pixmap(new_crop)
+            self.assertEqual((new_pix.width,new_pix.height,new_pix.xres,new_pix.yres),
+                             (old_pix.width,old_pix.height,old_pix.xres,old_pix.yres))
+            self.assertEqual(new_pix.samples,old_pix.samples)
+            self.assertEqual(new_meta["pixel_bbox"],old_meta["pixel_bbox"])
+            self.assertEqual(new_meta["requested_bbox_pt"],old_meta["requested_bbox_pt"])
             replay=capture(source,root/"retained",1,1,settings=fast,policy_id="test",
                            authorized_page_derivatives=True)
             self.assertEqual(replay["skipped_verified_pages"],1)
