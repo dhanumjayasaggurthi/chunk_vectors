@@ -19,6 +19,40 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from visual_evidence import capture, verify, _paths, digest_file, read_region, read_raster, read_vectors, read_figures, _json_bytes, OpenPageCapture, _source_state
 
 
+def benchmark_png_codecs(source, first, last, visual_settings):
+    """Compare the actual production encoders on the same sampled pixels.
+
+    Public inputs only, no cloud calls. Alternate encoder ordering to reduce
+    systematic warm-cache bias; measure encode/decode separately and preserve
+    exact pixel and DPI checks. This is not an end-to-end speedup assertion.
+    """
+    import fitz
+    from visual_evidence import _encode_page_png, _settings
+    modes = ("mupdf", "rgb_filter0_zlib1")
+    settings = {m:_settings({**visual_settings,"png_encoding":m}) for m in modes}
+    totals = {m:{"encode_seconds":0.0,"decode_seconds":0.0,"bytes":0,
+                 "pixel_exact_pages":0} for m in modes}
+    pages = sorted({first+(last-first)*i//7 for i in range(8)})
+    with fitz.open(source) as doc:
+        for index, number in enumerate(pages):
+            pix = doc[number-1].get_pixmap(dpi=visual_settings["dpi"],
+                                          colorspace=fitz.csRGB,alpha=False,annots=True)
+            for mode in (modes if index%2==0 else modes[::-1]):
+                tick=time.monotonic()
+                data=_encode_page_png(pix,settings[mode])
+                totals[mode]["encode_seconds"]+=time.monotonic()-tick
+                assert len(data)<=settings[mode]["max_png_bytes"]
+                tick=time.monotonic()
+                decoded=fitz.Pixmap(data)
+                totals[mode]["decode_seconds"]+=time.monotonic()-tick
+                assert (decoded.width,decoded.height,decoded.n,decoded.xres,decoded.yres)==(
+                    pix.width,pix.height,pix.n,pix.xres,pix.yres), (mode,number)
+                assert decoded.samples==pix.samples, (mode,number)
+                totals[mode]["bytes"]+=len(data)
+                totals[mode]["pixel_exact_pages"]+=1
+    return {"sample_pages":pages,"codecs":totals,"renderer":str(fitz.VersionBind)}
+
+
 def check(spec, config):
     import fitz
     import requests
@@ -57,6 +91,9 @@ def check(spec, config):
                 image_pages += bool(page.get_image_info())
                 vector_pages += bool(page.get_drawings())
                 text_pages += bool(page.get_text().strip())
+        codec_benchmark = benchmark_png_codecs(source,first,last,config["visual_evidence"])
+        print("PUBLIC_PNG_CODEC_BENCHMARK="+json.dumps({"source":name,**codec_benchmark}),
+              flush=True)
         if name in config.get("native_validation_sources",[]):
             # Exercise the same strict production native parser and table
             # injection on every selected physical page of the actual PDF.
@@ -403,6 +440,7 @@ def check(spec, config):
             "source": name, "url": url, "source_sha256": source_hash,
             "source_pages": count, "tested_pages": n, "first": first, "last": last,
             "strict_native_validation":native_validation,
+            "png_codec_benchmark":codec_benchmark,
             "pages_with_images": image_pages, "pages_with_paths": vector_pages,
             "pages_with_text": text_pages, "pixel_exact_pages": n,
             "retained_bytes": cold["image_bytes"], "cold_seconds": cold["elapsed_seconds"],
