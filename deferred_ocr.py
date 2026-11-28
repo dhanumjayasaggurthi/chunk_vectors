@@ -1001,6 +1001,40 @@ def run_group(profile,group,cfg,limiter,verifier,reader_pool=None):
     return counts
 
 
+def _refill_claimed_groups(executor, counters, max_jobs, workers, batch_size,
+                           claim_jobs, process_group):
+    """Refill free slots after first completion, not after an entire wave.
+
+    Count claimed but unfinished assets against max_jobs and the original
+    workers * batch_size claim window. Cross-document grouping can split
+    a window into extra small groups; their total asset count is bounded.
+    A claim miss while work is active is not an end-of-run condition.
+    Persistence errors still escape; leases on unfinished work remain
+    recoverable under the existing ledger contract.
+    """
+    pending = {}
+    reserved = 0
+    while True:
+        slots = max(0, workers - len(pending))
+        limit = min(max_jobs - sum(counters.values()) - reserved,
+                    slots * batch_size,
+                    workers * batch_size - reserved)
+        if limit > 0:
+            jobs = claim_jobs(limit)
+            if jobs:
+                for group in _group_jobs(jobs, batch_size):
+                    future = executor.submit(process_group, group)
+                    pending[future] = len(group)
+                    reserved += len(group)
+        if not pending:
+            break
+        completed, _ = concurrent.futures.wait(
+            pending, return_when=concurrent.futures.FIRST_COMPLETED)
+        for future in completed:
+            reserved -= pending.pop(future)
+            counters.update(future.result())
+
+
 def run(profile,max_jobs=100,workers=None,*,doc_id=None,retry_only=False):
     from ocr_quota import (PostgresOcrLimiter,detect_project_id,init_quota)
     cfg=settings(profile)
@@ -1021,19 +1055,12 @@ def run(profile,max_jobs=100,workers=None,*,doc_id=None,retry_only=False):
             max_workers=retained["read_workers"],mp_context=multiprocessing.get_context("spawn")))
             if retained is not None else None)
         executor=stack.enter_context(concurrent.futures.ThreadPoolExecutor(max_workers=workers))
-        while sum(counters.values())<max_jobs:
-            quota=min(max_jobs-sum(counters.values()),
-                      workers*cfg["batch_images"])
-            jobs=claim(profile,quota,cfg["max_attempts"],cfg["lease_seconds"],
-                       doc_id=doc_id,retry_only=retry_only)
-            if not jobs:
-                break
-            future=[
-                executor.submit(run_group,profile,group,cfg,limiter,verifier,reader_pool)
-                for group in _group_jobs(jobs,cfg["batch_images"])
-            ]
-            for item in concurrent.futures.as_completed(future):
-                counters.update(item.result())
+        _refill_claimed_groups(
+            executor, counters, max_jobs, workers, cfg["batch_images"],
+            lambda limit: claim(profile,limit,cfg["max_attempts"],cfg["lease_seconds"],
+                                doc_id=doc_id,retry_only=retry_only),
+            lambda group: run_group(profile,group,cfg,limiter,verifier,reader_pool),
+        )
     return {"processed":sum(counters.values()),"statuses":dict(counters),
             "cloud_calls_possible":True}
 
