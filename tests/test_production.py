@@ -361,6 +361,37 @@ class DeploymentTests(unittest.TestCase):
             self.assertFalse(_finish_complete(counts,2))
         self.assertFalse(_finish_complete({"NOT_ADMITTED_SYSTEMIC":1}))
 
+    def test_partial_publication_backfill_does_not_certify_failed_sources(self):
+        from production import finalize_run_embeddings
+        cases=(
+            (True,True,{"SUCCESS":6,"SKIPPED":6,"FAILED":1},13,True,1),
+            (True,True,{"SUCCESS":1,"SKIPPED":1},2,True,0),
+            (True,False,{"SUCCESS":1,"FAILED":1},2,False,1),
+            (True,True,{"SUCCESS":1,"NOT_ADMITTED_SYSTEMIC":1},2,False,1),
+            (True,True,{"FAILED":2},2,False,1),
+            (True,True,{"SUCCESS":1},2,False,1),
+            (False,True,{"SUCCESS":1,"FAILED":1},2,False,1),
+            (False,True,{"SUCCESS":1},1,False,0),
+        )
+        for enabled,captured,counts,expected,called,code in cases:
+            with self.subTest(counts=counts,enabled=enabled,captured=captured):
+                d={"enable_embeddings":enabled}
+                result={"all_local_capture_verified":captured,"retrieval":counts,
+                        "outcomes":{"LOCAL_CAPTURE_VERIFIED":expected}}
+                with patch("production.run_embeddings",return_value={"coverage":{"complete":True}}) as embed:
+                    self.assertEqual(finalize_run_embeddings(d,result),code)
+                    self.assertEqual(embed.called,called)
+                    if called:
+                        embed.assert_called_once_with(d,rescan_source=True)
+                        self.assertEqual(result["embedding_after_partial_publication"],bool(code))
+                    else:
+                        self.assertNotIn("embedding",result)
+        result={"all_local_capture_verified":True,"retrieval":{"SUCCESS":1},
+                "outcomes":{"LOCAL_CAPTURE_VERIFIED":1}}
+        with patch("production.run_embeddings",return_value={"coverage":{"complete":False}}):
+            self.assertEqual(finalize_run_embeddings({"enable_embeddings":True},result),1)
+            self.assertFalse(result["embedding_after_partial_publication"])
+
     def test_embedding_switch_is_independent(self):
         with tempfile.TemporaryDirectory() as tmp:
             path,c=fixture(Path(tmp))

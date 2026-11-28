@@ -679,6 +679,32 @@ def _finish_complete(counts, expected=None):
                         if status not in ("SUCCESS","SKIPPED")))
 
 
+def finalize_run_embeddings(d, result):
+    """Backfill the configured isolated table without certifying failed intake.
+
+    A normal complete run retains the existing behavior. A fully captured,
+    fully accounted-for batch with document failures can also backfill its
+    published rows under the already-authorized embedding switch. Incomplete
+    capture/admission and unexpected outcome types stay fail-closed. This is
+    table coverage, not per-source freshness or concurrent stage scheduling.
+    """
+    finished=result["retrieval"]
+    expected=result["outcomes"].get("LOCAL_CAPTURE_VERIFIED",0)
+    capture_ok=result["all_local_capture_verified"] is True
+    publication_ok=capture_ok and _finish_complete(finished,expected)
+    accounted=(expected>0 and sum(finished.values())==expected
+               and finished.get("SUCCESS",0)+finished.get("SKIPPED",0)>0
+               and not any(n for status,n in finished.items()
+                           if status not in ("SUCCESS","SKIPPED","FAILED")))
+    code=int(not publication_ok)
+    if d["enable_embeddings"] and capture_ok and (publication_ok or accounted):
+        result["embedding"]=run_embeddings(d,rescan_source=True)
+        result["embedding_after_partial_publication"]=not publication_ok
+        # Complete table coverage cannot turn a failed source into success.
+        code=int(bool(code or not result["embedding"]["coverage"]["complete"]))
+    return code
+
+
 def embedding_completion(d, result):
     """Reconcile actual vectors, not merely the embedding task ledger.
 
@@ -797,12 +823,7 @@ def main(argv=None):
         result["receipt"]=str(receipt)
         code=int(not result["all_local_capture_verified"])
         if cmd=="run":
-            finished=result["retrieval"]
-            expected=result["outcomes"].get("LOCAL_CAPTURE_VERIFIED",0)
-            code=int(bool(code or not _finish_complete(finished,expected)))
-            if d["enable_embeddings"] and not code:
-                result["embedding"]=run_embeddings(d,rescan_source=True)
-                code=int(not result["embedding"]["coverage"]["complete"])
+            code=finalize_run_embeddings(d,result)
     elif cmd=="finish":
         if not args.receipt or not d["authorized_ocr"]:
             parser.error("finish requires --receipt and authorized_ocr=true")

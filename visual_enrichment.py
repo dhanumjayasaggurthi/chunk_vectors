@@ -49,6 +49,14 @@ class VisualObservationContractError(ValueError):
     """A narrowly scoped output violation eligible for bounded correction."""
 
 
+class VisualRecoveryContractError(ValueError):
+    """Terminal recovery rejection; diagnostic code contains no provider text."""
+
+    def __init__(self, reason):
+        super().__init__("Constrained visual recovery contract rejected")
+        self.reason=reason
+
+
 RESPONSE_SCHEMA = {
     "type":"object", "additionalProperties":False,
     "properties":{
@@ -257,12 +265,18 @@ def validate_response(raw,prepared,config,*,corrective=False):
                 or prepared["identity"].get("recovery_note_sha256")!=_sha(RECOVERY_NOTE.encode())):
             raise ValueError("Prepared recovery schema identity mismatch")
         targets=schema["properties"]["observations"]["items"]["properties"]["target"]["enum"]
-        if (not data["observations"]
-                or any(item["target"] not in targets or item["caption_quote"]!=""
-                       or item["observation"] not in RECOVERY_OBSERVATIONS
-                       for item in data["observations"])
-                or any(x not in RECOVERY_LIMITATIONS for x in data["limitations"])):
-            raise ValueError("Constrained visual recovery contract rejected")
+        # Preserve exactly the previous acceptance predicate and cache identity.
+        # Only expose allowlisted reasons, not rejected source/model strings.
+        if not data["observations"]:
+            raise VisualRecoveryContractError("EMPTY_OBSERVATIONS")
+        if any(item["target"] not in targets for item in data["observations"]):
+            raise VisualRecoveryContractError("TARGET")
+        if any(item["caption_quote"]!="" for item in data["observations"]):
+            raise VisualRecoveryContractError("CAPTION")
+        if any(item["observation"] not in RECOVERY_OBSERVATIONS for item in data["observations"]):
+            raise VisualRecoveryContractError("OBSERVATION_ENUM")
+        if any(x not in RECOVERY_LIMITATIONS for x in data["limitations"]):
+            raise VisualRecoveryContractError("LIMITATION_ENUM")
     result={"request_id":prepared["request_id"],"identity":prepared["identity"],
             "result":data,"status":"MODEL_OBSERVATIONS_UNVERIFIED",
             "requires_review":True,"source_facts_verified":False,"purge_safe":False}
@@ -518,6 +532,10 @@ def _execute_page(root,prepared,config,cfg,quota,locks):
 def safe_failure_code(exc):
     """Actionable allowlisted diagnostics; never emit provider bodies or source text."""
     import requests
+    if isinstance(exc, VisualRecoveryContractError):
+        if exc.reason in ("EMPTY_OBSERVATIONS","TARGET","CAPTION","OBSERVATION_ENUM","LIMITATION_ENUM"):
+            return "VISUAL_RECOVERY_"+exc.reason
+        return "VISUAL_CONSTRAINED_RECOVERY_REJECTED"
     if isinstance(exc, requests.exceptions.HTTPError):
         status = getattr(exc.response, "status_code", None)
         return "HTTP_" + str(status) if type(status) is int and 100 <= status <= 599 else "HTTP_ERROR"

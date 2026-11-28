@@ -269,14 +269,23 @@ class VisualEnrichmentTests(unittest.TestCase):
                 pkt=packet(n)
                 with patch("azure_client.call_visual_structured",
                            side_effect=[(bads[0],{}),(bad,{})]) as api:
-                    with self.assertRaisesRegex(ValueError,"Constrained visual recovery contract rejected"):
+                    from visual_enrichment import safe_failure_code
+                    with self.assertRaisesRegex(ValueError,"Constrained visual recovery contract rejected") as raised:
                         execute(pkt)
+                    self.assertEqual(safe_failure_code(raised.exception),
+                                     "VISUAL_RECOVERY_OBSERVATION_ENUM" if n==7
+                                     else "VISUAL_RECOVERY_EMPTY_OBSERVATIONS")
                     self.assertEqual(api.call_count,2)
                     self.assertFalse(_cache_path(retained,pkt).exists())
 
     def test_safe_failure_codes_do_not_expose_provider_content(self):
         import requests
-        from visual_enrichment import safe_failure_code
+        from visual_enrichment import safe_failure_code,VisualRecoveryContractError
+        for reason in ("EMPTY_OBSERVATIONS","TARGET","CAPTION","OBSERVATION_ENUM","LIMITATION_ENUM"):
+            self.assertEqual(safe_failure_code(VisualRecoveryContractError(reason)),
+                             "VISUAL_RECOVERY_"+reason)
+        self.assertEqual(safe_failure_code(VisualRecoveryContractError("private provider content")),
+                         "VISUAL_CONSTRAINED_RECOVERY_REJECTED")
         response=requests.Response()
         response.status_code=401
         self.assertEqual(safe_failure_code(requests.HTTPError("private body",response=response)),"HTTP_401")
