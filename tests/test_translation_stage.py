@@ -108,7 +108,7 @@ class TestTranslationUnit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"character budget"):
             list(translator._input_batches([row("X"*101)],True))
 
-    def test_translation_parallel_requests_are_bounded_ordered_and_session_owned(self):
+    def test_translation_parallel_requests_are_bounded_mapped_and_session_owned(self):
         import time
         from unittest.mock import patch
         from translation_stage import GoogleTranslation
@@ -147,8 +147,10 @@ class TestTranslationUnit(unittest.TestCase):
         batches=[{str(i):[i]} for i in range(8)]
         with patch("translation_stage._google_session",side_effect=lambda _:Session()):
             output=list(translator._translated_batches(iter(batches)))
-        self.assertEqual([b for b,_ in output],batches)
-        self.assertEqual([v[0][1] for _,v in output],["English "+str(i) for i in range(8)])
+        self.assertEqual(sorted((next(iter(b)),v[0][1]) for b,v in output),
+                         [(str(i),"English "+str(i)) for i in range(8)])
+        self.assertEqual({next(iter(b)):b for b,_ in output},
+                         {next(iter(b)):b for b in batches})
         self.assertGreater(peak,1)
         self.assertLessEqual(peak,3)
         self.assertLessEqual(len(sessions),3)
@@ -190,9 +192,39 @@ class TestTranslationUnit(unittest.TestCase):
         with patch("translation_stage._google_session",side_effect=lambda _:Session()):
             with concurrent.futures.ThreadPoolExecutor(max_workers=3) as docs:
                 outputs=list(docs.map(lambda batches:list(translator._translated_batches(batches)),inputs))
-        self.assertEqual([[b for b,_ in out] for out in outputs],inputs)
+        self.assertEqual([sorted((next(iter(b)),b) for b,_ in out) for out in outputs],
+                         [sorted((next(iter(b)),b) for b in batches) for batches in inputs])
         self.assertGreater(peak,1)
         self.assertLessEqual(peak,2)
+
+    def test_translation_refills_behind_slow_request_and_preserves_row_mapping(self):
+        from threading import Event
+        from unittest.mock import patch
+        from translation_stage import GoogleTranslation
+        started_third=Event()
+        class Session:
+            def close(self):
+                pass
+        def batch(values,*,session=None):
+            if values==["first"]:
+                if not started_third.wait(5):
+                    raise AssertionError("Translation worker blocked by first request")
+            elif values==["third"]:
+                started_third.set()
+            return [("fr","English "+value) for value in values]
+        translator=GoogleTranslation("unused",{"model":"nmt","rpm":6000,
+            "max_chars":100,"timeout_seconds":60,"attempts":1,"workers":2})
+        inputs=[{"first":[0,3]},{"second":[1]},{"third":[2]}]
+        with patch("translation_stage._google_session",side_effect=lambda _:Session()), \
+             patch.object(translator,"_batch",side_effect=batch):
+            output=list(translator._translated_batches(inputs))
+        result={}
+        for mapping,translations in output:
+            for indices,(_,english) in zip(mapping.values(),translations):
+                for index in indices:
+                    result[index]=english
+        self.assertEqual([result[i] for i in range(4)],
+                         ["English first","English second","English third","English first"])
 
     def test_invalid_language_refuses_translation(self):
         with self.assertRaises(ValueError):
