@@ -549,7 +549,7 @@ def _read_loaded_region(loaded, bbox):
                            for y in range(y0,y1))
         result = fitz.Pixmap(fitz.csRGB, w, h, cropped, False)
         result.set_dpi(dpi, dpi)
-        output = result.tobytes("png")
+        output = _encode_page_png(result, settings)
     if len(output) > settings["max_png_bytes"]:
         raise ValueError("Region PNG byte limit exceeded")
     return output, {
