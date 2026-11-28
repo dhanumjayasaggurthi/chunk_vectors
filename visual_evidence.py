@@ -455,25 +455,20 @@ def _verify_page(root, capture_id, number, *, max_pixels=MAX_PIXELS, max_png_byt
     if (type(size) is not int or not 0 < size <= max_png_bytes
             or png.stat().st_size != size):
         raise ValueError("Page evidence image checksum/size mismatch")
-    data = None
-    if load_image:
-        # Return only the exact verified bytes. Do not decode a path and then
-        # reread/decode a potentially different buffer for downstream crops.
-        with png.open("rb") as stream:
-            data = stream.read(max_png_bytes + 1)
-        if len(data) != size:
-            raise ValueError("Page evidence image checksum/size mismatch")
-        digest = _timed(timings, phase+"_image_checksum", _sha, data)
-    else:
-        digest = _timed(timings, phase+"_image_checksum", digest_file, png)
-    if digest != record["image_sha256"]:
+    # Read once, hash and decode the same bounded byte buffer in every
+    # verification path. The old path-based decode could open different
+    # bytes after the checksum read, as well as doing redundant file I/O.
+    with png.open("rb") as stream:
+        data = _timed(timings, phase+"_image_read", stream.read, size+1)
+    if (len(data) != size or
+            _timed(timings, phase+"_image_checksum", _sha, data) != record["image_sha256"]):
         raise ValueError("Page evidence image checksum/size mismatch")
-    # Decode the actual stored image, not only the manifest's claimed dimensions.
     import fitz
-    pix = _timed(timings, phase+"_image_decode", fitz.Pixmap,
-                 data if load_image else str(png))
+    pix = _timed(timings, phase+"_image_decode", fitz.Pixmap, data)
     if (pix.width != record["pixel_width"] or pix.height != record["pixel_height"]
-            or pix.width * pix.height > max_pixels):
+            or pix.width * pix.height > max_pixels
+            or pix.n != 3 or pix.alpha
+            or pix.xres != identity["dpi"] or pix.yres != identity["dpi"]):
         raise ValueError("Page evidence image geometry mismatch")
     _timed(timings, phase+"_raster_inventory", _verify_rasters, root, capture_id, record)
     _timed(timings, phase+"_vector_inventory", _verify_vectors, record)
