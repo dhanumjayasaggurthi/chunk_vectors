@@ -15,6 +15,64 @@ def configuration():
 
 
 class VisualEnrichmentTests(unittest.TestCase):
+    def test_fast_png_pixels_dpi_replay_and_byte_limit(self):
+        import fitz
+        from visual_evidence import (_encode_page_png, _settings, read_region,
+                                     capture_identity, _verify_page)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/"source.pdf"
+            with fitz.open() as doc:
+                page=doc.new_page(width=300,height=400)
+                page.insert_text((40,60),"Dose 20 mg — source text")
+                page.draw_rect((40,80,250,300),fill=(0.1,0.4,0.8))
+                page.set_rotation(90)
+                doc.save(source)
+            base={"dpi":150,"capture_rasters":True,"capture_vectors":True,"capture_figures":True}
+            fast={**base,"png_encoding":"rgb_filter0_zlib1"}
+            legacy=capture(source,root/"retained",1,1,settings=base,policy_id="test",
+                           authorized_page_derivatives=True)
+            report=capture(source,root/"retained",1,1,settings=fast,policy_id="test",
+                           authorized_page_derivatives=True)
+            cid=report["capture_id"]
+            self.assertNotEqual(cid,legacy["capture_id"])
+            legacy_identity=capture_identity("0"*64,base,"test",fitz.VersionBind)
+            self.assertEqual(legacy_identity,capture_identity("0"*64,
+                             {**base,"png_encoding":"mupdf"},"test",fitz.VersionBind))
+            self.assertNotIn("png_encoding",legacy_identity)
+            with fitz.open(source) as doc:
+                expected=doc[0].get_pixmap(dpi=150,colorspace=fitz.csRGB,
+                                            alpha=False,annots=True)
+            data,_=read_region(root/"retained",cid,1,settings=fast)
+            actual=fitz.Pixmap(data)
+            self.assertEqual((actual.width,actual.height,actual.xres,actual.yres),
+                             (expected.width,expected.height,expected.xres,expected.yres))
+            self.assertEqual(actual.samples,expected.samples)
+            old,_=read_region(root/"retained",legacy["capture_id"],1,settings=base)
+            self.assertEqual(fitz.Pixmap(old).samples,actual.samples)
+            replay=capture(source,root/"retained",1,1,settings=fast,policy_id="test",
+                           authorized_page_derivatives=True)
+            self.assertEqual(replay["skipped_verified_pages"],1)
+            self.assertEqual(_encode_page_png(expected,_settings(
+                {"png_encoding":"rgb_filter0_zlib1","max_png_bytes":1024})),
+                expected.tobytes("png"))
+            png,manifest=_paths(root/"retained",cid,1)
+            manifest.unlink()
+            # Orphan recovery is deterministic for the same encoder identity.
+            capture(source,root/"retained",1,1,settings=fast,policy_id="test",
+                    authorized_page_derivatives=True)
+            self.assertEqual(png.read_bytes(),data)
+            with patch("fitz.Pixmap", wraps=fitz.Pixmap) as decode:
+                read_region(root/"retained",cid,1,settings=fast)
+                self.assertEqual(decode.call_count,1)
+            corrupted=bytearray(data)
+            corrupted[-10]^=1
+            png.write_bytes(corrupted)
+            with self.assertRaisesRegex(ValueError,"checksum/size"):
+                read_region(root/"retained",cid,1,settings=fast)
+            with self.assertRaisesRegex(ValueError,"checksum/size"):
+                _verify_page(root/"retained",cid,1)
+
     def test_retained_page_contract_and_mock_provider(self):
         import fitz
         with tempfile.TemporaryDirectory() as tmp:
