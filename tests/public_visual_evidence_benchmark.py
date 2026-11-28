@@ -20,7 +20,7 @@ from visual_evidence import capture, verify, _paths, digest_file, read_region, r
 
 
 def benchmark_png_codecs(source, first, last, visual_settings):
-    """Compare the actual production encoders on the same sampled pixels.
+    """Compare actual production encoders on every selected physical page.
 
     Public inputs only, no cloud calls. Alternate encoder ordering to reduce
     systematic warm-cache bias; measure encode/decode separately and preserve
@@ -32,7 +32,7 @@ def benchmark_png_codecs(source, first, last, visual_settings):
     settings = {m:_settings({**visual_settings,"png_encoding":m}) for m in modes}
     totals = {m:{"encode_seconds":0.0,"decode_seconds":0.0,"bytes":0,
                  "pixel_exact_pages":0} for m in modes}
-    pages = sorted({first+(last-first)*i//7 for i in range(8)})
+    pages = range(first, last + 1)
     with fitz.open(source) as doc:
         for index, number in enumerate(pages):
             pix = doc[number-1].get_pixmap(dpi=visual_settings["dpi"],
@@ -50,7 +50,8 @@ def benchmark_png_codecs(source, first, last, visual_settings):
                 assert decoded.samples==pix.samples, (mode,number)
                 totals[mode]["bytes"]+=len(data)
                 totals[mode]["pixel_exact_pages"]+=1
-    return {"sample_pages":pages,"codecs":totals,"renderer":str(fitz.VersionBind)}
+    return {"first":first,"last":last,"tested_pages":len(pages),
+            "codecs":totals,"renderer":str(fitz.VersionBind)}
 
 
 def check(spec, config):
