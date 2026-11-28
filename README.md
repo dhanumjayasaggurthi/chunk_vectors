@@ -311,20 +311,36 @@ Use independent limits by feature, not one worker count for everything.
 | Visual network and readers | Visual execution JSON: workers, read_workers |
 | Translation | INI DEPLOYMENT: translation_workers, translation_rpm |
 | Standalone materialization | INI DEPLOYMENT: materialize_workers |
+| Finish-stage materialization | INI DEPLOYMENT: finish_materialize_workers (default 1) |
+| Share visual executor across finish documents | INI DEPLOYMENT: shared_visual_runtime (default false) |
 | Embeddings | INI DEPLOYMENT: embedding_workers |
 | Optional LLM enrichment | One-document pilot; no independent worker pool yet |
 
-For qualification, start with finish_workers = 3. Different documents can
-overlap OCR, visual interpretation and translation/publication. Each feature
-keeps one coordinator, so nested pools do not multiply by document count.
+Different documents can overlap OCR, visual interpretation and publication.
+The optional shared_visual_runtime=true uses one global visual reader pool,
+network pool and quota across admitted documents. The optional
+finish_materialize_workers=2 overlaps full-document materialization; the
+shared translator's request slots and RPM remain aggregate. Both options
+default to the prior conservative scheduling; qualification is pending.
 Native overlap reserves both reader process budgets when finish_workers > 1.
-With the PostgreSQL pool enabled, parallel finish requires at least OCR
-workers + 3 connections in the coordinator process. This is not a fleet
-connection budget: include native worker processes and all other clients.
-A larger finish window holds more document state in memory. Keep concurrency
-within measured CPU, RAM, DB capacity and provider quotas; do not run several
-coordinators against the same quota allocation. Settings are operational
-and do not change source or retrieval identities. No quality gate is bypassed.
+With the PostgreSQL pool enabled, parallel finish requires at least
+OCR workers + 2 * finish_materialize_workers + 1 connections in the
+coordinator process. This is not a fleet budget. Concurrent materialization
+holds more full-document state; measure memory before increasing.
+Do not increase configured provider RPM/TPM without an approved allocation.
+Operational settings do not alter source/retrieval/cache identities.
+
+For measured contention, inspect the new timing logs after deployment:
+
+~~~bash
+grep -E 'stage_gate=|visual_metrics=|materialize doc=|translation doc=' logs/full_pilot_run.log
+~~~
+
+The existing receipts already record native and retained-evidence timing
+components. See the [runbook's completed-run timing audit](docs/SERVER_PILOT_RUNBOOK.md).
+Worker-second sums are not wall time. No new workload is needed to audit
+the completed pilot. Automatic cleanup and selective rendering remain
+mandatory source-contract gates; no unrestricted bulk rollout.
 
 ## 5. Optional enrichment — independent pilot
 

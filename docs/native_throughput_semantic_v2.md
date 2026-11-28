@@ -10,6 +10,16 @@ The first live v3 pilot passed all six documents/98 pages/304 vectors, with 96 M
 
 See [visual quality and persistence audit](VISUAL_QUALITY_AND_TEXT_ONLY_AUDIT.md). No-text images, diagrams, micrographs and plots need meaningful textual descriptions in searchable chunks with source links and uncertainty. V3 constrained recovery is a bounded fallback, not a complete semantic standard. Native/OCR labels and units, model observations, and independently digitized plot values must be distinguished. Qualify detection recall and retrieval relevance before selective rendering/disposal. Conditional DB vector preview PNGs and captured raster/vector assets must be included in the text-only lifecycle.
 
+## Performance iteration (pending qualification)
+
+Shared visual executor opt-in and bounded concurrent materialization are implemented
+in ae34b4d and 1cbe51f. The visual worker count and translation worker count are
+aggregate per coordinator; HTTP connections can be reused, and stage-gate/service
+timings are separately observable. The approved provider allocations, strict
+visual contract and text/embedding identities are unchanged. See README and
+server runbook for controls. This does not remove all-page evidence, resolve
+text-free visual selection recall, or prove actual throughput improvement.
+
 ## Scope and compatibility
 
 Implemented as **explicit opt-in settings inside the existing Python pipeline**.

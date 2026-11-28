@@ -214,3 +214,81 @@ The new optional [DEPLOYMENT] shared_visual_runtime=true uses one bounded visual
 ### Bounded materialization overlap (pending CI)
 
 Optional [DEPLOYMENT] finish_materialize_workers=2 permits two independent materialization documents, bounded by finish_workers and materialize_workers. Default1. Translation workers and RPM remain aggregate; two documents do not double provider concurrency. With OCR8 and materializers2, pool minimum13; measure RSS and DB utilization first. New logs: stage_gate wait/service, visual_metrics, materialize stage load_source/chunk_metadata/translation/publish, translation rows/batches/characters. Timing sums not wall. Do not enable on current server until regression and fixed workload qualification. No new ingestion or disposal of evidence without source handshake approval.
+
+
+### Completed-run timing audit (no ingestion or provider calls)
+
+Inspect numeric receipt metrics from the actual completed 13-document pilot before any new run. Supply the actual receipt path; do not use a guessed file or share its raw contents. This works with the already deployed implementation. Nested phase timings overlap; report each independently, not the sum of all columns.
+
+~~~bash
+python - <<'PY'
+import json
+from collections import Counter
+from production import resolve_configuration
+d=resolve_configuration()
+files=list(d["receipts"].glob("20261128T083328-*.jsonl"))
+assert len(files)==1, "Select the actual full-folder receipt"
+rows=[json.loads(line) for line in files[0].read_text().splitlines()]
+fresh=[r for r in rows if r.get("native_status")=="SUCCESS"]
+print("Receipts:",len(rows),"new native:",len(fresh))
+totals=Counter()
+for r in fresh:
+    print("PDF pages:",r.get("pages"),"wall_s:",r.get("elapsed_seconds"),
+          "rendered:",r.get("rendered_pages"),
+          "evidence_MiB:",round(r.get("evidence_image_bytes",0)/1024**2,2))
+    for field in ("stage_timings_seconds","evidence_timings_seconds"):
+        metrics=r.get(field,{})
+        print(field,json.dumps(metrics,sort_keys=True))
+        for key,value in metrics.items():
+            if isinstance(value,(int,float)) and not isinstance(value,bool):
+                totals[field+"."+key]+=value
+print("Fresh-document worker seconds (overlapping levels):")
+for key,value in totals.most_common():
+    print(key,round(value,3))
+PY
+~~~
+
+The screenshot of physical page1528 appears to be a sparse continuation form, but visual selection must be diagnosed using actual source/OCR rows, not a whitespace heuristic. Read-only query of selected job kinds and OCR outcomes, no source text or IDs printed:
+
+~~~bash
+python - <<'PY'
+import json
+from production import resolve_configuration
+from deferred_ocr import tables,settings,ocr_fingerprint
+from db import get_conn
+d=resolve_configuration()
+files=list(d["receipts"].glob("20261128T083328-*.jsonl"))
+assert len(files)==1
+rows=[json.loads(line) for line in files[0].read_text().splitlines()]
+matches=[r for r in rows if r.get("doc_id","").startswith("c8a5fea3ad98")]
+assert len(matches)==1
+r=matches[0]
+n=tables(d["capture"])
+conn=get_conn()
+try:
+    with conn.cursor() as cur:
+        cur.execute("SET TRANSACTION READ ONLY")
+        cur.execute("SET LOCAL statement_timeout = '15s'")
+        cur.execute(f"""SELECT length(chunk_text),jsonb_array_length(elements)
+            FROM {n['published']} WHERE doc_id=%s AND source_hash=%s
+            AND page_number=%s""",(r["doc_id"],r["source_sha256"],1528))
+        print("Native chars / elements:",cur.fetchall())
+        cur.execute(f"""SELECT j.kind,j.status,count(*),
+            sum(length(j.ocr_text)),avg(j.confidence),
+            count(*) FILTER (WHERE j.error_code='NO_OCR_TEXT'),
+            count(*) FILTER (WHERE j.error_code LIKE 'low_confidence_%%'
+                              OR j.error_code LIKE 'missing_word_confidence%%')
+            FROM {n['ocr']} j JOIN {n['docs']} d ON d.doc_id=j.doc_id
+            AND d.source_hash=j.source_hash AND d.extraction_hash=j.extraction_hash
+            WHERE j.doc_id=%s AND j.source_hash=%s AND j.page_number=%s
+            AND j.ocr_hash=%s GROUP BY j.kind,j.status ORDER BY 1,2""",
+            (r["doc_id"],r["source_sha256"],1528,ocr_fingerprint(settings(d["capture"]))))
+        print("Kind/status/jobs/OCR chars/mean confidence/no-text/low-confidence:")
+        for row in cur.fetchall(): print(row)
+finally:
+    conn.rollback()
+    conn.close()
+PY
+~~~
+
+No private source content in Git. These metrics do not establish visual semantic accuracy or cleanup eligibility. Do not retry the failed page unchanged; a proper quality-reviewed form/text-only route must preserve all source text and still route genuine text-free figures.
