@@ -380,7 +380,7 @@ def read_figures(root,capture_id,number,*,settings=None):
 
 
 def _verify_page(root, capture_id, number, *, max_pixels=MAX_PIXELS, max_png_bytes=MAX_PNG_BYTES,
-                 timings=None, phase="verify"):
+                 timings=None, phase="verify", load_image=False):
     png, manifest = _paths(root, capture_id, number)
     record = _timed(timings, phase+"_manifest_read",
                     lambda: json.loads(manifest.read_text(encoding="utf-8")))
@@ -406,46 +406,51 @@ def _verify_page(root, capture_id, number, *, max_pixels=MAX_PIXELS, max_png_byt
         _timed(timings, phase+"_raster_inventory", _verify_rasters, root, capture_id, record)
         _timed(timings, phase+"_vector_inventory", _verify_vectors, record)
         _timed(timings, phase+"_figure_inventory", _verify_figures, record)
-        return record
+        return (record, None, None) if load_image else record
     if record.get("image_file") != png.name or record.get("representation") not in (None, "rendered_page"):
         raise ValueError("Invalid rendered evidence manifest")
     _hash_id(record["image_sha256"])
     size = record["image_bytes"]
     if (type(size) is not int or not 0 < size <= max_png_bytes
-            or png.stat().st_size != size
-            or _timed(timings, phase+"_image_checksum", digest_file, png) != record["image_sha256"]):
+            or png.stat().st_size != size):
+        raise ValueError("Page evidence image checksum/size mismatch")
+    data = None
+    if load_image:
+        # Return only the exact verified bytes. Do not decode a path and then
+        # reread/decode a potentially different buffer for downstream crops.
+        with png.open("rb") as stream:
+            data = stream.read(max_png_bytes + 1)
+        if len(data) != size:
+            raise ValueError("Page evidence image checksum/size mismatch")
+        digest = _timed(timings, phase+"_image_checksum", _sha, data)
+    else:
+        digest = _timed(timings, phase+"_image_checksum", digest_file, png)
+    if digest != record["image_sha256"]:
         raise ValueError("Page evidence image checksum/size mismatch")
     # Decode the actual stored image, not only the manifest's claimed dimensions.
     import fitz
-    pix = _timed(timings, phase+"_image_decode", fitz.Pixmap, str(png))
+    pix = _timed(timings, phase+"_image_decode", fitz.Pixmap,
+                 data if load_image else str(png))
     if (pix.width != record["pixel_width"] or pix.height != record["pixel_height"]
             or pix.width * pix.height > max_pixels):
         raise ValueError("Page evidence image geometry mismatch")
     _timed(timings, phase+"_raster_inventory", _verify_rasters, root, capture_id, record)
     _timed(timings, phase+"_vector_inventory", _verify_vectors, record)
     _timed(timings, phase+"_figure_inventory", _verify_figures, record)
-    return record
+    return (record, data, pix) if load_image else record
 
 
 
 def _load_region_page(root, capture_id, number, settings=None):
     """Verify one immutable page buffer for a bounded group of local crops."""
-    import fitz
     settings = _settings({} if settings is None else settings)
     _full_range(number, number)
-    record = _verify_page(root, capture_id, number,
-                          max_pixels=settings["max_pixels"],
-                          max_png_bytes=settings["max_png_bytes"])
+    record, data, pix = _verify_page(root, capture_id, number,
+                                    max_pixels=settings["max_pixels"],
+                                    max_png_bytes=settings["max_png_bytes"],
+                                    load_image=True)
     if record.get("representation") == "native_text_only_candidate":
         raise ValueError("NO_RETAINED_PIXELS: native-only page")
-    png, _ = _paths(root, capture_id, number)
-    # Verify the exact byte buffer that is returned/decoded; no trust in a
-    # previous path lookup if the filesystem changes between reads.
-    with png.open("rb") as stream:
-        data = stream.read(settings["max_png_bytes"] + 1)
-    if len(data) != record["image_bytes"] or _sha(data) != record["image_sha256"]:
-        raise ValueError("Page evidence image checksum/size mismatch")
-    pix = fitz.Pixmap(data)
     return record, data, pix, settings
 
 
