@@ -15,7 +15,6 @@ import logging
 import re
 import threading
 import time
-from collections import deque
 
 LANGUAGE = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$")
 
@@ -307,10 +306,11 @@ class GoogleTranslation:
         raise RuntimeError("Translation attempts exhausted")
 
     def _translated_batches(self,batches):
-        """Keep at most workers requests in flight, in input order.
+        """Yield completed batches with their original row-index mapping.
 
-        A worker owns its own HTTP session. Failures propagate before the
-        caller publishes anything; no unbounded executor submission.
+        A worker owns its own HTTP session. Bound outstanding work to workers,
+        refill after any completion and never change provider inputs or limits.
+        apply_rows writes by original row index and publishes only on success.
         """
         if self.cfg["workers"]==1:
             # A session belongs to this caller, unless explicitly injected.
@@ -333,15 +333,24 @@ class GoogleTranslation:
             return self._batch(list(batch),session=local.session)
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=self.cfg["workers"]) as pool:
-                pending=deque()
-                for batch in batches:
-                    pending.append((batch,pool.submit(work,batch)))
-                    if len(pending)>=self.cfg["workers"]:
-                        first,future=pending.popleft()
-                        yield first,future.result()
+                pending={}
+                source=iter(batches)
+                def refill():
+                    while len(pending)<self.cfg["workers"]:
+                        try:
+                            batch=next(source)
+                        except StopIteration:
+                            break
+                        pending[pool.submit(work,batch)]=batch
+                refill()
                 while pending:
-                    first,future=pending.popleft()
-                    yield first,future.result()
+                    done,_=concurrent.futures.wait(
+                        pending,return_when=concurrent.futures.FIRST_COMPLETED)
+                    # Validate completed requests before admitting more work.
+                    completed=[(pending.pop(future),future.result()) for future in done]
+                    for batch,response in completed:
+                        yield batch,response
+                    refill()
         finally:
             for session in sessions:
                 session.close()
