@@ -153,6 +153,36 @@ class DeploymentTests(unittest.TestCase):
         self.assertTrue(all(v==["ocr","visual","publish"] for v in stages.values()))
         self.assertFalse(live)
 
+    def test_opt_in_materializers_overlap_with_one_translator(self):
+        import threading
+        from production import finish_captured
+        d={"capture":{},"retrieval":{},"visual_llm":None,"translation":{"model":"nmt"},
+           "gcp_key":"unused","authorized_ocr":True,
+           "limits":{"ocr_max_jobs":100,"finish_workers":2,"materialize_workers":2,
+                     "finish_materialize_workers":2},"evidence":"unused"}
+        records=[json.dumps({"doc_id":str(i)*64,"status":"LOCAL_CAPTURE_VERIFIED",
+                 "format":"pdf","source_sha256":"a"*64,"capture_id":str(i)*64}) for i in (1,2)]
+        rendezvous=threading.Barrier(2,timeout=5)
+        def publish(*args,**kwargs):
+            rendezvous.wait()
+            return {"status":"SUCCESS"}
+        with (patch("reuse_materialize.verify_output"),
+              patch("translation_stage.GoogleTranslation") as translator,
+              patch("deferred_ocr.enqueue",return_value={"candidates":0,"inserted":0}),
+              patch("deferred_ocr.retrieval_results",return_value=([],[])),
+              patch("reuse_materialize.run_one",side_effect=publish) as run):
+            self.assertEqual(finish_captured(d,None,records=records),{"SUCCESS":2})
+            translator.assert_called_once()
+            self.assertEqual(run.call_count,2)
+            self.assertTrue(all(call.kwargs["translator"] is translator.return_value
+                                for call in run.call_args_list))
+        # Conservative pool floor with two independent materializers.
+        d.update(pool_enabled=True,pool_max_connections=12)
+        with (patch("reuse_materialize.verify_output"),patch("translation_stage.GoogleTranslation"),
+              patch("deferred_ocr.settings",return_value={"workers":8})):
+            with self.assertRaisesRegex(ValueError,"at least 13 pool connections"):
+                finish_captured(d,None,records=records)
+
     def test_opt_in_shared_visual_runtime_is_single_owner(self):
         import contextlib
         import threading
@@ -221,10 +251,12 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual(d["limits"]["finish_workers"],1)
             c["DEPLOYMENT"]["finish_workers"]="3"
             c["DEPLOYMENT"]["shared_visual_runtime"]="true"
+            c["DEPLOYMENT"]["finish_materialize_workers"]="2"
             save(path,c)
             parallel=resolve_configuration(path)
             self.assertEqual(parallel["limits"]["finish_workers"],3)
             self.assertTrue(parallel["limits"]["shared_visual_runtime"])
+            self.assertEqual(parallel["limits"]["finish_materialize_workers"],2)
             self.assertEqual(parallel["retrieval"]["_fingerprint"],d["retrieval"]["_fingerprint"])
             self.assertEqual(parallel["capture"]["_fingerprint"],d["capture"]["_fingerprint"])
             parallel["visual_llm"]=({}, {"read_workers":1})

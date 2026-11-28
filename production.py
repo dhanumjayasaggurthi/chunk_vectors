@@ -133,6 +133,10 @@ def resolve_configuration(path="config.ini"):
     if not 1<=finish_workers<=8:
         raise ValueError("finish_workers must be 1..8")
     limits["finish_workers"]=finish_workers
+    finish_materialize_workers=dep.getint("finish_materialize_workers",1)
+    if not 1<=finish_materialize_workers<=min(finish_workers,limits["materialize_workers"]):
+        raise ValueError("finish_materialize_workers must be within finish_workers and materialize_workers")
+    limits["finish_materialize_workers"]=finish_materialize_workers
     limits["shared_visual_runtime"]=dep.getboolean("shared_visual_runtime",fallback=False)
     if retrieval["embedding"]["enabled"] is not False:
         raise ValueError("Deployment policy embedding.enabled must remain false; use explicit embed command")
@@ -188,6 +192,7 @@ def plan(d):
             "retrieval_profile_hash":d["retrieval"]["_fingerprint"],
             "workers_max":d["batch"]["workers"],
             "finish_documents_max":d["limits"].get("finish_workers",1),
+            "finish_materialize_workers":d["limits"].get("finish_materialize_workers",1),
             "shared_visual_runtime":d["limits"].get("shared_visual_runtime",False),"writes":False,
             "cloud_calls":False}
 
@@ -403,19 +408,24 @@ def finish_captured(d,receipt,*,records=None,admit=None):
     workers=d["limits"].get("finish_workers",1)
     if type(workers) is not int or not 1<=workers<=8:
         raise ValueError("finish_workers must be 1..8")
+    materializers=d["limits"].get("finish_materialize_workers",1)
+    if type(materializers) is not int or not 1<=materializers<=min(workers,d["limits"].get("materialize_workers",workers)):
+        raise ValueError("Invalid finish materialization worker count")
     if workers>1 and d.get("pool_enabled"):
         from deferred_ocr import settings as ocr_settings
-        # Each OCR worker can hold one connection. Materialization holds a
-        # document advisory lock and needs a second connection for writes.
-        if d["pool_max_connections"]<ocr_settings(p)["workers"]+3:
-            raise ValueError("Parallel finish requires OCR workers + 3 pool connections")
+        # Each materializer holds an advisory-lock lease and may need a
+        # second lease to load/publish; keep one additional coordinator lease.
+        required=ocr_settings(p)["workers"]+2*materializers+1
+        if d["pool_max_connections"]<required:
+            raise ValueError(f"Parallel finish requires at least {required} pool connections")
     if workers>1 and admit is None and d.get("batch",{}).get("resource_guard"):
         admit=_enrichment_admission(d["batch"])
     stopped=threading.Event()
     systemic={"HTTP_401","HTTP_403","HTTP_404","MODEL_DEPLOYMENT_MISMATCH"}
     shared_visual=bool(d["limits"].get("shared_visual_runtime",False) and d["visual_llm"])
     runtime=None
-    ocr_gate,materialize_gate=threading.Lock(),threading.Lock()
+    ocr_gate=threading.Lock()
+    materialize_gate=threading.BoundedSemaphore(materializers)
     visual_gate=threading.BoundedSemaphore(workers) if shared_visual else threading.Lock()
 
     class _FinishStopped(Exception):

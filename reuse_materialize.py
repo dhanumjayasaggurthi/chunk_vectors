@@ -857,7 +857,10 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                 finally:
                     conn.rollback()
                     conn.close()
+            tick=time.monotonic()
             struct, digest = load_extracted_document(profile, doc_id)
+            LOG.info("materialize doc=%s stage=load_source elapsed_seconds=%.3f",
+                     str(doc_id)[:12],time.monotonic()-tick)
             if enrichment is not None:
                 digest=hashlib.sha256((digest+"\x00enriched-v1\x00"+_safe_json(enrichment)).encode()).hexdigest()
             if translator is not None:
@@ -866,6 +869,7 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                 _reject_translation_loss(doc_id,names)
             if _current(str(doc_id),digest,profile,names):
                 return {"doc_id":str(doc_id),"status":"SKIPPED"}
+            tick=time.monotonic()
             try:
                 rows=prepare_document(struct,profile)
             except ValueError as exc:
@@ -874,10 +878,18 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                 rows=[]
             if enrichment is not None:
                 rows=append_enrichment_rows(struct,profile,rows,enrichment)
+            LOG.info("materialize doc=%s stage=chunk_metadata rows=%d elapsed_seconds=%.3f",
+                     str(doc_id)[:12],len(rows),time.monotonic()-tick)
             if translator is not None:
+                tick=time.monotonic()
                 rows=translator.apply_rows(rows,profile,getattr(struct,"source_metadata",{}))
+                LOG.info("materialize doc=%s stage=translation elapsed_seconds=%.3f",
+                         str(doc_id)[:12],time.monotonic()-tick)
             check_version()
+            tick=time.monotonic()
             save_document(str(doc_id),digest,profile,names,rows)
+            LOG.info("materialize doc=%s stage=publish elapsed_seconds=%.3f",
+                     str(doc_id)[:12],time.monotonic()-tick)
             return {"doc_id":str(doc_id),"status":"SUCCESS","chunks":len(rows)}
     except Exception as exc:
         # A broken document cannot poison other documents. A DB outage must

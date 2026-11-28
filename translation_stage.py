@@ -8,8 +8,10 @@ workers; results are idempotent under a stable semantic fingerprint.
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
@@ -262,10 +264,16 @@ class GoogleTranslation:
             raise ValueError("Injected translation session requires one worker")
         self.next_request=0.0
         self._rate_lock=threading.Lock()
+        # Shared translator: provider concurrency is aggregate, not per doc.
+        self._request_slots=threading.BoundedSemaphore(self.cfg["workers"])
         self.identity=translation_fingerprint(provider="google-translate-v2",
                                   model=self.cfg["model"],glossary_version="en-auto-source-v1")
 
     def _batch(self,values,*,session=None):
+        with self._request_slots:
+            return self._batch_with_slot(values,session=session)
+
+    def _batch_with_slot(self,values,*,session=None):
         if session is None:
             if self.session is None:
                 self.session=_google_session(self.key_path)
@@ -305,8 +313,14 @@ class GoogleTranslation:
         caller publishes anything; no unbounded executor submission.
         """
         if self.cfg["workers"]==1:
-            for batch in batches:
-                yield batch,self._batch(list(batch))
+            # A session belongs to this caller, unless explicitly injected.
+            # The aggregate slot also serializes injected-session requests.
+            with contextlib.ExitStack() as resources:
+                session=self.session
+                for batch in batches:
+                    if session is None:
+                        session=resources.enter_context(contextlib.closing(_google_session(self.key_path)))
+                    yield batch,self._batch(list(batch),session=session)
             return
         local=threading.local()
         sessions=[]
@@ -361,9 +375,14 @@ class GoogleTranslation:
         import tiktoken
         encoder=tiktoken.get_encoding(profile["chunking"].get("tokenizer","cl100k_base")) if english_contract else None
         result=list(rows)
+        started=time.monotonic()
+        batch_count=unique_inputs=characters=0
         # Translation results are applied on the coordinator thread and only
         # returned once all bounded batches have succeeded.
         for batch,responses in self._translated_batches(self._input_batches(result,english_contract)):
+            batch_count+=1
+            unique_inputs+=len(batch)
+            characters+=sum(map(len,batch))
             if len(responses)!=len(batch):
                 raise ValueError("Translation response count mismatch")
             occurrences=((i,language,english) for indices,(language,english) in zip(batch.values(),responses)
@@ -400,4 +419,8 @@ class GoogleTranslation:
                           sources,max_tokens=profile["embedding"].get("input_max_tokens",6000),
                           tokenizer=profile["chunking"].get("tokenizer","cl100k_base"))
                 result[i]=row[:7]+(embedding,)+row[8:13]+(json.dumps(meta,ensure_ascii=False,sort_keys=True),)+row[14:]
+        logging.getLogger(__name__).info(
+            "translation doc=%s rows=%d batches=%d unique_batch_inputs=%d characters=%d elapsed_seconds=%.3f",
+            str(result[0][1])[:12] if result else "-",len(result),batch_count,
+            unique_inputs,characters,time.monotonic()-started)
         return result

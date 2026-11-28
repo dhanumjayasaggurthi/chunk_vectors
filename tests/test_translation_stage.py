@@ -155,6 +155,45 @@ class TestTranslationUnit(unittest.TestCase):
         self.assertTrue(all(s.closed for s in sessions))
         self.assertGreaterEqual(started[-1]-started[0],.06)
 
+    def test_multiple_documents_share_translation_request_limit(self):
+        import concurrent.futures
+        import time
+        from unittest.mock import patch
+        from translation_stage import GoogleTranslation
+        cfg={"model":"nmt","rpm":6000,"max_chars":100,"timeout_seconds":60,
+             "attempts":1,"workers":2}
+        translator=GoogleTranslation("not-used",cfg)
+        active=peak=0
+        lock=threading.Lock()
+        class Response:
+            status_code=200
+            def __init__(self,values): self.values=values
+            def raise_for_status(self): pass
+            def json(self):
+                return {"data":{"translations":[{"detectedSourceLanguage":"fr",
+                    "translatedText":"English "+v} for v in self.values]}}
+        class Session:
+            def __init__(self): self.owner=threading.get_ident()
+            def post(self,url,*,json,timeout):
+                nonlocal active,peak
+                assert self.owner==threading.get_ident()
+                with lock:
+                    active+=1
+                    peak=max(peak,active)
+                try:
+                    time.sleep(.05)
+                    return Response(json["q"])
+                finally:
+                    with lock: active-=1
+            def close(self): pass
+        inputs=[[{str(i):[i]} for i in range(start,start+6)] for start in (0,6,12)]
+        with patch("translation_stage._google_session",side_effect=lambda _:Session()):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as docs:
+                outputs=list(docs.map(lambda batches:list(translator._translated_batches(batches)),inputs))
+        self.assertEqual([[b for b,_ in out] for out in outputs],inputs)
+        self.assertGreater(peak,1)
+        self.assertLessEqual(peak,2)
+
     def test_invalid_language_refuses_translation(self):
         with self.assertRaises(ValueError):
             compose_language_input("texte","english",language="bad code")
