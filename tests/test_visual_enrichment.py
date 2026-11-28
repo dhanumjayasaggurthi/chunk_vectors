@@ -74,6 +74,24 @@ class VisualEnrichmentTests(unittest.TestCase):
             with patch("fitz.Pixmap", wraps=fitz.Pixmap) as decode:
                 read_region(root/"retained",cid,1,settings=fast)
                 self.assertEqual(decode.call_count,1)
+            # Even a matching byte checksum cannot hide invalid image
+            # geometry, channel count or DPI in a retained manifest.
+            import hashlib
+            original_manifest=manifest.read_bytes()
+            wrong_dpi=fitz.Pixmap(data)
+            wrong_dpi.set_dpi(151,151)
+            wrong_gray=fitz.Pixmap(fitz.csGRAY,actual)
+            wrong_gray.set_dpi(150,150)
+            for bad in (wrong_dpi.tobytes("png"),wrong_gray.tobytes("png")):
+                png.write_bytes(bad)
+                record=json.loads(original_manifest)
+                record.update(image_sha256=hashlib.sha256(bad).hexdigest(),
+                              image_bytes=len(bad))
+                manifest.write_text(json.dumps(record),encoding="utf-8")
+                with self.assertRaisesRegex(ValueError,"geometry mismatch"):
+                    _verify_page(root/"retained",cid,1)
+            manifest.write_bytes(original_manifest)
+            png.write_bytes(data)
             corrupted=bytearray(data)
             corrupted[-10]^=1
             png.write_bytes(corrupted)
