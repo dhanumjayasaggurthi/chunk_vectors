@@ -46,6 +46,29 @@ def save(path,c):
     with path.open("w") as f:c.write(f)
 
 class DeploymentTests(unittest.TestCase):
+    def test_visual_identity_mismatch_rejected_before_capture_and_encoder_visible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            path,c=fixture(root)
+            model=root/"visual.json"
+            model.write_bytes((REPO/"profiles/visual_enrichment_pilot.json").read_bytes())
+            c["DEPLOYMENT"].update(authorized_visual_llm="true",
+                visual_llm_profile=str(model),
+                visual_llm_execution=str(REPO/"profiles/visual_enrichment_execution_pilot.json"))
+            cfg=json.loads(model.read_text(encoding="utf-8"))
+            c[cfg["section"]].update(model=cfg["model"],deployment="different-deployment")
+            save(path,c)
+            with self.assertRaisesRegex(ValueError,"MODEL_DEPLOYMENT_MISMATCH"):
+                resolve_configuration(path)
+            c[cfg["section"]]["deployment"]=cfg["deployment"]
+            c[cfg["section"]]["model"]="different-model"
+            save(path,c)
+            with self.assertRaisesRegex(ValueError,"MODEL_DEPLOYMENT_MISMATCH"):
+                resolve_configuration(path)
+            c[cfg["section"]]["model"]=cfg["model"]
+            save(path,c)
+            self.assertEqual(plan(resolve_configuration(path))["png_encoding"],"mupdf")
+
     def test_finish_reports_visual_failure_and_stops_systemic_error(self):
         from production import finish_captured
         from unittest.mock import Mock
@@ -66,7 +89,7 @@ class DeploymentTests(unittest.TestCase):
                                                                   "error_code":"HTTP_401"}])),
               self.assertLogs("production",level="INFO") as captured):
             result=finish_captured(d,None,records=records)
-        self.assertEqual(result,{"FAILED":1})
+        self.assertEqual(result,{"FAILED":1,"NOT_ADMITTED_SYSTEMIC":1})
         self.assertEqual(enqueue.call_count,1)
         ocr_run.assert_not_called()
         self.assertTrue(any("page=7 code=HTTP_401" in line for line in captured.output))
@@ -288,7 +311,8 @@ class DeploymentTests(unittest.TestCase):
               patch("reuse_materialize.run_one") as publish):
             result=finish_captured(d,None,records=records)
             self.assertEqual(result.get("FAILED"),1)
-            self.assertGreaterEqual(result.get("NOT_ADMITTED_SYSTEMIC",0),1)
+            self.assertEqual(result.get("NOT_ADMITTED_SYSTEMIC"),5)
+            self.assertEqual(sum(result.values()),len(records))
             model.assert_called_once()
             publish.assert_not_called()
 
