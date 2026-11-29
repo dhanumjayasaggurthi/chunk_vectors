@@ -333,6 +333,53 @@ def discover(c, stop, max_chunks):
         finally:
             release(conn)
 
+def discover_watch_pass(c,stop):
+    """Discover committed NULL vectors without a permanent high-water cursor."""
+    cursor=None
+    admitted=0
+    while not stop.is_set():
+        conn=db()
+        try:
+            with conn.cursor() as cur:
+                where=f"s.{c['vec']} IS NULL"
+                args=[]
+                if c.get("profile_hash"):
+                    where+=" AND s.profile_hash=%s"
+                    args.append(c["profile_hash"])
+                if cursor is not None:
+                    where+=f" AND s.{c['id']}>%s::{c['idtype']}"
+                    args.append(cursor)
+                cur.execute(f"""SELECT s.{c['id']}::text FROM {c['table']} s
+                    WHERE {where} AND NOT EXISTS (
+                        SELECT 1 FROM embedding_runtime.tasks t
+                        WHERE t.job_key=%s AND t.row_id=s.{c['id']}::text
+                        AND t.status IN ('PENDING','RUNNING','FAILED'))
+                    ORDER BY s.{c['id']} LIMIT 2000""",(*args,c["job"]))
+                ids=[r[0] for r in cur.fetchall()]
+                if ids:
+                    _enqueue_ids(cur,c["job"],ids)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            release(conn)
+        if not ids:
+            break
+        admitted+=len(ids)
+        cursor=ids[-1]
+    return admitted
+
+
+def discover_watch(c,stop,interval):
+    # discovery_done stays false even when the queue is temporarily empty.
+    while not stop.is_set():
+        admitted=discover_watch_pass(c,stop)
+        if admitted:
+            LOG.info("embedding_watch_admitted job_key=%s rows=%s",c["job"],admitted)
+        stop.wait(interval)
+
+
 def claim(c, owner):
     token=str(uuid.uuid4())
     result=txn("""WITH todo AS (
@@ -723,12 +770,17 @@ def worker(c,owner,stop):
         session.close()
 
 def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
-                   retry_failed=False,rescan_source=False,publication_feed=None):
+                   retry_failed=False,rescan_source=False,publication_feed=None,watch_interval=None):
     """Run many workers/hosts. Per-row failures remain queryable and do not abort the run."""
     global POOL
     if not profile["embedding"]["enabled"]:raise ValueError("Embeddings disabled")
     if not 1<=workers<=128:raise ValueError("workers must be 1..128")
     if max_chunks is not None and max_chunks<1:raise ValueError("max_chunks must be positive")
+    if watch_interval is not None and (type(watch_interval) is not int or not 5<=watch_interval<=3600
+            or dry_run or max_chunks is not None or retry_failed or rescan_source
+            or publication_feed is not None or not profile["embedding"]["reuse_existing"]
+            or not profile.get("_fingerprint")):
+        raise ValueError("Watch requires uncapped reuse-existing current-profile embedding mode")
     if publication_feed is not None and (dry_run or max_chunks is not None
             or retry_failed or not rescan_source or not profile["embedding"]["reuse_existing"]
             or not profile.get("_fingerprint")):
@@ -777,15 +829,16 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
         # discovery_done before all source publications are admitted.
         lock_conn=db()
         with lock_conn.cursor() as cur:
-            lock_fn=("pg_try_advisory_lock" if publication_feed is not None
+            lock_fn=("pg_try_advisory_lock" if publication_feed is not None or watch_interval is not None
                      else "pg_try_advisory_lock_shared")
             cur.execute(f"SELECT {lock_fn}(hashtextextended(%s,0))",
                         ("embedding-discovery:"+c["table"],))
             if not cur.fetchone()[0]:
                 raise RuntimeError("Embedding discovery already active in an incompatible mode")
         lock_conn.commit()
-        if publication_feed is not None:
+        if publication_feed is not None or watch_interval is not None:
             c["profile_hash"]=profile["_fingerprint"]
+        if publication_feed is not None:
             c["scoped_discovery_drained"]=threading.Event()
         initialize(job,quota,rpm,tpm,c['batch_tokens'],{
             "source_schema": profile["existing_chunks"]["schema"],
@@ -798,7 +851,7 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
             txn("""UPDATE embedding_runtime.tasks SET status='PENDING',updated_at=now(),
                processing_comment='Explicitly requeued; prior failure reason retained'
                WHERE job_key=%s AND status='FAILED'""",(job,))
-        if rescan_source:
+        if rescan_source or watch_interval is not None:
             txn("UPDATE embedding_runtime.runs SET cursor_id=NULL,discovery_done=false WHERE job_key=%s",(job,))
         if threading.current_thread() is threading.main_thread():
             for sig in (signal.SIGINT,signal.SIGTERM):
@@ -813,7 +866,9 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
         errors=[]
         def producer():
             try:
-                if publication_feed is None:
+                if watch_interval is not None:
+                    discover_watch(c,stop,watch_interval)
+                elif publication_feed is None:
                     discover(c,stop,max_chunks)
                 else:
                     discover_publications(c,stop,publication_feed)
@@ -842,6 +897,9 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
             LOG.info("embedding_finished job_key=%s states=%s discovery_done=%s",
                      job, states, done)
             result=dict(job_key=job,states=states,discovery_done=done)
+            if watch_interval is not None:
+                result["watch_stopped"]=stop.is_set()
+                result["watch_interval_seconds"]=watch_interval
             if publication_feed is not None:
                 result["publication_streaming"]={"notified":publication_feed.notified,
                     "deferred_to_final_scan":publication_feed.deferred,

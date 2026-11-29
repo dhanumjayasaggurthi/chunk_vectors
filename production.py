@@ -1021,7 +1021,7 @@ def source_completion_audit(d, row, job_key=None, *, text_only=False):
     return {**result,"blockers":blockers,"mechanical_proof_current":not blockers}
 
 
-def run_embeddings(d, *, dry_run=False, retry_failed=False, rescan_source=False,publication_feed=None):
+def run_embeddings(d, *, dry_run=False, retry_failed=False, rescan_source=False,publication_feed=None,watch_interval=None):
     from existing_embeddings import embed_existing
     ep=copy.deepcopy(d["retrieval"])
     ep["embedding"]["enabled"]=True
@@ -1029,8 +1029,9 @@ def run_embeddings(d, *, dry_run=False, retry_failed=False, rescan_source=False,
     result=embed_existing(ep,dry_run=dry_run,max_chunks=lim["embedding_max_chunks"] or None,
                           workers=lim["embedding_workers"],retry_failed=retry_failed,
                           rescan_source=rescan_source,
-                          **({"publication_feed":publication_feed} if publication_feed is not None else {}))
-    if not dry_run:
+                          **({"publication_feed":publication_feed} if publication_feed is not None else {}),
+                          **({"watch_interval":watch_interval} if watch_interval is not None else {}))
+    if not dry_run and watch_interval is None:
         result["coverage"]=embedding_completion(d,result)
     return result
 
@@ -1052,6 +1053,7 @@ def main(argv=None):
     parser.add_argument("--allow-logical-locators",action="store_true")
     parser.add_argument("--retry-failed",action="store_true")
     parser.add_argument("--rescan-source",action="store_true")
+    parser.add_argument("--watch",type=int,metavar="SECONDS",help="Keep embedding workers alive and poll new committed text")
     parser.add_argument("--dispose-evidence",action="store_true")
     parser.add_argument("--dispose-after-text",action="store_true",help="Explicitly approve temporary evidence cleanup before embeddings")
     parser.add_argument("--disposal-policy-reference")
@@ -1063,6 +1065,9 @@ def main(argv=None):
         parser.error("--targeted-recovery requires visual-probe and an explicit page")
     if args.before_init and args.command!="preflight":
         parser.error("--before-init applies only to preflight")
+    if args.watch is not None and (args.command!="embed" or not 5<=args.watch<=3600
+            or args.retry_failed or args.rescan_source):
+        parser.error("--watch requires embed, interval 5..3600 seconds, no retry/rescan options")
     if (args.retry_failed or args.rescan_source) and args.command!="embed":
         parser.error("Embedding retry/rescan options apply only to embed")
     if args.dispose_evidence and args.command!="run":
@@ -1084,6 +1089,8 @@ def main(argv=None):
         parser.error("Run from the repository directory containing local config.ini")
     logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
     d=resolve_configuration()
+    if args.dispose_after_text and d["enable_embeddings"]:
+        parser.error("--dispose-after-text requires enable_embeddings=false; use independent embed workers")
     from evidence_lifecycle import evidence_session,validate_isolation
     # Read-only catalog commands do not touch retained evidence. All actual
     # evidence consumers using production CLI participate in root exclusion.
@@ -1311,8 +1318,8 @@ def _execute_command(parser,args,d):
         if cmd=="embed" and not d["authorized_embedding"]:
             raise PermissionError("Explicit embedding provider authorization required")
         result=run_embeddings(d,dry_run=cmd=="embed-preview",retry_failed=args.retry_failed,
-                              rescan_source=args.rescan_source)
-        if cmd=="embed":
+                              rescan_source=args.rescan_source,watch_interval=args.watch)
+        if cmd=="embed" and args.watch is None:
             code=int(not result["coverage"]["complete"])
     print(json.dumps(result,indent=2,ensure_ascii=True,default=str))
     return code

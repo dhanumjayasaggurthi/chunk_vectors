@@ -656,7 +656,10 @@ def execute_with_targeted_recovery(root,prepared,config,cfg,quota,locks,*,sessio
     # Do not change existing identities or retry successful cached pages.
     if _cache_path(root,prepared).exists():
         return _execute_page(root,prepared,config,cfg,quota,locks,session=session,metrics=metrics)
-    alternative,model=targeted_recovery(prepared,config)
+    try:
+        alternative,model=targeted_recovery(prepared,config)
+    except ValueError:
+        return _execute_page(root,prepared,config,cfg,quota,locks,session=session,metrics=metrics)
     if _cache_path(root,alternative).exists():
         return _execute_page(root,alternative,model,{**cfg,"max_attempts":1},
                              quota,locks,session=session,metrics=metrics)

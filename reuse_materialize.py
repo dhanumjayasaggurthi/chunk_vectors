@@ -618,6 +618,11 @@ def init_output(profile, *, apply=False):
                 f"CREATE INDEX IF NOT EXISTS {_safe_identifier(names['table_name'] + '_doc_idx')} "
                 f"ON {names['table']} (doc_id)"
             )
+            # Explicit initialization prepares the pending-vector hot path.
+            cur.execute(
+                f"CREATE INDEX IF NOT EXISTS {_safe_identifier(names['table_name'] + '_pending_vec_idx')} "
+                f"ON {names['table']} (chunk_id) WHERE chunk_vector IS NULL"
+            )
             cur.execute(f"SELECT DISTINCT profile_hash FROM {names['status']} LIMIT 2")
             seen = {x[0] for x in cur.fetchall()}
             if seen and seen != {profile["_fingerprint"]}:

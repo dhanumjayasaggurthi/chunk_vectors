@@ -45,6 +45,23 @@ class TestRealDatabase(TestCase):
         engine.POOL.closeall()
         engine.POOL=None
 
+    def test_watch_discovers_late_rows_without_retrying_terminal_failures(self):
+        stop=threading.Event()
+        self.assertEqual(engine.discover_watch_pass(self.cfg,stop),8)
+        self.assertEqual(engine.discover_watch_pass(self.cfg,stop),0)
+        token,ids=engine.claim(self.cfg,"watch")
+        self.assertEqual(len(ids),8)
+        with mock.patch.object(engine,"call",return_value=[[1.0,0.0,0.0] for _ in ids]):
+            engine.process(self.cfg,None,token,ids,stop)
+        engine.txn("UPDATE public.embedding_integration_rows SET embedding=NULL WHERE id=5")
+        engine.txn("UPDATE embedding_runtime.tasks SET status='FAILED' WHERE job_key=%s AND row_id='5'",(self.job,))
+        engine.txn("INSERT INTO public.embedding_integration_rows(id,input_text) VALUES(0,'late low key'),(9,'late high key')")
+        self.assertEqual(engine.discover_watch_pass(self.cfg,stop),2)
+        _,new_ids=engine.claim(self.cfg,"watch")
+        self.assertEqual(set(new_ids),{"0","9"})
+        self.assertEqual(engine.discover_watch_pass(self.cfg,stop),0)
+        self.assertFalse(engine.txn("SELECT discovery_done FROM embedding_runtime.runs WHERE job_key=%s",(self.job,),True)[0][0])
+
     def test_vector_commit_persists_matching_text_and_vector_hashes(self):
         engine.discover(self.cfg,threading.Event(),None)
         token,ids=engine.claim(self.cfg,"proof-worker")
