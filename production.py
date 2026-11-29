@@ -224,6 +224,7 @@ def plan(d):
             "visual_tpm":d["visual_llm"][1]["tpm"] if d.get("visual_llm") else None,
             "visual_workers":d["visual_llm"][1]["workers"] if d.get("visual_llm") else None,
             "visual_primary_mode":d["visual_llm"][0].get("primary_mode","legacy") if d.get("visual_llm") else None,
+            "staging_min_free_gib":d["batch"].get("staging_min_free_gib",0),
             "writes":False,
             "cloud_calls":False}
 
