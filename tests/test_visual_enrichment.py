@@ -161,6 +161,53 @@ class VisualEnrichmentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"checksum"):
                 prepare_page(root/"retained",cid,1,visual_settings=vs,config=cfg)
 
+    def test_opt_in_primary_schema_preserves_review_and_legacy_identity(self):
+        import fitz
+        from visual_enrichment import PRIMARY_MODE,primary_schema,VisualObservationContractError
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/"form.pdf"
+            with fitz.open() as doc:
+                p=doc.new_page(width=300,height=400)
+                p.insert_text((30,50),"Continuation sheet")
+                p.insert_text((30,80),"Dose: 20 mg")
+                p.insert_text((30,110),"Figure 1: Form layout")
+                doc.save(source)
+            vs={"dpi":150,"capture_figures":True}
+            retained=root/"retained"
+            cap=capture(source,retained,1,1,settings=vs,policy_id="test",
+                        authorized_page_derivatives=True)
+            base={**configuration(),"authorized_provider":True}
+            mode={**base,"primary_mode":PRIMARY_MODE}
+            legacy=prepare_page(retained,cap["capture_id"],1,visual_settings=vs,config=base)
+            pkt=prepare_page(retained,cap["capture_id"],1,visual_settings=vs,config=mode)
+            self.assertNotEqual(legacy["request_id"],pkt["request_id"])
+            self.assertNotEqual(legacy["identity"]["schema_sha256"],pkt["identity"]["schema_sha256"])
+            schema=primary_schema(pkt["context"],mode)
+            props=schema["properties"]["observations"]["items"]["properties"]
+            self.assertEqual(props["target"]["enum"],["page",*[c["id"] for c in pkt["context"]["candidates"]]])
+            self.assertEqual(props["caption_quote"]["enum"],[""])
+            self.assertNotIn("enum",props["observation"])
+            self.assertIn("regulatory forms",messages(pkt,mode)[0]["content"])
+            good={"observations":[{"target":"page","observation":"A form groups dose information",
+                    "caption_quote":"","uncertainty":"visible"}],"limitations":[]}
+            with patch("azure_client.call_visual_structured",return_value=(json.dumps(good),{})) as api:
+                result=call_prepared(pkt,mode,reserve=Mock())
+                self.assertTrue(result["requires_review"])
+                self.assertFalse(result["source_facts_verified"])
+                self.assertEqual(api.call_args.args[1],schema)
+            for bad in ({"observations":[],"limitations":["Unclear"]},
+                        {**good,"observations":[{**good["observations"][0],"observation":"Dose 20 mg"}]},
+                        {**good,"observations":[{**good["observations"][0],"caption_quote":"Dose"}]},
+                        {**good,"observations":[{**good["observations"][0],"target":"unknown"}]}):
+                with self.assertRaises(VisualObservationContractError):
+                    validate_response(json.dumps(bad),pkt,mode)
+            with self.assertRaises(ValueError):
+                validate_response(json.dumps({"observations":[],"limitations":["The visual requires further source review"]}),
+                                  pkt,mode,corrective=True)
+            large={"candidates":[{"id":str(i)} for i in range(129)]}
+            self.assertNotIn("enum",primary_schema(large,mode)["properties"]["observations"]["items"]["properties"]["target"])
+
     def test_single_page_probe_is_read_only_then_cached_and_bounded(self):
         import fitz
         import requests
