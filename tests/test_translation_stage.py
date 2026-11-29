@@ -93,6 +93,54 @@ class TestTranslationUnit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"count mismatch"):
             GoogleTranslation("not-used",cfg,session=session).apply_rows(rows,p,{})
 
+    def test_exact_english_proof_only_reuses_matching_native_and_ocr_text(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import Mock
+        from translation_stage import GoogleTranslation
+        from translation_audit import audit_rows
+        cfg={"model":"nmt","rpm":10000,"max_chars":5000,"timeout_seconds":60,"attempts":1}
+        identity=GoogleTranslation("unused",cfg).identity
+        text="Verified English source"
+        digest=hashlib.sha256(text.encode()).hexdigest()
+        trans={"provider":"google-translate-v2","fingerprint":identity,
+               "source_text_sha256":digest,"source_language":"en","target_language":"en",
+               "status":"ENGLISH_SOURCE"}
+        report,hashes=audit_rows([(text,text,trans,None),(text,text,trans,"ocr")],identity)
+        self.assertEqual(hashes,[digest])
+        self.assertEqual(report["counts"]["exact_english_reusable_rows"],2)
+        _,conflict=audit_rows([(text,text,trans,None),(text,"Different",trans,None)],identity)
+        self.assertEqual(conflict,[])
+        session=Mock()
+        response=session.post.return_value
+        response.status_code=200
+        response.json.return_value={"data":{"translations":[
+            {"detectedSourceLanguage":"en","translatedText":"English and German"},
+            {"detectedSourceLanguage":"en","translatedText":text}]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"proof.json"
+            proof={"version":1,"provider_fingerprint":identity,"sha256":hashes}
+            path.write_text(json.dumps(proof),encoding="utf-8")
+            translator=GoogleTranslation("unused",{**cfg,"english_proof":str(path)},session=session)
+            self.assertNotEqual(translator.identity,identity)
+            rows=[("id"+str(i),"doc","profile",i,"source","file.pdf",value,value,1,1,"","[]","{}",meta,"[]","{}")
+                  for i,(value,meta) in enumerate([(text,"{}"),(text,'{"source_kind":"ocr"}'),
+                        ("English und Deutsch","{}"),(text,'{"source_kind":"visual_model"}')])]
+            p={"output":{"text_contract":"english_v1"},"chunking":{"tokenizer":"cl100k_base"},
+               "embedding":{"input_fields":["chunk_text"]}}
+            result=translator.apply_rows(rows,p,{})
+            self.assertEqual(session.post.call_args.kwargs["json"]["q"],["English und Deutsch",text])
+            self.assertEqual([r[7] for r in result],[text,text,"English and German",text])
+            self.assertEqual([r[6] for r in result],[text,text,"English und Deutsch",None])
+            self.assertEqual(json.loads(result[0][13])["translation"]["route"],"EXACT_PRIOR_UNCHANGED_ENGLISH")
+            self.assertNotIn("route",json.loads(result[2][13])["translation"])
+            self.assertEqual(json.loads(result[3][13])["translation"]["status"],"MODEL_ENGLISH_UNVERIFIED")
+            proof["provider_fingerprint"]="0"*64
+            path.write_text(json.dumps(proof),encoding="utf-8")
+            with self.assertRaisesRegex(ValueError,"provider identity"):
+                GoogleTranslation("unused",{**cfg,"english_proof":str(path)},session=session)
+
     def test_translation_batches_deduplicate_exact_inputs_and_preserve_occurrences(self):
         from translation_stage import GoogleTranslation
         cfg={"model":"nmt","rpm":10000,"max_chars":100,"timeout_seconds":60,"attempts":1}
