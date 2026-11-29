@@ -52,6 +52,9 @@ ocr_max_jobs = 10000
 ocr_read_workers = 1
 ; Overlap OCR/translation/LLM with capture, reserving reader processes from the worker budget.
 overlap_enrichment = true
+; Experimental: embed committed documents while intake runs; uncapped reuse-existing only.
+; Keep disabled until isolated end-to-end qualification and concurrent DB capacity checks.
+overlap_embeddings = false
 embedding_workers = 4
 ; 0 means full target for embedding (only after explicit approval).
 embedding_max_chunks = 10000
