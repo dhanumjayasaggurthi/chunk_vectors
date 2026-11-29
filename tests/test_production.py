@@ -917,7 +917,13 @@ class DeploymentPostgresTests(unittest.TestCase):
                         self.assertTrue(streamed["publication_streaming"]["final_scan"])
                         self.assertEqual(streamed["publication_streaming"]["notified"],1)
                         self.assertEqual(streamed["coverage"]["publication_mismatch_documents"],0)
-                        from production import embedding_completion
+                        from production import embedding_completion,source_completion_audit
+                        member=next(x for x in map(json.loads,receipt.read_text().splitlines()) if x["doc_id"]==doc_id)
+                        proof=source_completion_audit(d,member,job)
+                        self.assertTrue(proof["mechanical_proof_current"],proof)
+                        self.assertFalse(proof["purge_safe"])
+                        wrong={**member,"source_sha256":"0"*64}
+                        self.assertFalse(source_completion_audit(d,wrong,job)["mechanical_proof_current"])
                         cn=get_conn()
                         try:
                             with cn:
@@ -925,6 +931,7 @@ class DeploymentPostgresTests(unittest.TestCase):
                                     cur.execute(f"UPDATE {n['status']} SET chunk_count=chunk_count+1 WHERE doc_id=%s",
                                                 (doc_id,))
                             mismatch=embedding_completion(d,streamed)
+                            self.assertFalse(source_completion_audit(d,member,job)["mechanical_proof_current"])
                             self.assertFalse(mismatch["complete"])
                             self.assertEqual(mismatch["missing_vectors"],0)
                             self.assertEqual(mismatch["publication_mismatch_documents"],1)

@@ -887,6 +887,129 @@ def embedding_completion(d, result):
             "publication_mismatch_documents":mismatch,"complete":complete}
 
 
+def source_completion_audit(d, row, job_key):
+    """Read-only mechanical proof for ONE receipt member, never purge approval.
+
+    The same repeatable-read snapshot reconciles source binding, native
+    pages, retrieval publication, native text hashes and committed vectors.
+    Independent semantic review, retention policy, reader ownership and
+    physical disposal are deliberately outside this check.
+    """
+    from db import get_conn
+    from page_stage import names as stage_names, extraction_fingerprint
+    from reuse_materialize import identifiers
+    fmt=row.get("format")
+    doc=row.get("doc_id")
+    source=row.get("source_sha256")
+    cid=row.get("capture_id")
+    valid=lambda x:isinstance(x,str) and re.fullmatch(r"[0-9a-f]{64}",x) is not None
+    if (fmt not in ("pdf","docx") or not valid(source) or not valid(cid)
+            or not valid(job_key) or not isinstance(doc,str)
+            or not valid(doc if fmt=="pdf" else doc.removeprefix("docx:"))
+            or (fmt=="docx" and not doc.startswith("docx:"))
+            or row.get("status")!="LOCAL_CAPTURE_VERIFIED"
+            or row.get("local_content_verified") is not True):
+        raise ValueError("Expected a verified source-versioned receipt member")
+    q=d["retrieval"]
+    p=d["capture"]
+    n=identifiers(q)
+    native=stage_names(p)
+    result={"doc_id":doc,"source_sha256":source,"capture_id":cid,
+            "format":fmt,"embedding_job_key":job_key,"writes":False,
+            "cloud_calls":False,"purge_safe":False,"durable_storage_verified":False,
+            "semantic_quality_verified":False,"mechanical_proof_current":False}
+    blockers=[]
+    conn=get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            cur.execute("SELECT set_config('statement_timeout',%s,true)",
+                        (str(d["limits"]["preflight_statement_timeout_ms"]),))
+            cur.execute("""SELECT EXISTS(SELECT 1 FROM pg_attribute
+                WHERE attrelid=to_regclass(%s) AND attname='source_binding'
+                AND atttypid='jsonb'::regtype AND NOT attisdropped)""",(n["status"],))
+            if not cur.fetchone()[0]:
+                return {**result,"blockers":["LEGACY_PUBLICATION_WITHOUT_SOURCE_BINDING"]}
+            cur.execute(f"""SELECT source_binding,profile_hash,chunk_count
+                FROM {n['status']} WHERE doc_id=%s""",(doc,))
+            status=cur.fetchone()
+            if not status or not isinstance(status[0],dict):
+                return {**result,"blockers":["NO_SOURCE_BOUND_PUBLICATION"]}
+            binding,profile_hash,expected=status
+            result["expected_chunks"]=expected
+            expected_binding={"version":1,"format":fmt,"source_sha256":source,"capture_id":cid}
+            if fmt=="pdf":
+                cur.execute(f"""SELECT source_hash,extraction_hash,page_count,completed_at
+                    FROM {native['docs']} WHERE doc_id=%s""",(doc,))
+                marker=cur.fetchone()
+                if marker is None:
+                    blockers.append("NATIVE_PUBLICATION_MISSING")
+                else:
+                    expected_binding.update(extraction_hash=marker[1],physical_pages=marker[2],
+                        native_completed_at=marker[3].astimezone(timezone.utc).isoformat())
+                    if (marker[0]!=source or marker[1]!=extraction_fingerprint(p)
+                            or marker[2]!=row.get("pages")):
+                        blockers.append("NATIVE_VERSION_MISMATCH")
+                    cur.execute(f"""SELECT count(*),min(page_number),max(page_number),
+                        count(*) FILTER (WHERE source_hash IS DISTINCT FROM %s
+                            OR extraction_hash IS DISTINCT FROM %s)
+                        FROM {native['published']} WHERE doc_id=%s""",
+                        (source,marker[1],doc))
+                    pages,first,last,foreign=cur.fetchone()
+                    result["native_pages"]=pages
+                    if (pages,first,last,foreign)!=(marker[2],1,marker[2],0):
+                        blockers.append("NATIVE_PAGE_COVERAGE_MISMATCH")
+                # Count the known binary preview route, including old work rows.
+                previews=0
+                for table in (native["published"],native["work"]):
+                    cur.execute(f"""SELECT count(*) FROM {table} p
+                        CROSS JOIN LATERAL jsonb_array_elements(p.elements) item
+                        WHERE p.doc_id=%s AND item ? 'vector_preview'""",(doc,))
+                    previews+=cur.fetchone()[0]
+                result["known_db_vector_preview_elements"]=previews
+                if previews:
+                    blockers.append("KNOWN_DB_BINARY_PAYLOAD")
+            if binding!=expected_binding or profile_hash!=q["_fingerprint"]:
+                blockers.append("SOURCE_BINDING_MISMATCH")
+            if q.get("output",{}).get("text_contract")!="english_v1":
+                return {**result,"blockers":blockers+["ENGLISH_CONTRACT_REQUIRED"]}
+            cur.execute("""SELECT count(*) FROM pg_attribute
+                WHERE attrelid=to_regclass('embedding_runtime.tasks')
+                  AND attname IN ('committed_input_sha256','committed_vector_sha256')
+                  AND NOT attisdropped""")
+            if cur.fetchone()[0]!=2:
+                return {**result,"blockers":blockers+["EMBEDDING_PROVENANCE_UNAVAILABLE"]}
+            cur.execute(f"""SELECT count(*),count(DISTINCT c.chunk_index),
+                min(c.chunk_index),max(c.chunk_index),
+                count(*) FILTER (WHERE c.profile_hash IS DISTINCT FROM %s
+                    OR c.chunk_text IS NULL OR btrim(c.chunk_text)=''
+                    OR c.chunk_metadata->'translation'->>'target_language' IS DISTINCT FROM 'en'
+                    OR CASE WHEN c.chunk_metadata->>'source_kind'='visual_model' THEN
+                        c.native_text IS NOT NULL OR
+                        c.chunk_metadata->'translation'->>'status' IS DISTINCT FROM 'MODEL_ENGLISH_UNVERIFIED'
+                    ELSE c.native_text IS NULL OR btrim(c.native_text)=''
+                        OR c.chunk_metadata->'translation'->>'source_text_sha256' IS DISTINCT FROM
+                           encode(sha256(convert_to(c.native_text,'UTF8')),'hex')
+                    END),
+                count(*) FILTER (WHERE c.chunk_vector IS NOT NULL
+                    AND t.status IN ('SUCCESS','SKIPPED')
+                    AND t.committed_input_sha256=encode(sha256(convert_to(c.chunk_text,'UTF8')),'hex')
+                    AND t.committed_vector_sha256=encode(sha256(convert_to(c.chunk_vector::text,'UTF8')),'hex'))
+                FROM {n['table']} c LEFT JOIN embedding_runtime.tasks t
+                    ON t.row_id=c.chunk_id AND t.job_key=%s WHERE c.doc_id=%s""",
+                (q["_fingerprint"],job_key,doc))
+            total,unique,first,last,invalid,proven=cur.fetchone()
+            result.update(chunks=total,current_vector_proof_chunks=proven,invalid_text_chunks=invalid)
+            if not expected or (total,unique,first,last,invalid)!=(expected,expected,0,expected-1,0):
+                blockers.append("RETRIEVAL_COVERAGE_OR_TEXT_MISMATCH")
+            if proven!=total or not total:
+                blockers.append("CURRENT_VECTOR_PROOF_INCOMPLETE")
+    finally:
+        conn.rollback()
+        conn.close()
+    return {**result,"blockers":blockers,"mechanical_proof_current":not blockers}
+
+
 def run_embeddings(d, *, dry_run=False, retry_failed=False, rescan_source=False,publication_feed=None):
     from existing_embeddings import embed_existing
     ep=copy.deepcopy(d["retrieval"])
@@ -905,7 +1028,7 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command",choices=("plan","status","census","preflight","init","run","capture","materialize","docx-preview","docx-publish",
                                            "finish","enrich-preview","enrich","ocr-init","ocr-discover","ocr-enqueue","ocr-run","ocr-status","ocr-recover-crops","visual-plan","visual-probe",
-                                           "embed-preview","embed"))
+                                           "embed-preview","embed","completion-audit"))
     parser.add_argument("--before-init",action="store_true")
     parser.add_argument("--apply",action="store_true")
     parser.add_argument("--doc-id")
@@ -997,6 +1120,30 @@ def main(argv=None):
         else:
             result=finish_captured(d,receipt)
         code=int(not _finish_complete(result))
+    elif cmd=="completion-audit":
+        if args.apply or not args.receipt or not args.doc_id or args.all_docs:
+            parser.error("completion-audit is read-only and requires --receipt and one --doc-id")
+        receipt=Path(args.receipt).resolve(strict=True)
+        if not receipt.is_relative_to(d["receipts"].resolve(strict=True)):
+            parser.error("Receipt must be in approved receipt directory")
+        selected=None
+        with receipt.open(encoding="utf-8") as stream:
+            for line in stream:
+                if len(line)>65536:
+                    raise ValueError("Oversized receipt line")
+                row=json.loads(line)
+                if row.get("doc_id")==args.doc_id:
+                    if selected is not None:
+                        raise ValueError("Ambiguous duplicate receipt document")
+                    selected=row
+        if selected is None:
+            parser.error("Document absent from receipt")
+        from fast_embedding_runtime import identity
+        cfg=configparser.ConfigParser()
+        cfg.read("config.ini")
+        job=identity(q,cfg["AZURE_OPENAI_EMBEDDING"],None)
+        result=source_completion_audit(d,selected,job)
+        code=int(not result["mechanical_proof_current"])
     elif cmd=="visual-plan":
         import deferred_ocr as ocr
         if args.apply:
