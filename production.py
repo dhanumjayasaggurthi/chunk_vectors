@@ -171,6 +171,7 @@ def resolve_configuration(path="config.ini"):
             "max_chars":dep.getint("translation_max_chars",5000),
             "timeout_seconds":dep.getint("translation_timeout_seconds",60),
             "attempts":dep.getint("translation_attempts",3),
+            "document_dedup":dep.getboolean("translation_document_dedup",fallback=False),
             **({"english_proof":str(Path(proof).resolve(strict=True))} if proof else {})})
         if proof:
             load_english_proof(translation["english_proof"],translation_fingerprint(
@@ -218,6 +219,7 @@ def plan(d):
             "translation_rpm":d["translation"]["rpm"] if d.get("translation") else None,
             "translation_workers":d["translation"]["workers"] if d.get("translation") else None,
             "translation_english_proof_enabled":bool(d.get("translation",{} ) and d["translation"].get("english_proof")),
+            "translation_document_dedup":bool(d.get("translation") and d["translation"].get("document_dedup",False)),
             "visual_rpm":d["visual_llm"][1]["rpm"] if d.get("visual_llm") else None,
             "visual_tpm":d["visual_llm"][1]["tpm"] if d.get("visual_llm") else None,
             "visual_workers":d["visual_llm"][1]["workers"] if d.get("visual_llm") else None,
