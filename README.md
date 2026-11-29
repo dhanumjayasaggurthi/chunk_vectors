@@ -182,6 +182,39 @@ verified groups. No original source removal. Save the exact receipt path.
 Failure or incomplete capture can retain evidence; approved TTL and escalation
 remain mandatory. See [retention](docs/SOURCE_EVIDENCE_RETENTION.md).
 
+### Single-command bounded PDF pilot (Linux)
+
+Use [start_ingestion.sh](start_ingestion.sh) instead of manually running census,
+preflight, init and run. Configure a dedicated new/empty destination (for example
+regulatory_pages_bench03 and regulatory_chunks_bench03), a folder or explicit
+inventory containing exactly ten distinct new PDFs, and an existing empty
+authorized evidence root in config.ini. Keep max_documents >=10 and a positive
+staging_min_free_gib in the active batch profile. Do not modify bench02.
+For a cold-set benchmark clear translation_english_proof; keep dedup and
+provider routing. For a representative reuse benchmark retain the proof and
+report the match count.
+
+With section 4 switches and provider approvals configured, run:
+
+```bash
+# DISPOSAL_REF is your actual authorized operator/change reference.
+DISPOSAL_REF="$DISPOSAL_REF" bash start_ingestion.sh
+```
+
+The launcher defaults to EXPECTED_PDFS=10 (override 1..100 for a bounded
+pilot). It validates the entire selected PDF census, evidence isolation,
+resource reserve, DB preflight and empty destination; invokes idempotent
+init --apply and then run --apply --dispose-after-text. Run performs its own
+post-init preflight. It does not rewrite configs, copy/delete original PDFs,
+select an arbitrary prefix of a larger source set, or start embeddings.
+Only one launcher per checkout; ensure no other coordinator writes the
+destination. All output including run wall time goes to a unique
+logs/ingestion-*/console.log, with exit_code in result.txt. The launcher runs
+in the foreground; use the approved service manager for detached execution.
+A failed pilot needs scoped recovery, not a blind second launch. Shell and
+control-flow tests passed with mock application components; not a live server
+or semantic qualification.
+
 ## 5. Extract now, translate later (PDF-only deferred mode)
 
 On the extraction host:
