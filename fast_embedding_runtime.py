@@ -266,7 +266,7 @@ def discover_publications(c,stop,feed):
         try:
             doc_id=feed.queue.get(timeout=.2)
         except queue.Empty:
-            if feed.closed.is_set():
+            if feed.closed.is_set() and feed.queue.empty():
                 break
             continue
         discover_document(c,stop,doc_id)
@@ -767,7 +767,7 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
             lock_fn=("pg_try_advisory_lock" if publication_feed is not None
                      else "pg_try_advisory_lock_shared")
             cur.execute(f"SELECT {lock_fn}(hashtextextended(%s,0))",
-                        ("embedding-discovery:"+job,))
+                        ("embedding-discovery:"+c["table"],))
             if not cur.fetchone()[0]:
                 raise RuntimeError("Embedding discovery already active in an incompatible mode")
         lock_conn.commit()
@@ -822,6 +822,11 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
                         raise
             if errors:raise errors[0]
             states,done=status(c)
+            if publication_feed is not None and not publication_feed.final_scan:
+                # Scoped draining is not a completed table discovery. Leave
+                # the ledger resumable even for standalone callers.
+                txn("UPDATE embedding_runtime.runs SET cursor_id=NULL,discovery_done=false WHERE job_key=%s", (job,))
+                done=False
             LOG.info("embedding_finished job_key=%s states=%s discovery_done=%s",
                      job, states, done)
             result=dict(job_key=job,states=states,discovery_done=done)
