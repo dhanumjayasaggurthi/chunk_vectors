@@ -167,6 +167,7 @@ def resolve_configuration(path="config.ini"):
         translation=production_settings({
             "model":dep.get("translation_model","nmt"),
             "rpm":dep.getint("translation_rpm",30),
+            "characters_per_minute":dep.getint("translation_characters_per_minute",0),
             "workers":dep.getint("translation_workers",1),
             "max_chars":dep.getint("translation_max_chars",5000),
             "timeout_seconds":dep.getint("translation_timeout_seconds",60),
@@ -217,6 +218,7 @@ def plan(d):
             "shared_ocr_runtime":d["limits"].get("shared_ocr_runtime",False),
             "overlap_embeddings":d["limits"].get("overlap_embeddings",False),
             "translation_rpm":d["translation"]["rpm"] if d.get("translation") else None,
+            "translation_characters_per_minute":d["translation"].get("characters_per_minute",0) if d.get("translation") else None,
             "translation_workers":d["translation"]["workers"] if d.get("translation") else None,
             "translation_english_proof_enabled":bool(d.get("translation",{} ) and d["translation"].get("english_proof")),
             "translation_document_dedup":bool(d.get("translation") and d["translation"].get("document_dedup",False)),
@@ -841,6 +843,9 @@ def embedding_completion(d, result):
             cur.execute(f"""WITH per_doc AS (
                     SELECT doc_id,count(*) AS total,
                         count(*) FILTER (WHERE chunk_vector IS NULL) AS missing,
+                        count(DISTINCT chunk_index) AS unique_indices,
+                        min(chunk_index) AS first_index,max(chunk_index) AS last_index,
+                        count(*) FILTER (WHERE chunk_text IS NULL OR btrim(chunk_text)='') AS empty_text,
                         count(*) FILTER (WHERE profile_hash IS DISTINCT FROM %s) AS foreign_count
                     FROM {names['table']} GROUP BY doc_id
                 )
@@ -848,6 +853,10 @@ def embedding_completion(d, result):
                     COALESCE(sum(p.foreign_count),0),count(p.doc_id),
                     count(*) FILTER (WHERE p.doc_id IS NULL OR s.doc_id IS NULL
                          OR p.total IS DISTINCT FROM s.chunk_count
+                         OR p.unique_indices IS DISTINCT FROM p.total
+                         OR p.first_index IS DISTINCT FROM 0
+                         OR p.last_index IS DISTINCT FROM p.total-1
+                         OR p.empty_text IS DISTINCT FROM 0
                          OR s.profile_hash IS DISTINCT FROM %s)
                 FROM per_doc p FULL OUTER JOIN {names['status']} s USING (doc_id)""",
                 (q["_fingerprint"],q["_fingerprint"]))

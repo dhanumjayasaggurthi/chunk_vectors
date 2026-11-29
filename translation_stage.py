@@ -8,6 +8,7 @@ workers; results are idempotent under a stable semantic fingerprint.
 from __future__ import annotations
 
 import concurrent.futures
+from collections import deque
 import contextlib
 import hashlib
 import json
@@ -229,7 +230,7 @@ def translate_claimed(rows, translator, *, workers=8):
 def production_settings(value):
     """Small bounded local quota; allocate per host from the approved project quota."""
     expected={"model","rpm","max_chars","timeout_seconds","attempts"}
-    if not isinstance(value,dict) or not expected<=set(value) or set(value)-expected-{"workers","english_proof","document_dedup"} or value["model"] not in ("nmt","base"):
+    if not isinstance(value,dict) or not expected<=set(value) or set(value)-expected-{"workers","english_proof","document_dedup","characters_per_minute"} or value["model"] not in ("nmt","base"):
         raise ValueError("Invalid Google Translation configuration")
     for k,low,high in (("rpm",1,10000),("max_chars",100,30000),
                        ("timeout_seconds",5,600),("attempts",1,5)):
@@ -243,7 +244,10 @@ def production_settings(value):
         raise ValueError("Invalid English proof path")
     if type(value.get("document_dedup",False)) is not bool:
         raise ValueError("Invalid document translation deduplication switch")
-    return {**value,"workers":workers}
+    cpm=value.get("characters_per_minute",0)
+    if type(cpm) is not int or not 0<=cpm<=1000000000:
+        raise ValueError("Invalid translation characters_per_minute")
+    return {**value,"workers":workers,"characters_per_minute":cpm}
 
 
 def load_english_proof(path,provider_identity):
@@ -281,6 +285,19 @@ def _google_session(key_path):
     return AuthorizedSession(credentials)
 
 
+# Basic v2 limits the request to 100 KB. Allow for the JSON envelope.
+_MAX_REQUEST_BYTES = 95000
+
+
+def _request_payload(values, model):
+    return {"q":values,"target":"en","format":"text","model":model}
+
+
+def _payload_bytes(values, model):
+    return len(json.dumps(_request_payload(values,model),ensure_ascii=True,
+                          allow_nan=False).encode("utf-8"))
+
+
 class GoogleTranslation:
     """Auto-detect source language, preserve source, publish English separately.
 
@@ -296,6 +313,11 @@ class GoogleTranslation:
             raise ValueError("Injected translation session requires one worker")
         self.next_request=0.0
         self._rate_lock=threading.Lock()
+        self._character_window=deque()
+        self._window_characters=0
+        self._character_limit=self.cfg["characters_per_minute"]
+        self._batch_characters=min(self.cfg["max_chars"],self._character_limit or self.cfg["max_chars"])
+        self._empty_payload_bytes=_payload_bytes([],self.cfg["model"])
         # Shared translator: provider concurrency is aggregate, not per doc.
         self._request_slots=threading.BoundedSemaphore(self.cfg["workers"])
         self.provider_identity=translation_fingerprint(provider="google-translate-v2",
@@ -324,15 +346,14 @@ class GoogleTranslation:
             if self.session is None:
                 self.session=_google_session(self.key_path)
             session=self.session
+        chars=sum(map(len,values))
+        if (not values or len(values)>64 or chars>self._batch_characters
+                or _payload_bytes(values,self.cfg["model"])>_MAX_REQUEST_BYTES):
+            raise ValueError("Translation request exceeds configured request budget")
         for attempt in range(self.cfg["attempts"]):
-            # All requests (including retries) share the coordinator pacing.
-            with self._rate_lock:
-                delay=max(0,self.next_request-time.monotonic())
-                if delay:
-                    time.sleep(delay)
-                self.next_request=time.monotonic()+60/self.cfg["rpm"]
+            self._reserve_request(chars)
             response=session.post("https://translation.googleapis.com/language/translate/v2",
-                json={"q":values,"target":"en","format":"text","model":self.cfg["model"]},
+                json=_request_payload(values,self.cfg["model"]),
                 timeout=self.cfg["timeout_seconds"])
             if response.status_code in (429,500,502,503,504) and attempt+1<self.cfg["attempts"]:
                 with self._rate_lock:
@@ -351,6 +372,35 @@ class GoogleTranslation:
                 result.append((lang,text))
             return result
         raise RuntimeError("Translation attempts exhausted")
+
+    def _reserve_request(self, chars):
+        """Rolling character budget, shared by all workers of this coordinator."""
+        if self._character_limit and chars>self._character_limit:
+            raise ValueError("Translation request exceeds character quota")
+        with self._rate_lock:
+            while True:
+                now=time.monotonic()
+                while self._character_window and now-self._character_window[0][0]>=60:
+                    self._window_characters-=self._character_window.popleft()[1]
+                delay=max(0,self.next_request-now)
+                if self._character_limit and self._window_characters+chars>self._character_limit:
+                    delay=max(delay,60-(now-self._character_window[0][0]))
+                if delay>0:
+                    time.sleep(delay)
+                    continue
+                self.next_request=now+60/self.cfg["rpm"]
+                if self._character_limit:
+                    self._character_window.append((now,chars))
+                    self._window_characters+=chars
+                return
+
+    def _value_bytes(self,value):
+        if len(value)>self._batch_characters:
+            raise ValueError("Translation segment exceeds configured character budget")
+        size=len(json.dumps(value,ensure_ascii=True).encode("utf-8"))
+        if self._empty_payload_bytes+size>_MAX_REQUEST_BYTES:
+            raise ValueError("Translation segment exceeds JSON request byte budget")
+        return size
 
     def _translated_batches(self,batches):
         """Yield completed batches with their original row-index mapping.
@@ -409,22 +459,27 @@ class GoogleTranslation:
             return
         batch={}
         chars=count=0
+        size=self._empty_payload_bytes
         for i,row in enumerate(rows):
             if i in excluded:
                 continue
             if not english_contract and json.loads(row[13]).get("source_kind")=="visual_model":
                 continue
             value=row[6]
-            if len(value)>self.cfg["max_chars"]:
-                raise ValueError("Translation segment exceeds configured character budget")
+            value_bytes=self._value_bytes(value)
             added=0 if value in batch else len(value)
-            if batch and (chars+added>self.cfg["max_chars"] or count>=64):
+            added_bytes=0 if value in batch else value_bytes+(2 if batch else 0)
+            if batch and (chars+added>self._batch_characters or count>=64
+                          or size+added_bytes>_MAX_REQUEST_BYTES):
                 yield batch
                 batch={}
                 chars=count=0
+                size=self._empty_payload_bytes
                 added=len(value)
+                added_bytes=value_bytes
             batch.setdefault(value,[]).append(i)
             chars+=added
+            size+=added_bytes
             count+=1
         if batch:
             yield batch
@@ -439,18 +494,23 @@ class GoogleTranslation:
             if not english_contract and json.loads(row[13]).get("source_kind")=="visual_model":
                 continue
             value=row[6]
-            if len(value)>self.cfg["max_chars"]:
-                raise ValueError("Translation segment exceeds configured character budget")
             unique.setdefault(value,[]).append(i)
         batch={}
         chars=0
+        size=self._empty_payload_bytes
         for value,indices in unique.items():
-            if batch and (chars+len(value)>self.cfg["max_chars"] or len(batch)>=64):
+            value_bytes=self._value_bytes(value)
+            added_bytes=value_bytes+(2 if batch else 0)
+            if batch and (chars+len(value)>self._batch_characters or len(batch)>=64
+                          or size+added_bytes>_MAX_REQUEST_BYTES):
                 yield batch
                 batch={}
                 chars=0
+                size=self._empty_payload_bytes
+                added_bytes=value_bytes
             batch[value]=indices
             chars+=len(value)
+            size+=added_bytes
         if batch:
             yield batch
 

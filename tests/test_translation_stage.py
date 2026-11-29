@@ -212,6 +212,44 @@ class TestTranslationUnit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"character budget"):
             list(translator._input_batches([row("X"*101)],True))
 
+    def test_utf8_json_budget_and_exact_occurrence_mapping(self):
+        from translation_stage import GoogleTranslation,_payload_bytes,_MAX_REQUEST_BYTES
+        cfg={"model":"nmt","rpm":10000,"max_chars":30000,"timeout_seconds":60,"attempts":1}
+        values=["漢"*10000,"😀"*5000,"漢"*10000,"A"*1000]
+        rows=[(None,)*6+(v,)+(None,)*6+("{}",) for v in values]
+        for dedup in (False,True):
+            translator=GoogleTranslation("unused",{**cfg,"document_dedup":dedup})
+            batches=list(translator._input_batches(rows,True))
+            self.assertGreater(len(batches),1)
+            recovered={}
+            for batch in batches:
+                self.assertLessEqual(_payload_bytes(list(batch),"nmt"),_MAX_REQUEST_BYTES)
+                for value,indices in batch.items():
+                    for index in indices:
+                        recovered[index]=value
+            self.assertEqual([recovered[i] for i in range(len(values))],values)
+            with self.assertRaisesRegex(ValueError,"byte budget"):
+                list(translator._input_batches([(None,)*6+("😀"*9000,)+(None,)*6+("{}",)],True))
+
+    def test_rolling_character_quota(self):
+        from unittest.mock import patch
+        from translation_stage import GoogleTranslation
+        cfg={"model":"nmt","rpm":60,"max_chars":100,"timeout_seconds":60,
+             "attempts":2,"characters_per_minute":100}
+        clock=[100.0]
+        def sleep(delay):
+            clock[0]+=delay
+        tr=GoogleTranslation("unused",cfg)
+        with patch("translation_stage.time.monotonic",side_effect=lambda:clock[0]),patch("translation_stage.time.sleep",side_effect=sleep):
+            tr._reserve_request(60)
+            tr._reserve_request(40)
+            self.assertEqual(clock[0],101.0)
+            tr._reserve_request(60)
+            self.assertEqual(clock[0],160.0)
+            self.assertEqual(tr._window_characters,100)
+            tr._reserve_request(40)
+            self.assertEqual(clock[0],161.0)
+
     def test_translation_parallel_requests_are_bounded_mapped_and_session_owned(self):
         import time
         from unittest.mock import patch
