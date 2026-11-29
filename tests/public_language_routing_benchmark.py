@@ -12,7 +12,7 @@ import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 
-from language_routing import make_router
+from language_routing import make_router,ContextualCandidate
 import fitz
 import requests
 
@@ -61,8 +61,10 @@ URL="https://www.ema.europa.eu/{lang}/documents/product-information/balversa-epa
 
 def main():
     router=make_router()
-    report={"detector":router.fingerprint,"results":[],"mixed":[]}
+    report={"detector":router.fingerprint,"results":[],"mixed":[],"contextual_mixed":[]}
+    alternative=ContextualCandidate(router)
     english=None
+    contextual_english=[]
     for lang in ("en","fr","es"):
         url=URL.format(lang=lang)
         response=requests.get(url,timeout=90)
@@ -80,8 +82,17 @@ def main():
             "pages":pages,"blocks":len(rows),"characters":sum(map(len,rows)),
             "routed_english_blocks":len(accepted),"routed_english_characters":sum(map(len,accepted)),
             "elapsed_seconds":round(time.monotonic()-start,3)})
-        chunk_metrics,chunk_accepted=measure(router,native_chunks(raw,lang))
+        chunks=native_chunks(raw,lang)
+        chunk_metrics,chunk_accepted=measure(router,chunks)
         report["results"][-1]["retrieval_chunks"]=chunk_metrics
+        tick=time.monotonic()
+        prior=alternative.document_prior(chunks)
+        context_accepted=[x for x in chunks if alternative.is_english(x,prior)]
+        report["results"][-1]["contextual_candidate"]={"english_prior":prior,
+            "rows":len(context_accepted),"characters":sum(map(len,context_accepted)),
+            "elapsed_seconds":round(time.monotonic()-tick,3)}
+        if lang=="en":
+            contextual_english=context_accepted
         if lang=="en":
             assert accepted,"No useful English routing on public English PDF"
             english=max(accepted,key=len)
@@ -97,6 +108,26 @@ def main():
             value=english+separator+phrase
             decision=router.is_english(value)
             report["mixed"].append({"separator":repr(separator),"phrase":phrase,"routed_english":decision})
+    # Stress candidate with actual accepted retrieval chunks, including
+    # brief ASCII-only foreign clinical notes that a document prior can miss.
+    for value in sorted(contextual_english,key=len,reverse=True)[:5]:
+        for phrase in ("Nicht anwenden","Nebenwirkungen","Keine Behandlung erforderlich",
+                       "Ne pas administrer","Grossesse","No administrar","Sin tratamiento",
+                       "Non usare","Gravidanza","不得用于儿童"):
+            for pos in ("prefix","middle","suffix"):
+                split=len(value)//2
+                if pos=="prefix":
+                    mixed=phrase+"\n"+value
+                elif pos=="middle":
+                    mixed=value[:split]+" "+phrase+" "+value[split:]
+                else:
+                    mixed=value+" "+phrase
+                report["contextual_mixed"].append({"position":pos,"phrase":phrase,
+                    "routed_english":alternative.is_english(mixed,True)})
+    report["contextual_summary"]={"english_candidates":len(contextual_english),
+        "mixed_cases":len(report["contextual_mixed"]),
+        "mixed_false_bypass":sum(x["routed_english"] for x in report["contextual_mixed"]),
+        "scope":"Experimental contextual candidate only; not enabled in production"}
     report["scope"]="Nominal document language, native retrieval chunker and explicit adversarial mixed text; not independently annotated chunk-level semantic ground truth"
     Path(sys.argv[1]).write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(json.dumps(report),flush=True)
