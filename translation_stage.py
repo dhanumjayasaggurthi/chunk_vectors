@@ -15,6 +15,7 @@ import logging
 import re
 import threading
 import time
+from pathlib import Path
 
 LANGUAGE = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$")
 
@@ -228,7 +229,7 @@ def translate_claimed(rows, translator, *, workers=8):
 def production_settings(value):
     """Small bounded local quota; allocate per host from the approved project quota."""
     expected={"model","rpm","max_chars","timeout_seconds","attempts"}
-    if not isinstance(value,dict) or not expected<=set(value) or set(value)-expected-{"workers"} or value["model"] not in ("nmt","base"):
+    if not isinstance(value,dict) or not expected<=set(value) or set(value)-expected-{"workers","english_proof"} or value["model"] not in ("nmt","base"):
         raise ValueError("Invalid Google Translation configuration")
     for k,low,high in (("rpm",1,10000),("max_chars",100,30000),
                        ("timeout_seconds",5,600),("attempts",1,5)):
@@ -237,7 +238,37 @@ def production_settings(value):
     workers=value.get("workers",1)
     if type(workers) is not int or not 1<=workers<=16:
         raise ValueError("Invalid translation workers")
+    if "english_proof" in value and (not isinstance(value["english_proof"],str)
+            or not value["english_proof"].strip()):
+        raise ValueError("Invalid English proof path")
     return {**value,"workers":workers}
+
+
+def load_english_proof(path,provider_identity):
+    """Explicit exact-input reuse, not automatic language classification.
+
+    The file contains only SHA-256 digests from previously unchanged English
+    provider results. It must be produced from an approved, trusted output.
+    Reject mismatched provider contracts or malformed/oversized manifests.
+    """
+    with Path(path).open("rb") as stream:
+        raw=stream.read(16*1024*1024+1)
+    if len(raw)>16*1024*1024:
+        raise ValueError("English proof exceeds byte limit")
+    proof=json.loads(raw)
+    if (not isinstance(proof,dict) or set(proof)!={"version","provider_fingerprint","sha256"}
+            or type(proof["version"]) is not int or proof["version"]!=1
+            or proof["provider_fingerprint"]!=provider_identity
+            or not isinstance(proof["sha256"],list)
+            or not all(isinstance(x,str) and re.fullmatch(r"[0-9a-f]{64}",x)
+                       for x in proof["sha256"])):
+        raise ValueError("Invalid English proof or provider identity")
+    hashes=frozenset(proof["sha256"])
+    if len(hashes)!=len(proof["sha256"]):
+        raise ValueError("Duplicate English proof digest")
+    canonical=json.dumps({"version":1,"provider_fingerprint":provider_identity,
+                          "sha256":sorted(hashes)},separators=(",",":"),sort_keys=True)
+    return hashes,hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def _google_session(key_path):
@@ -265,8 +296,18 @@ class GoogleTranslation:
         self._rate_lock=threading.Lock()
         # Shared translator: provider concurrency is aggregate, not per doc.
         self._request_slots=threading.BoundedSemaphore(self.cfg["workers"])
-        self.identity=translation_fingerprint(provider="google-translate-v2",
+        self.provider_identity=translation_fingerprint(provider="google-translate-v2",
                                   model=self.cfg["model"],glossary_version="en-auto-source-v1")
+        self.identity=self.provider_identity
+        self.english_hashes=frozenset()
+        self.proof_identity=None
+        if self.cfg.get("english_proof"):
+            self.english_hashes,self.proof_identity=load_english_proof(
+                self.cfg["english_proof"],self.provider_identity)
+            # Separate publication identity prevents a replay from silently
+            # changing the translation provenance of an existing document.
+            self.identity=hashlib.sha256((self.provider_identity+"\\0english-proof-v1\\0"+
+                                          self.proof_identity).encode()).hexdigest()
 
     def _batch(self,values,*,session=None):
         with self._request_slots:
@@ -355,11 +396,13 @@ class GoogleTranslation:
             for session in sessions:
                 session.close()
 
-    def _input_batches(self,rows,english_contract):
+    def _input_batches(self,rows,english_contract,*,excluded=frozenset()):
         """Exact text reuse within a bounded batch, independent row identities."""
         batch={}
         chars=count=0
         for i,row in enumerate(rows):
+            if i in excluded:
+                continue
             if not english_contract and json.loads(row[13]).get("source_kind")=="visual_model":
                 continue
             value=row[6]
@@ -386,9 +429,33 @@ class GoogleTranslation:
         result=list(rows)
         started=time.monotonic()
         batch_count=unique_inputs=characters=0
+        bypassed=set()
+        if self.proof_identity is not None and not english_contract:
+            raise ValueError("English proof reuse requires english_v1")
+        if self.english_hashes:
+            for i,row in enumerate(rows):
+                meta=json.loads(row[13])
+                # Generated descriptions have no retained native source text
+                # in the published contract. Do not infer their language.
+                if meta.get("source_kind")=="visual_model":
+                    continue
+                native=row[6]
+                digest=hashlib.sha256(native.encode()).hexdigest()
+                if digest not in self.english_hashes:
+                    continue
+                if not native.strip() or len(encoder.encode(native,disallowed_special=()))>profile["embedding"].get("input_max_tokens",6000):
+                    raise ValueError("English proof input exceeds embedding token budget")
+                meta["translation"]={"provider":"google-translate-v2",
+                    "fingerprint":self.provider_identity,"source_language":"en",
+                    "target_language":"en","source_text_sha256":digest,
+                    "status":"ENGLISH_SOURCE","route":"EXACT_PRIOR_UNCHANGED_ENGLISH",
+                    "proof_sha256":self.proof_identity}
+                result[i]=row[:6]+(native,native)+row[8:13]+(
+                    json.dumps(meta,ensure_ascii=False,sort_keys=True),)+row[14:]
+                bypassed.add(i)
         # Translation results are applied on the coordinator thread and only
         # returned once all bounded batches have succeeded.
-        for batch,responses in self._translated_batches(self._input_batches(result,english_contract)):
+        for batch,responses in self._translated_batches(self._input_batches(rows,english_contract,excluded=bypassed)):
             batch_count+=1
             unique_inputs+=len(batch)
             characters+=sum(map(len,batch))
@@ -399,7 +466,7 @@ class GoogleTranslation:
             for i,language,english in occurrences:
                 row=result[i]
                 meta=json.loads(row[13])
-                meta["translation"]={"provider":"google-translate-v2","fingerprint":self.identity,
+                meta["translation"]={"provider":"google-translate-v2","fingerprint":self.provider_identity,
                                      "source_language":language,"target_language":"en",
                                      "source_text_sha256":hashlib.sha256(row[6].encode()).hexdigest(),
                                      "status":"ENGLISH_SOURCE" if language=="en" else "MACHINE_TRANSLATION_UNVERIFIED"}
@@ -429,7 +496,7 @@ class GoogleTranslation:
                           tokenizer=profile["chunking"].get("tokenizer","cl100k_base"))
                 result[i]=row[:7]+(embedding,)+row[8:13]+(json.dumps(meta,ensure_ascii=False,sort_keys=True),)+row[14:]
         logging.getLogger(__name__).info(
-            "translation doc=%s rows=%d batches=%d unique_batch_inputs=%d characters=%d elapsed_seconds=%.3f",
+            "translation doc=%s rows=%d batches=%d unique_batch_inputs=%d characters=%d exact_english_reused=%d elapsed_seconds=%.3f",
             str(result[0][1])[:12] if result else "-",len(result),batch_count,
-            unique_inputs,characters,time.monotonic()-started)
+            unique_inputs,characters,len(bypassed),time.monotonic()-started)
         return result
