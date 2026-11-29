@@ -1,5 +1,7 @@
 # chunk_vectors — production quick start
 
+> **Resume here:** [Current engineering checkpoint and new-chat handoff](docs/PIPELINE_PROJECT_STATE.md). This is authoritative over historical pilot commands. As of 2026-11-29 bench01 remains 12/13 published (49,053 vectors); bench02 is prepared but not released for confidential ingestion. Read the current P0 gates before running anything.
+
 One entry point: `production.py`. One local `config.ini`. No Docker.
 Use the existing legacy `main.py` and embedding launchers only for legacy jobs.
 
