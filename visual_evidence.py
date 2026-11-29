@@ -8,6 +8,9 @@ This pilot never asserts document completeness or purge authorization.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import contextvars
+import shutil
 import concurrent.futures
 import multiprocessing
 import hashlib
@@ -40,9 +43,47 @@ def digest_file(path):
     return digest.hexdigest()
 
 
+class StagingSpaceLow(RuntimeError):
+    """Capture cannot continue without crossing the configured disk reserve."""
+
+
+_staging_floor = contextvars.ContextVar("staging_floor_bytes",default=0)
+
+
+@contextlib.contextmanager
+def staging_disk_floor(minimum_bytes):
+    """Process/context-local soft disk reserve for derivative writes.
+
+    Concurrent writers can race with a free-space check. This is not a
+    filesystem quota or a retention/disposal mechanism.
+    """
+    if type(minimum_bytes) is not int or minimum_bytes<0:
+        raise ValueError("Invalid staging disk floor")
+    token=_staging_floor.set(minimum_bytes)
+    try:
+        yield
+    finally:
+        _staging_floor.reset(token)
+
+
+def check_staging_space(root,minimum_bytes,write_bytes=0):
+    if minimum_bytes and shutil.disk_usage(root).free<minimum_bytes+write_bytes:
+        raise StagingSpaceLow("Temporary evidence disk reserve reached")
+
+
 def _write_once(destination, data):
     """Publish without overwriting; replay accepts only identical bytes."""
     destination.parent.mkdir(parents=True, exist_ok=True)
+    floor=_staging_floor.get()
+    if floor:
+        # Avoid allocating an identical temporary file on replay. Existing
+        # bytes must still pass the same immutable checksum contract.
+        if destination.exists():
+            if (destination.stat().st_size!=len(data)
+                    or digest_file(destination)!=hashlib.sha256(data).hexdigest()):
+                raise RuntimeError("Existing derivative evidence differs: "+destination.name)
+            return
+        check_staging_space(destination.parent,floor,len(data))
     fd, temporary = tempfile.mkstemp(
         dir=destination.parent, prefix="." + destination.name + ".", suffix=".tmp"
     )
