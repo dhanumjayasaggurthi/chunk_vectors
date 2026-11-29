@@ -521,18 +521,28 @@ def _execute_page(root,prepared,config,cfg,quota,locks,*,session=None,metrics=No
             try:
                 result=call_prepared(prepared,config,reserve=reserve,corrective=corrective,
                                      session=session,metrics=metrics)
-            except VisualObservationContractError:
+            except VisualObservationContractError as exc:
+                if metrics is not None:
+                    code="contract_rejection_"+safe_failure_code(exc)
+                    metrics[code]=metrics.get(code,0)+1
                 # One transition to corrective mode, within the same quota and
                 # attempt budget. A second invalid response is terminal.
                 if corrective or attempt==cfg["max_attempts"]:
                     raise
                 corrective=True
+                if metrics is not None:
+                    metrics["corrective_transitions"]=metrics.get("corrective_transitions",0)+1
                 continue
             except Exception as exc:
+                if metrics is not None:
+                    code="attempt_error_"+safe_failure_code(exc)
+                    metrics[code]=metrics.get(code,0)+1
                 delay=_retry_delay(exc,attempt,cfg)
                 if delay is None or attempt==cfg["max_attempts"]:
                     raise
                 quota.cooldown(delay)
+                if metrics is not None:
+                    metrics["transient_retries"]=metrics.get("transient_retries",0)+1
                 continue
             # Publish only fully validated results; never cache errors. If a
             # crash occurs after the provider responds but before publication,
