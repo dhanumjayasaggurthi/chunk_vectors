@@ -166,6 +166,52 @@ class TestTranslationUnit(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"provider identity"):
                 GoogleTranslation("unused",{**cfg,"english_proof":str(path)},session=session)
 
+    def test_local_and_shadow_routing_preserve_mixed_and_model_inputs(self):
+        import json
+        from unittest.mock import Mock,patch
+        from translation_stage import GoogleTranslation
+        native="A verified candidate English passage"
+        mixed="English und deutscher Text"
+        model="Generated observation"
+        values=[native,mixed,native,model]
+        rows=[("id"+str(i),"doc","profile",i,"source","file.pdf",x,x,1,1,"","[]","{}",
+            '{"source_kind":"visual_model"}' if i==3 else "{}","[]","{}") for i,x in enumerate(values)]
+        profile={"output":{"text_contract":"english_v1"},"chunking":{},
+                 "embedding":{"input_fields":["chunk_text"]}}
+        cfg={"model":"nmt","rpm":10000,"max_chars":5000,"timeout_seconds":60,"attempts":1}
+        for mode in ("local","shadow"):
+            session=Mock()
+            def post(url,*,json,timeout):
+                response=Mock(status_code=200)
+                response.json.return_value={"data":{"translations":[
+                    {"detectedSourceLanguage":"en","translatedText":"Changed English" if x==native
+                     else "English and German" if x==mixed else x} for x in json["q"]]}}
+                return response
+            session.post.side_effect=post
+            detector=Mock(fingerprint="a"*64)
+            detector.is_english.side_effect=lambda x:x==native
+            with patch("language_routing.make_router",return_value=detector):
+                translator=GoogleTranslation("unused",{**cfg,"language_routing":mode},session=session)
+                with self.assertLogs("translation_stage",level="INFO") as logs:
+                    result=translator.apply_rows(rows,profile,{})
+            self.assertEqual([r[6] for r in result],[native,mixed,native,None])
+            self.assertEqual(result[1][7],"English and German")
+            self.assertEqual(result[3][7],model)
+            self.assertEqual(detector.is_english.call_count,2)
+            if mode=="local":
+                self.assertEqual(session.post.call_args.kwargs["json"]["q"],[mixed,model])
+                self.assertEqual(result[0][7],native)
+                self.assertEqual(result[2][7],native)
+                self.assertEqual(json.loads(result[0][13])["translation"]["route"],"LOCAL_ENGLISH_HEURISTIC")
+                self.assertNotEqual(translator.identity,translator.provider_identity)
+                from translation_audit import audit_rows
+                self.assertEqual(audit_rows([(native,native,json.loads(result[0][13])["translation"],None)],
+                                            translator.provider_identity)[1],[])
+            else:
+                self.assertEqual(result[0][7],"Changed English")
+                self.assertIn("shadow_disagreements=2",logs.output[-1])
+                self.assertEqual(translator.identity,translator.provider_identity)
+
     def test_document_dedup_preserves_all_rows_and_exact_inputs(self):
         import json
         from unittest.mock import Mock

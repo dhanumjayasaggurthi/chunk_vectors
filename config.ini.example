@@ -80,6 +80,9 @@ translation_attempts = 3
 translation_english_proof =
 ; Reuse exact duplicate inputs within a document, preserving every output row.
 translation_document_dedup = false
+; provider = existing behavior; shadow = measure only; local = experimental opt-in bypass.
+; Install requirements-language-routing.txt and qualify the detector before enabling local.
+translation_language_routing = provider
 
 [RETENTION]
 root = /approved/evidence

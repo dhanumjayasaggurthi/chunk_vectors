@@ -230,7 +230,7 @@ def translate_claimed(rows, translator, *, workers=8):
 def production_settings(value):
     """Small bounded local quota; allocate per host from the approved project quota."""
     expected={"model","rpm","max_chars","timeout_seconds","attempts"}
-    if not isinstance(value,dict) or not expected<=set(value) or set(value)-expected-{"workers","english_proof","document_dedup","characters_per_minute"} or value["model"] not in ("nmt","base"):
+    if not isinstance(value,dict) or not expected<=set(value) or set(value)-expected-{"workers","english_proof","document_dedup","characters_per_minute","language_routing"} or value["model"] not in ("nmt","base"):
         raise ValueError("Invalid Google Translation configuration")
     for k,low,high in (("rpm",1,10000),("max_chars",100,30000),
                        ("timeout_seconds",5,600),("attempts",1,5)):
@@ -247,7 +247,10 @@ def production_settings(value):
     cpm=value.get("characters_per_minute",0)
     if type(cpm) is not int or not 0<=cpm<=1000000000:
         raise ValueError("Invalid translation characters_per_minute")
-    return {**value,"workers":workers,"characters_per_minute":cpm}
+    routing=value.get("language_routing","provider")
+    if routing not in ("provider","shadow","local"):
+        raise ValueError("Invalid translation language_routing")
+    return {**value,"workers":workers,"characters_per_minute":cpm,"language_routing":routing}
 
 
 def load_english_proof(path,provider_identity):
@@ -332,6 +335,15 @@ class GoogleTranslation:
             # changing the translation provenance of an existing document.
             self.identity=hashlib.sha256((self.provider_identity+"\\0english-proof-v1\\0"+
                                           self.proof_identity).encode()).hexdigest()
+        self.router=None
+        if self.cfg["language_routing"]!="provider":
+            from language_routing import make_router
+            self.router=make_router()
+            # Shadow mode retains provider output; local mode can change the
+            # retrieval text. Its semantic identity must not match prior runs.
+            if self.cfg["language_routing"]=="local":
+                self.identity=hashlib.sha256((self.identity+"|local-language|"+
+                                               self.router.fingerprint).encode()).hexdigest()
         if self.cfg.get("document_dedup",False):
             # Opt-in semantic identity: previous per-batch translations may
             # differ between identical occurrences; never silently rewrite them.
@@ -526,8 +538,8 @@ class GoogleTranslation:
         started=time.monotonic()
         batch_count=unique_inputs=characters=provider_occurrences=0
         bypassed=set()
-        if self.proof_identity is not None and not english_contract:
-            raise ValueError("English proof reuse requires english_v1")
+        if (self.proof_identity is not None or self.router is not None) and not english_contract:
+            raise ValueError("English proof/local routing requires english_v1")
         if self.english_hashes:
             for i,row in enumerate(rows):
                 meta=json.loads(row[13])
@@ -549,6 +561,39 @@ class GoogleTranslation:
                 result[i]=row[:6]+(native,native)+row[8:13]+(
                     json.dumps(meta,ensure_ascii=False,sort_keys=True),)+row[14:]
                 bypassed.add(i)
+        exact_count=len(bypassed)
+        local_candidates=set()
+        local_chars=shadow_disagreements=0
+        if self.router is not None:
+            decisions={}
+            for i,row in enumerate(rows):
+                if i in bypassed:
+                    continue
+                native=row[6]
+                meta=json.loads(row[13])
+                # Keep model-generated descriptions on the existing path.
+                # Their uncertainty is distinct from language classification.
+                if meta.get("source_kind")=="visual_model":
+                    continue
+                digest=hashlib.sha256(native.encode()).hexdigest()
+                if digest not in decisions:
+                    decisions[digest]=self.router.is_english(native)
+                if not decisions[digest]:
+                    continue
+                local_candidates.add(i)
+                local_chars+=len(native)
+                if self.cfg["language_routing"]!="local":
+                    continue
+                if len(encoder.encode(native,disallowed_special=()))>profile["embedding"].get("input_max_tokens",6000):
+                    raise ValueError("Locally routed English exceeds embedding token budget")
+                meta["translation"]={"provider":"local-lingua",
+                    "fingerprint":self.router.fingerprint,"source_language":"en",
+                    "target_language":"en","source_text_sha256":digest,
+                    "status":"ENGLISH_SOURCE","route":"LOCAL_ENGLISH_HEURISTIC",
+                    "language_verification":"LOCAL_HEURISTIC_UNVERIFIED"}
+                result[i]=row[:6]+(native,native)+row[8:13]+(
+                    json.dumps(meta,ensure_ascii=False,sort_keys=True),)+row[14:]
+                bypassed.add(i)
         # Translation results are applied on the coordinator thread and only
         # returned once all bounded batches have succeeded.
         for batch,responses in self._translated_batches(self._input_batches(rows,english_contract,excluded=bypassed)):
@@ -562,6 +607,8 @@ class GoogleTranslation:
                          for i in indices)
             for i,language,english in occurrences:
                 row=result[i]
+                if i in local_candidates and (language!="en" or english!=row[6]):
+                    shadow_disagreements+=1
                 meta=json.loads(row[13])
                 meta["translation"]={"provider":"google-translate-v2","fingerprint":self.provider_identity,
                                      "source_language":language,"target_language":"en",
@@ -593,7 +640,8 @@ class GoogleTranslation:
                           tokenizer=profile["chunking"].get("tokenizer","cl100k_base"))
                 result[i]=row[:7]+(embedding,)+row[8:13]+(json.dumps(meta,ensure_ascii=False,sort_keys=True),)+row[14:]
         logging.getLogger(__name__).info(
-            "translation doc=%s rows=%d batches=%d unique_batch_inputs=%d characters=%d exact_english_reused=%d duplicate_occurrences_reused=%d elapsed_seconds=%.3f",
+            "translation doc=%s rows=%d batches=%d unique_batch_inputs=%d characters=%d exact_english_reused=%d duplicate_occurrences_reused=%d local_candidates=%d local_candidate_characters=%d local_bypassed=%d shadow_disagreements=%d elapsed_seconds=%.3f",
             str(result[0][1])[:12] if result else "-",len(result),batch_count,
-            unique_inputs,characters,len(bypassed),provider_occurrences-unique_inputs,time.monotonic()-started)
+            unique_inputs,characters,exact_count,provider_occurrences-unique_inputs,
+            len(local_candidates),local_chars,len(bypassed)-exact_count,shadow_disagreements,time.monotonic()-started)
         return result

@@ -7,6 +7,9 @@ on:
     paths:
       - rich_document.py
       - translation_stage.py
+      - language_routing.py
+      - requirements-language-routing.txt
+      - tests/public_language_routing_benchmark.py
       - pdf_processor.py
       - page_stage.py
       - extracted_source.py
@@ -163,6 +166,23 @@ jobs:
       - run: python -m unittest discover -s tests -p test_docx_evidence.py -v
       - run: python -m unittest discover -s tests -p test_retention_batch.py -v
       - run: python -m unittest discover -s tests -p test_production.py -v
+
+  public-language-routing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements-language-routing.txt "PyMuPDF>=1.24,<2" "requests>=2.32,<3"
+      - run: python tests/public_language_routing_benchmark.py public_language_report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-language-routing-report
+          path: public_language_report.json
+          if-no-files-found: warn
 
   public-visual-cases:
     runs-on: ubuntu-latest
