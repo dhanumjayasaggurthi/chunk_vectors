@@ -45,6 +45,68 @@ def fixture(root):
 def save(path,c):
     with path.open("w") as f:c.write(f)
 
+class EvidenceLifecycleTests(unittest.TestCase):
+    @unittest.skipUnless(__import__("os").name=="posix" and __import__("shutil").rmtree.avoids_symlink_attacks,
+                         "Requires POSIX fd-safe disposal")
+    def test_shared_capture_disposal_recovery_and_reader_exclusion(self):
+        from evidence_lifecycle import dispose_batch,evidence_session,validate_isolation
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for name in ("evidence","source","receipts"):
+                (root/name).mkdir()
+            d={"evidence":root/"evidence","source":root/"source","receipts":root/"receipts",
+               "enable_embeddings":True,"limits":{"embedding_max_chunks":0}}
+            source=d["source"]/"original.pdf"
+            source.write_bytes(b"original")
+            cid="a"*64
+            rows=[{"doc_id":str(i)*64,"format":"pdf","capture_id":cid,
+                   "source_sha256":"b"*64,"local_content_verified":True,
+                   "status":"LOCAL_CAPTURE_VERIFIED"} for i in (1,2)]
+            receipt=d["receipts"]/"run.jsonl"
+            receipt.write_text("".join(json.dumps(r)+"\\n" for r in rows))
+            validate_isolation(d,"approved-test",fresh=True)
+            folder=d["evidence"]/cid[:2]/cid
+            folder.mkdir(parents=True)
+            (folder/"000001.png").write_bytes(b"temporary")
+            calls=[]
+            def audit(d,row,job):
+                calls.append(row["doc_id"])
+                return {"mechanical_proof_current":True}
+            with evidence_session(d["evidence"]):
+                with self.assertRaisesRegex(RuntimeError,"incompatible"):
+                    with evidence_session(d["evidence"],exclusive=True):
+                        pass
+            with evidence_session(d["evidence"],exclusive=True):
+                with self.assertRaisesRegex(ValueError,"proof incomplete"):
+                    dispose_batch(d,receipt,"c"*64,"approved-test",
+                                  audit=lambda *a:{"mechanical_proof_current":False})
+                self.assertTrue(folder.exists())
+                (folder/"bad.png").symlink_to(source)
+                with self.assertRaisesRegex(ValueError,"link"):
+                    dispose_batch(d,receipt,"c"*64,"approved-test",audit=audit)
+                (folder/"bad.png").unlink()
+                import evidence_lifecycle
+                original=evidence_lifecycle.shutil.rmtree
+                def interrupted(*args,**kw):
+                    original(*args,**kw)
+                    raise OSError("simulated interruption after unlink")
+                with patch("evidence_lifecycle.shutil.rmtree",side_effect=interrupted) as remove:
+                    remove.avoids_symlink_attacks=True
+                    with self.assertRaises(OSError):
+                        dispose_batch(d,receipt,"c"*64,"approved-test",audit=audit)
+                self.assertFalse(folder.exists())
+                self.assertTrue(receipt.with_suffix(".disposal-intent.json").exists())
+                result=dispose_batch(d,receipt,"c"*64,"approved-test",audit=audit,resume=True)
+                self.assertEqual(result["documents"],2)
+                self.assertEqual(result["captures"],1)
+                self.assertFalse(result["purge_safe"])
+                self.assertTrue(result["temporary_capture_directories_removed"])
+                self.assertEqual(dispose_batch(d,receipt,"c"*64,"approved-test",audit=audit,resume=True),result)
+            self.assertEqual(source.read_bytes(),b"original")
+            self.assertEqual(set(calls),{r["doc_id"] for r in rows})
+
+
 class DeploymentTests(unittest.TestCase):
     def test_visual_identity_mismatch_rejected_before_capture_and_encoder_visible(self):
         with tempfile.TemporaryDirectory() as tmp:

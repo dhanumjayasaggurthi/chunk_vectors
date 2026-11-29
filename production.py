@@ -1028,7 +1028,7 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command",choices=("plan","status","census","preflight","init","run","capture","materialize","docx-preview","docx-publish",
                                            "finish","enrich-preview","enrich","ocr-init","ocr-discover","ocr-enqueue","ocr-run","ocr-status","ocr-recover-crops","visual-plan","visual-probe",
-                                           "embed-preview","embed","completion-audit"))
+                                           "embed-preview","embed","completion-audit","dispose-resume"))
     parser.add_argument("--before-init",action="store_true")
     parser.add_argument("--apply",action="store_true")
     parser.add_argument("--doc-id")
@@ -1040,6 +1040,9 @@ def main(argv=None):
     parser.add_argument("--allow-logical-locators",action="store_true")
     parser.add_argument("--retry-failed",action="store_true")
     parser.add_argument("--rescan-source",action="store_true")
+    parser.add_argument("--dispose-evidence",action="store_true")
+    parser.add_argument("--disposal-policy-reference")
+    parser.add_argument("--confirm-no-active-readers",action="store_true")
     args=parser.parse_args(argv)
     if args.page is not None and (args.command!="visual-probe" or args.page<1):
         parser.error("--page requires visual-probe and a positive physical page number")
@@ -1047,7 +1050,14 @@ def main(argv=None):
         parser.error("--before-init applies only to preflight")
     if (args.retry_failed or args.rescan_source) and args.command!="embed":
         parser.error("Embedding retry/rescan options apply only to embed")
-    writes={"init","run","capture","finish","materialize","docx-publish","ocr-init","ocr-enqueue","ocr-run","embed","enrich"}
+    if args.dispose_evidence and args.command!="run":
+        parser.error("--dispose-evidence applies only to run")
+    disposal=args.dispose_evidence or args.command=="dispose-resume"
+    if disposal!=bool(args.disposal_policy_reference):
+        parser.error("Disposal requires an explicit approved policy reference")
+    if args.confirm_no_active_readers!=(args.command=="dispose-resume"):
+        parser.error("Recovery requires --confirm-no-active-readers")
+    writes={"init","run","capture","finish","materialize","docx-publish","ocr-init","ocr-enqueue","ocr-run","embed","enrich","dispose-resume"}
     if args.command in writes and not args.apply:
         parser.error("Explicit --apply required for writes or provider calls")
     # All existing modules and spawned workers read config.ini in the working
@@ -1056,6 +1066,19 @@ def main(argv=None):
         parser.error("Run from the repository directory containing local config.ini")
     logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
     d=resolve_configuration()
+    from evidence_lifecycle import evidence_session,validate_isolation
+    # Read-only catalog commands do not touch retained evidence. All actual
+    # evidence consumers using production CLI participate in root exclusion.
+    uses_evidence=args.command not in ("plan","status","census","preflight","init",
+                                      "embed","embed-preview","completion-audit","ocr-status")
+    with (evidence_session(d["evidence"],exclusive=disposal) if uses_evidence
+          else contextlib.nullcontext()):
+        if disposal:
+            validate_isolation(d,args.disposal_policy_reference,fresh=args.dispose_evidence)
+        return _execute_command(parser,args,d)
+
+
+def _execute_command(parser,args,d):
     p=d["capture"]
     q=d["retrieval"]
     lim=d["limits"]
@@ -1101,6 +1124,23 @@ def main(argv=None):
         code=int(not result["all_local_capture_verified"])
         if cmd=="run":
             code=finalize_run_embeddings(d,result)
+            if args.dispose_evidence:
+                if code or not result.get("embedding",{}).get("coverage",{}).get("complete"):
+                    result["disposal"]={"status":"BLOCKED_INCOMPLETE_BATCH","purge_safe":False}
+                    code=1
+                else:
+                    from evidence_lifecycle import dispose_batch
+                    result["disposal"]=dispose_batch(d,receipt,result["embedding"]["job_key"],
+                        args.disposal_policy_reference,audit=source_completion_audit)
+    elif cmd=="dispose-resume":
+        if not args.receipt or args.doc_id or args.all_docs:
+            parser.error("dispose-resume requires the original --receipt")
+        from evidence_lifecycle import dispose_batch
+        from fast_embedding_runtime import identity
+        cfg=configparser.ConfigParser()
+        cfg.read("config.ini")
+        result=dispose_batch(d,Path(args.receipt),identity(q,cfg["AZURE_OPENAI_EMBEDDING"],None),
+            args.disposal_policy_reference,audit=source_completion_audit,resume=True)
     elif cmd=="finish":
         if not args.receipt or not d["authorized_ocr"]:
             parser.error("finish requires --receipt and authorized_ocr=true")
