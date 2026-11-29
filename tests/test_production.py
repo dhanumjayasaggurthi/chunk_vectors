@@ -183,6 +183,55 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"at least 13 pool connections"):
                 finish_captured(d,None,records=records)
 
+    def test_opt_in_shared_ocr_runtime_is_lazy_single_owner(self):
+        import contextlib
+        import threading
+        from production import finish_captured
+        d={"capture":{},"retrieval":{},"visual_llm":None,"translation":{"model":"nmt"},
+           "gcp_key":"unused","authorized_ocr":True,
+           "limits":{"ocr_max_jobs":100,"finish_workers":2,"shared_ocr_runtime":True},
+           "evidence":"unused"}
+        docs=[str(i)*64 for i in (1,2)]
+        records=[json.dumps({"doc_id":doc,"status":"LOCAL_CAPTURE_VERIFIED",
+                  "format":"pdf","source_sha256":"a"*64,"capture_id":doc}) for doc in docs]
+        lock=threading.Lock()
+        seen=set()
+        calls=[]
+        closed=[]
+        rendezvous=threading.Barrier(2,timeout=5)
+        def retrieval(p,doc,*args):
+            with lock:
+                if doc not in seen:
+                    seen.add(doc)
+                    raise ValueError("OCR coverage incomplete; retry before enriched publication")
+            return [],[]
+        def run_document(*,doc_id,max_jobs):
+            with lock:
+                calls.append((doc_id,max_jobs))
+            rendezvous.wait()
+            return {"processed":1,"statuses":{"TEXT_READY":1}}
+        @contextlib.contextmanager
+        def owner(*args,**kwargs):
+            try:
+                yield run_document
+            finally:
+                closed.append(True)
+        with (patch("reuse_materialize.verify_output"),
+              patch("translation_stage.GoogleTranslation"),
+              patch("deferred_ocr.enqueue",return_value={"candidates":1,"inserted":0}),
+              patch("deferred_ocr.retrieval_results",side_effect=retrieval),
+              patch("deferred_ocr.shared_ocr_runtime",side_effect=owner) as runtime,
+              patch("deferred_ocr.run",side_effect=AssertionError("private runtime forbidden")),
+              patch("reuse_materialize.run_one",return_value={"status":"SUCCESS"})):
+            self.assertEqual(finish_captured(d,None,records=records),{"SUCCESS":2})
+            runtime.assert_called_once()
+            self.assertEqual(set(calls),{(doc,100) for doc in docs})
+            self.assertEqual(closed,[True])
+            # Already recognized replay must not create a quota or worker pool.
+            runtime.reset_mock()
+            self.assertEqual(finish_captured(d,None,records=records),{"SUCCESS":2})
+            runtime.assert_not_called()
+
     def test_opt_in_shared_visual_runtime_is_single_owner(self):
         import contextlib
         import threading
