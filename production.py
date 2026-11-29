@@ -630,6 +630,7 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
                 yield row
 
     with contextlib.ExitStack() as resources:
+        resources.enter_context(translator.shared_runtime())
         if shared_visual:
             model,execution=d["visual_llm"]
             runtime=resources.enter_context(visual_runtime(d["evidence"],

@@ -312,6 +312,7 @@ class GoogleTranslation:
         self.cfg=production_settings(config)
         self.key_path=key_path
         self.session=session
+        self._shared_submit=None
         if session is not None and self.cfg["workers"]!=1:
             raise ValueError("Injected translation session requires one worker")
         self.next_request=0.0
@@ -416,6 +417,67 @@ class GoogleTranslation:
             raise ValueError("Translation segment exceeds JSON request byte budget")
         return size
 
+    @contextlib.contextmanager
+    def shared_runtime(self):
+        """One lazy HTTP worker pool for the entire bounded finish coordinator.
+
+        Each network thread owns one authenticated session. No document holds
+        a pool-wide lock while its requests execute. The existing aggregate
+        quota and request slots remain unchanged. The caller must drain every
+        document before leaving this context.
+        """
+        if self._shared_submit is not None:
+            raise RuntimeError("Translation runtime already active")
+        if self.session is not None:
+            yield self
+            return
+        local=threading.local()
+        sessions=[]
+        registry=threading.Lock()
+        def work(batch):
+            if not hasattr(local,"session"):
+                local.session=_google_session(self.key_path)
+                with registry:
+                    sessions.append(local.session)
+            return self._batch(list(batch),session=local.session)
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=self.cfg["workers"]) as pool:
+                self._shared_submit=lambda batch:pool.submit(work,batch)
+                try:
+                    yield self
+                finally:
+                    self._shared_submit=None
+        finally:
+            for session in sessions:
+                session.close()
+
+    def _consume_batches(self,batches,submit):
+        # Per-document queue bound; the owning finish coordinator bounds
+        # concurrent materializers. Only this document's futures are drained.
+        pending={}
+        source=iter(batches)
+        def refill():
+            while len(pending)<self.cfg["workers"]:
+                try:
+                    batch=next(source)
+                except StopIteration:
+                    break
+                pending[submit(batch)]=batch
+        try:
+            refill()
+            while pending:
+                done,_=concurrent.futures.wait(
+                    pending,return_when=concurrent.futures.FIRST_COMPLETED)
+                completed=[(pending.pop(future),future.result()) for future in done]
+                for batch,response in completed:
+                    yield batch,response
+                refill()
+        finally:
+            for future in pending:
+                future.cancel()
+            if pending:
+                concurrent.futures.wait(pending)
+
     def _translated_batches(self,batches):
         """Yield completed batches with their original row-index mapping.
 
@@ -423,6 +485,9 @@ class GoogleTranslation:
         refill after any completion and never change provider inputs or limits.
         apply_rows writes by original row index and publishes only on success.
         """
+        if self._shared_submit is not None:
+            yield from self._consume_batches(batches,self._shared_submit)
+            return
         if self.cfg["workers"]==1:
             # A session belongs to this caller, unless explicitly injected.
             # The aggregate slot also serializes injected-session requests.
@@ -444,24 +509,7 @@ class GoogleTranslation:
             return self._batch(list(batch),session=local.session)
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=self.cfg["workers"]) as pool:
-                pending={}
-                source=iter(batches)
-                def refill():
-                    while len(pending)<self.cfg["workers"]:
-                        try:
-                            batch=next(source)
-                        except StopIteration:
-                            break
-                        pending[pool.submit(work,batch)]=batch
-                refill()
-                while pending:
-                    done,_=concurrent.futures.wait(
-                        pending,return_when=concurrent.futures.FIRST_COMPLETED)
-                    # Validate completed requests before admitting more work.
-                    completed=[(pending.pop(future),future.result()) for future in done]
-                    for batch,response in completed:
-                        yield batch,response
-                    refill()
+                yield from self._consume_batches(batches,lambda batch:pool.submit(work,batch))
         finally:
             for session in sessions:
                 session.close()

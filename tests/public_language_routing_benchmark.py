@@ -124,9 +124,11 @@ def main():
                     mixed=value+" "+phrase
                 report["contextual_mixed"].append({"position":pos,"phrase":phrase,
                     "routed_english":alternative.is_english(mixed,True)})
+    mixed_false_bypass=sum(x["routed_english"] for x in report["contextual_mixed"])
     report["contextual_summary"]={"english_candidates":len(contextual_english),
         "mixed_cases":len(report["contextual_mixed"]),
-        "mixed_false_bypass":sum(x["routed_english"] for x in report["contextual_mixed"]),
+        "mixed_false_bypass":mixed_false_bypass,
+        "useful_candidate":bool(contextual_english and report["contextual_mixed"] and not mixed_false_bypass),
         "scope":"Experimental contextual candidate only; not enabled in production"}
     report["scope"]="Nominal document language, native retrieval chunker and explicit adversarial mixed text; not independently annotated chunk-level semantic ground truth"
     Path(sys.argv[1]).write_text(json.dumps(report,indent=2),encoding="utf-8")

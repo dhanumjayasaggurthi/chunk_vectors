@@ -386,6 +386,58 @@ class TestTranslationUnit(unittest.TestCase):
         self.assertTrue(all(s.closed for s in sessions))
         self.assertGreaterEqual(started[-1]-started[0],.06)
 
+    def test_shared_runtime_reuses_sessions_across_documents(self):
+        import concurrent.futures
+        import time
+        from unittest.mock import patch
+        from translation_stage import GoogleTranslation
+        cfg={"model":"nmt","rpm":6000,"max_chars":100,"timeout_seconds":60,
+             "attempts":1,"workers":3}
+        translator=GoogleTranslation("not-used",cfg)
+        sessions=[]
+        lock=threading.Lock()
+        active=peak=0
+        class Session:
+            def __init__(self):
+                self.owner=threading.get_ident()
+                self.closed=False
+                with lock: sessions.append(self)
+            def close(self): self.closed=True
+        def batch(values,*,session=None):
+            nonlocal active,peak
+            assert session.owner==threading.get_ident()
+            assert not session.closed
+            with lock:
+                active+=1
+                peak=max(peak,active)
+            try:
+                time.sleep(.02)
+                if values==["bad"]:
+                    raise ValueError("One document failed")
+                return [("fr","English "+v) for v in values]
+            finally:
+                with lock: active-=1
+        inputs=[[{str(i):[i]} for i in range(start,start+8)] for start in (0,8,16)]
+        with patch("translation_stage._google_session",side_effect=lambda _:Session()), \
+             patch.object(translator,"_batch",side_effect=batch):
+            with translator.shared_runtime():
+                with concurrent.futures.ThreadPoolExecutor(max_workers=3) as docs:
+                    futures=[docs.submit(lambda b:list(translator._translated_batches(b)),x)
+                             for x in inputs]
+                    bad=docs.submit(lambda:list(translator._translated_batches([{"bad":[0]}])))
+                    outputs=[f.result(timeout=10) for f in futures]
+                    with self.assertRaisesRegex(ValueError,"One document failed"):
+                        bad.result(timeout=10)
+                self.assertTrue(all(not s.closed for s in sessions))
+                self.assertEqual(len(list(translator._translated_batches([{"later":[0]}]))),1)
+        self.assertGreater(peak,1)
+        self.assertLessEqual(peak,3)
+        self.assertLessEqual(len(sessions),3)
+        self.assertTrue(all(s.closed for s in sessions))
+        for original,output in zip(inputs,outputs):
+            self.assertEqual({next(iter(x)):x for x,_ in output},
+                             {next(iter(x)):x for x in original})
+
     def test_multiple_documents_share_translation_request_limit(self):
         import concurrent.futures
         import time
