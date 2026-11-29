@@ -1047,6 +1047,7 @@ def main(argv=None):
     parser.add_argument("--receipt")
     parser.add_argument("--capture-id")
     parser.add_argument("--page",type=int)
+    parser.add_argument("--targeted-recovery",action="store_true")
     parser.add_argument("--file-name")
     parser.add_argument("--allow-logical-locators",action="store_true")
     parser.add_argument("--retry-failed",action="store_true")
@@ -1058,6 +1059,8 @@ def main(argv=None):
     args=parser.parse_args(argv)
     if args.page is not None and (args.command!="visual-probe" or args.page<1):
         parser.error("--page requires visual-probe and a positive physical page number")
+    if args.targeted_recovery and (args.command!="visual-probe" or args.page is None):
+        parser.error("--targeted-recovery requires visual-probe and an explicit page")
     if args.before_init and args.command!="preflight":
         parser.error("--before-init applies only to preflight")
     if (args.retry_failed or args.rescan_source) and args.command!="embed":
@@ -1239,7 +1242,7 @@ def _execute_command(parser,args,d):
                             retained["policy_id"],retained["renderer"]))
         model,execution=d["visual_llm"]
         result=probe_page(d["evidence"],cid,page,visual_settings=retained["visual_settings"],
-                          config=model,execution=execution,apply=args.apply)
+                          config=model,execution=execution,apply=args.apply,targeted=args.targeted_recovery)
         code=int(result["status"]=="FAILED")
     elif cmd in ("enrich-preview","enrich"):
         if not args.doc_id or args.all_docs:

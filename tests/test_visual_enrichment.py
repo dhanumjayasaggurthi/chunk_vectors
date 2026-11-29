@@ -509,6 +509,53 @@ class VisualEnrichmentTests(unittest.TestCase):
                     self.assertEqual(api.call_count,2)
                     self.assertFalse(_cache_path(retained,pkt).exists())
 
+    def test_targeted_recovery_keeps_primary_cache_identity_and_rejects_empty(self):
+        import fitz
+        from visual_enrichment import (targeted_recovery,execute_with_targeted_recovery,
+            _RequestLocks,_cache_path,PRIMARY_MODE,VisualObservationContractError)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/"source.pdf"
+            with fitz.open() as pdf:
+                for _ in range(2):
+                    p=pdf.new_page(width=300,height=400)
+                    p.draw_rect((40,80,240,150))
+                    p.insert_text((45,100),"Medication history")
+                pdf.save(source)
+            retained=root/"evidence"
+            vs={"dpi":150,"capture_figures":True}
+            cap=capture(source,retained,1,2,settings=vs,policy_id="test",
+                        authorized_page_derivatives=True)
+            cfg={**configuration(),"authorized_provider":True,"primary_mode":PRIMARY_MODE}
+            pkt=prepare_page(retained,cap["capture_id"],1,visual_settings=vs,config=cfg)
+            alt,model=targeted_recovery(pkt,cfg)
+            self.assertNotEqual(alt["request_id"],pkt["request_id"])
+            self.assertEqual(alt["image"],pkt["image"])
+            self.assertEqual(alt["context"],pkt["context"])
+            item={"target":"page","observation":"A labeled medication history field is visible",
+                  "caption_quote":"","uncertainty":"limited"}
+            good=json.dumps({"observations":[item],"limitations":[]})
+            bad=json.dumps({"observations":[{**item,"observation":"Field 3"}],"limitations":[]})
+            empty=json.dumps({"observations":[],"limitations":["The visual requires further source review"]})
+            def run(packet):
+                return execute_with_targeted_recovery(retained,packet,cfg,{"max_attempts":3},
+                                                       Mock(),_RequestLocks())
+            with patch("azure_client.call_visual_structured",side_effect=[(bad,{}),(empty,{}),(good,{})]) as api:
+                result=run(pkt)
+                self.assertEqual(api.call_count,3)
+                self.assertEqual(result["request_id"],alt["request_id"])
+                self.assertFalse(_cache_path(retained,pkt).exists())
+                self.assertTrue(_cache_path(retained,alt).exists())
+                self.assertEqual(run(pkt)["status"],"SKIPPED_VERIFIED")
+                self.assertEqual(api.call_count,3)
+            pkt2=prepare_page(retained,cap["capture_id"],2,visual_settings=vs,config=cfg)
+            alt2,_=targeted_recovery(pkt2,cfg)
+            with patch("azure_client.call_visual_structured",side_effect=[(bad,{}),(empty,{}),(empty,{})]) as api:
+                with self.assertRaises(VisualObservationContractError):
+                    run(pkt2)
+                self.assertEqual(api.call_count,3)
+                self.assertFalse(_cache_path(retained,alt2).exists())
+
     def test_safe_failure_codes_do_not_expose_provider_content(self):
         import requests
         from visual_enrichment import safe_failure_code,VisualRecoveryContractError

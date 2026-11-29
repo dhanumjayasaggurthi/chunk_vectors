@@ -628,6 +628,51 @@ def _execute_page(root,prepared,config,cfg,quota,locks,*,session=None,metrics=No
     raise RuntimeError("Unreachable enrichment attempt state")
 
 
+def targeted_recovery(prepared,config):
+    """New identity for a single free-form, source-grounded recovery attempt.
+
+    Preserve the original pixel/context hashes and all original cache entries.
+    The constrained recovery enum may not describe a sparse regulatory form;
+    ask for visible relationships without forcing a feature to be invented.
+    """
+    cfg=settings({**config,"primary_mode":PRIMARY_MODE,
+        "prompt":config["prompt"]+"\nTargeted recovery: inspect the entire page, including sparse continuation "
+        "forms, field groupings, blank areas, annotations and text layout. Describe "
+        "only useful visible structure in English, without digits or numeric symbols, "
+        "and never repeat candidate identifiers in observation prose. Use target page "
+        "if association is uncertain and an empty caption_quote. If no useful "
+        "observation is supported, return an empty list with limitations."})
+    if len(_json_bytes(prepared["context"]))+len(cfg["prompt"].encode())>cfg["max_context_bytes"]:
+        raise ValueError("ENRICHMENT_CONTEXT_LIMIT: no silent truncation")
+    identity=copy.deepcopy(prepared["identity"])
+    identity["semantics"]["prompt"]=cfg["prompt"]
+    identity["semantics"]["primary_mode"]=PRIMARY_MODE
+    identity["system_sha256"]=_sha(primary_system(cfg).encode())
+    identity["schema_sha256"]=_sha(_json_bytes(primary_schema(prepared["context"],cfg)))
+    return {**prepared,"identity":identity,"request_id":_sha(_json_bytes(identity))},cfg
+
+
+def execute_with_targeted_recovery(root,prepared,config,cfg,quota,locks,*,session=None,metrics=None):
+    # Do not change existing identities or retry successful cached pages.
+    if _cache_path(root,prepared).exists():
+        return _execute_page(root,prepared,config,cfg,quota,locks,session=session,metrics=metrics)
+    alternative,model=targeted_recovery(prepared,config)
+    if _cache_path(root,alternative).exists():
+        return _execute_page(root,alternative,model,{**cfg,"max_attempts":1},
+                             quota,locks,session=session,metrics=metrics)
+    try:
+        return _execute_page(root,prepared,config,cfg,quota,locks,session=session,metrics=metrics)
+    except VisualRecoveryContractError as exc:
+        if exc.reason!="EMPTY_OBSERVATIONS":
+            raise
+        if metrics is not None:
+            metrics["targeted_recovery_transitions"]=metrics.get("targeted_recovery_transitions",0)+1
+        # One additional call only. Empty, numeric or otherwise invalid prose
+        # is still a failure, never an invented observation or success.
+        return _execute_page(root,alternative,model,{**cfg,"max_attempts":1},
+                             quota,locks,session=session,metrics=metrics)
+
+
 def safe_failure_code(exc):
     """Actionable allowlisted diagnostics; never emit provider bodies or source text."""
     import requests
@@ -675,7 +720,7 @@ def safe_failure_code(exc):
     return known.get(str(exc), type(exc).__name__)
 
 
-def probe_page(root,capture_id,number,*,visual_settings,config,execution,apply=False):
+def probe_page(root,capture_id,number,*,visual_settings,config,execution,apply=False,targeted=False):
     """One verified page, at most one provider attempt, reusable normal cache."""
     started=time.monotonic()
     report={"source_page":number,"cloud_attempts":0,"writes":False,
@@ -684,7 +729,9 @@ def probe_page(root,capture_id,number,*,visual_settings,config,execution,apply=F
         cfg_model=settings(config)
         cfg=execution_settings(execution,cfg_model)
         prepared=prepare_page(root,capture_id,number,visual_settings=visual_settings,config=cfg_model)
-        report.update(request_id=prepared["request_id"],image_bytes=prepared["image_bytes"],
+        if targeted:
+            prepared,cfg_model=targeted_recovery(prepared,cfg_model)
+        report.update(targeted_recovery=targeted,request_id=prepared["request_id"],image_bytes=prepared["image_bytes"],
                       figure_candidates=len(prepared["context"]["candidates"]))
         path=_cache_path(root,prepared)
         if path.exists():
@@ -762,7 +809,7 @@ def visual_runtime(root,*,visual_settings,config,execution,quota=None,stopped=No
                                 local.session=requests.Session()
                                 with session_lock:
                                     sessions.append(local.session)
-                            outcome=_execute_page(root,prepared,cfg_model,cfg,quota,locks,
+                            outcome=execute_with_targeted_recovery(root,prepared,cfg_model,cfg,quota,locks,
                                                   session=local.session,metrics=metrics)
                         except Exception as exc:
                             outcome={"status":"FAILED","error_type":type(exc).__name__,
