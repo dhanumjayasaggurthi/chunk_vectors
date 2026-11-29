@@ -28,7 +28,7 @@ FIELDS=set(LIMITS)|{"authorized_receipt_storage","authorized_docx_derivatives"}
 
 
 def settings(value):
-    if not isinstance(value,dict) or not FIELDS<=set(value) or set(value)-FIELDS-{"resource_guard"}:
+    if not isinstance(value,dict) or not FIELDS<=set(value) or set(value)-FIELDS-{"resource_guard","staging_min_free_gib"}:
         raise ValueError("Expected complete retention batch profile")
     for key,(low,high) in LIMITS.items():
         if type(value[key]) is not int or not low<=value[key]<=high:
@@ -37,6 +37,9 @@ def settings(value):
         if type(value[key]) is not bool:
             raise ValueError(key+" must be boolean")
     result=dict(value)
+    floor=result.get("staging_min_free_gib",0)
+    if type(floor) is not int or not 0<=floor<=100000:
+        raise ValueError("Invalid staging_min_free_gib")
     if result.get("resource_guard") is not None:
         from resource_guard import settings as guard_settings
         result["resource_guard"]=guard_settings(result["resource_guard"],result["workers"])
@@ -121,8 +124,23 @@ def capture_one(row,profile,n,docx_config,cfg):
     """Worker owns a single document, with no nested pools or provider calls."""
     if _expired(row,cfg):
         return _receipt(row,"NOT_ADMITTED_DEADLINE")
+    from visual_evidence import staging_disk_floor,StagingSpaceLow,check_staging_space
     started=_utc()
     timer=time.monotonic()
+    path=row["path"]
+    floor=cfg.get("staging_min_free_gib",0)*1024**3
+    try:
+        with staging_disk_floor(floor):
+            if floor:
+                check_staging_space(profile["extraction"]["retained_evidence"]["root"],floor)
+            return _capture_one_scoped(row,profile,n,docx_config,cfg,started,timer)
+    except StagingSpaceLow:
+        return _receipt(row,"INCOMPLETE_STORAGE_PRESSURE",started_at_utc=started.isoformat(),
+                        elapsed_seconds=round(time.monotonic()-timer,3))
+
+
+def _capture_one_scoped(row,profile,n,docx_config,cfg,started,timer):
+    from visual_evidence import StagingSpaceLow
     path=row["path"]
     try:
         if Path(path).suffix.lower()==".pdf":
@@ -170,6 +188,8 @@ def capture_one(row,profile,n,docx_config,cfg):
             status="DEADLINE_OVERRUN"
         return _receipt(row,status,started_at_utc=started.isoformat(),
                         elapsed_seconds=round(time.monotonic()-timer,3),**fields)
+    except StagingSpaceLow:
+        raise
     except Exception as exc:
         # No raw paths, source text or provider responses in audit receipts.
         return _receipt(row,"FAILED",error_type=type(exc).__name__,
@@ -249,12 +269,18 @@ def run_batch(inventory,receipt_path,profile,*,docx_config,config,stream_receipt
                                 result=_receipt(row,"FAILED",error_type=type(exc).__name__)
                             append(result)
                     resource_aborted=False
+                    storage_aborted=False
+                    from visual_evidence import check_staging_space,StagingSpaceLow
+                    floor=cfg.get("staging_min_free_gib",0)*1024**3
                     last_limit=None
                     for row in iter_inventory(stream,cfg):
                         if _state(stream)!=initial:
                             raise RuntimeError("Intake inventory changed after preflight")
                         if _expired(row,cfg):
                             append(_receipt(row,"NOT_ADMITTED_DEADLINE"))
+                            continue
+                        if storage_aborted:
+                            append(_receipt(row,"NOT_ADMITTED_STORAGE"))
                             continue
                         if resource_aborted:
                             append(_receipt(row,"NOT_ADMITTED_RESOURCE"))
@@ -272,6 +298,13 @@ def run_batch(inventory,receipt_path,profile,*,docx_config,config,stream_receipt
                                 rejected=True
                                 break
                             if limit>0 and len(pending)<limit:
+                                try:
+                                    if floor:
+                                        check_staging_space(native["retained_evidence"]["root"],floor)
+                                        check_staging_space(receipt.parent,floor)
+                                except StagingSpaceLow:
+                                    storage_aborted=True
+                                    append(_receipt(row,"NOT_ADMITTED_STORAGE"))
                                 break
                             if limit==0:
                                 if paused_since is None:
@@ -286,7 +319,7 @@ def run_batch(inventory,receipt_path,profile,*,docx_config,config,stream_receipt
                                 collect(cfg["resource_guard"]["poll_seconds"] if guard else None)
                             else:
                                 time.sleep(cfg["resource_guard"]["poll_seconds"])
-                        if resource_aborted or rejected:
+                        if resource_aborted or storage_aborted or rejected:
                             continue
                         future=pool.submit(capture_one,row,profile,n,docx_config,cfg)
                         pending[future]=row
