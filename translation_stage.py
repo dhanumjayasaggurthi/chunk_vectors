@@ -229,7 +229,7 @@ def translate_claimed(rows, translator, *, workers=8):
 def production_settings(value):
     """Small bounded local quota; allocate per host from the approved project quota."""
     expected={"model","rpm","max_chars","timeout_seconds","attempts"}
-    if not isinstance(value,dict) or not expected<=set(value) or set(value)-expected-{"workers","english_proof"} or value["model"] not in ("nmt","base"):
+    if not isinstance(value,dict) or not expected<=set(value) or set(value)-expected-{"workers","english_proof","document_dedup"} or value["model"] not in ("nmt","base"):
         raise ValueError("Invalid Google Translation configuration")
     for k,low,high in (("rpm",1,10000),("max_chars",100,30000),
                        ("timeout_seconds",5,600),("attempts",1,5)):
@@ -241,6 +241,8 @@ def production_settings(value):
     if "english_proof" in value and (not isinstance(value["english_proof"],str)
             or not value["english_proof"].strip()):
         raise ValueError("Invalid English proof path")
+    if type(value.get("document_dedup",False)) is not bool:
+        raise ValueError("Invalid document translation deduplication switch")
     return {**value,"workers":workers}
 
 
@@ -308,6 +310,10 @@ class GoogleTranslation:
             # changing the translation provenance of an existing document.
             self.identity=hashlib.sha256((self.provider_identity+"\\0english-proof-v1\\0"+
                                           self.proof_identity).encode()).hexdigest()
+        if self.cfg.get("document_dedup",False):
+            # Opt-in semantic identity: previous per-batch translations may
+            # differ between identical occurrences; never silently rewrite them.
+            self.identity=hashlib.sha256((self.identity+"|document-exact-dedup-v1").encode()).hexdigest()
 
     def _batch(self,values,*,session=None):
         with self._request_slots:
@@ -397,7 +403,10 @@ class GoogleTranslation:
                 session.close()
 
     def _input_batches(self,rows,english_contract,*,excluded=frozenset()):
-        """Exact text reuse within a bounded batch, independent row identities."""
+        """Exact text reuse with independent row identities and bounded RPCs."""
+        if self.cfg.get("document_dedup",False):
+            yield from self._document_batches(rows,english_contract,excluded)
+            return
         batch={}
         chars=count=0
         for i,row in enumerate(rows):
@@ -420,6 +429,31 @@ class GoogleTranslation:
         if batch:
             yield batch
 
+    def _document_batches(self,rows,english_contract,excluded):
+        # Only identical inputs within this materialization. No normalization,
+        # cross-document cache or additional persistent source content.
+        unique={}
+        for i,row in enumerate(rows):
+            if i in excluded:
+                continue
+            if not english_contract and json.loads(row[13]).get("source_kind")=="visual_model":
+                continue
+            value=row[6]
+            if len(value)>self.cfg["max_chars"]:
+                raise ValueError("Translation segment exceeds configured character budget")
+            unique.setdefault(value,[]).append(i)
+        batch={}
+        chars=0
+        for value,indices in unique.items():
+            if batch and (chars+len(value)>self.cfg["max_chars"] or len(batch)>=64):
+                yield batch
+                batch={}
+                chars=0
+            batch[value]=indices
+            chars+=len(value)
+        if batch:
+            yield batch
+
     def apply_rows(self,rows,profile,sources):
         from types import SimpleNamespace
         from reuse_materialize import compose_embedding_text
@@ -428,7 +462,7 @@ class GoogleTranslation:
         encoder=tiktoken.get_encoding(profile["chunking"].get("tokenizer","cl100k_base")) if english_contract else None
         result=list(rows)
         started=time.monotonic()
-        batch_count=unique_inputs=characters=0
+        batch_count=unique_inputs=characters=provider_occurrences=0
         bypassed=set()
         if self.proof_identity is not None and not english_contract:
             raise ValueError("English proof reuse requires english_v1")
@@ -458,6 +492,7 @@ class GoogleTranslation:
         for batch,responses in self._translated_batches(self._input_batches(rows,english_contract,excluded=bypassed)):
             batch_count+=1
             unique_inputs+=len(batch)
+            provider_occurrences+=sum(map(len,batch.values()))
             characters+=sum(map(len,batch))
             if len(responses)!=len(batch):
                 raise ValueError("Translation response count mismatch")
@@ -496,7 +531,7 @@ class GoogleTranslation:
                           tokenizer=profile["chunking"].get("tokenizer","cl100k_base"))
                 result[i]=row[:7]+(embedding,)+row[8:13]+(json.dumps(meta,ensure_ascii=False,sort_keys=True),)+row[14:]
         logging.getLogger(__name__).info(
-            "translation doc=%s rows=%d batches=%d unique_batch_inputs=%d characters=%d exact_english_reused=%d elapsed_seconds=%.3f",
+            "translation doc=%s rows=%d batches=%d unique_batch_inputs=%d characters=%d exact_english_reused=%d duplicate_occurrences_reused=%d elapsed_seconds=%.3f",
             str(result[0][1])[:12] if result else "-",len(result),batch_count,
-            unique_inputs,characters,len(bypassed),time.monotonic()-started)
+            unique_inputs,characters,len(bypassed),provider_occurrences-unique_inputs,time.monotonic()-started)
         return result
