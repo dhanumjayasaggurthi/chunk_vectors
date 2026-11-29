@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS embedding_runtime.tasks(
  attempts int NOT NULL DEFAULT 0, error_code text, error_message text,
  processing_comment text, updated_at timestamptz DEFAULT now(),
  PRIMARY KEY(job_key,row_id));
+-- Only successful fenced vector writes may populate these proof fields.
+ALTER TABLE embedding_runtime.tasks ADD COLUMN IF NOT EXISTS committed_input_sha256 text;
+ALTER TABLE embedding_runtime.tasks ADD COLUMN IF NOT EXISTS committed_vector_sha256 text;
 CREATE INDEX IF NOT EXISTS embed_claim_idx ON embedding_runtime.tasks
  (job_key,status,lease_until,row_id);
 CREATE TABLE IF NOT EXISTS embedding_runtime.failure_events(
@@ -223,6 +226,7 @@ def _enqueue_ids(cur,job,ids):
     psycopg2.extras.execute_values(cur,"""INSERT INTO embedding_runtime.tasks(job_key,row_id)
        VALUES %s ON CONFLICT (job_key,row_id) DO UPDATE
        SET status='PENDING',owner=NULL,claim_token=NULL,lease_until=NULL,
+           committed_input_sha256=NULL,committed_vector_sha256=NULL,
            processing_comment='Source was requeued after rediscovery',updated_at=now()
        WHERE embedding_runtime.tasks.status IN ('SUCCESS','SKIPPED')""",
        [(job,r) for r in ids],page_size=500)
@@ -404,15 +408,22 @@ def commit_vectors(c, token, rows):
                 f"""UPDATE {c['table']} t SET {c['vec']}=v.embedding{clear}
                 FROM (VALUES %s) v(row_id,embedding,source_md5)
                 WHERE t.{c['id']}=v.row_id AND md5(t.{c['text']})=v.source_md5
-                  {guard} RETURNING t.{c['id']}::text""",
+                  {guard} RETURNING t.{c['id']}::text,
+                    encode(sha256(convert_to(t.{c['text']},'UTF8')),'hex'),
+                    encode(sha256(convert_to(t.{c['vec']}::text,'UTF8')),'hex')""",
                 values,template=f"(%s::{c['idtype']},%s::vector,%s)",fetch=True,page_size=250)
             done={r[0] for r in changed}
             if done:
-                cur.execute("""UPDATE embedding_runtime.tasks SET status='SUCCESS',
+                cur.execute("""UPDATE embedding_runtime.tasks t SET status='SUCCESS',
                   owner=NULL,claim_token=NULL,lease_until=NULL,updated_at=now(),
+                  committed_input_sha256=v.input_sha,committed_vector_sha256=v.vector_sha,
                   error_code=NULL,error_message=NULL,processing_comment='Vector committed'
-                  WHERE job_key=%s AND claim_token=%s AND row_id=ANY(%s)""",
-                  (c["job"],token,list(done)))
+                  FROM unnest(%s::text[],%s::text[],%s::text[]) AS v(row_id,input_sha,vector_sha)
+                  WHERE t.job_key=%s AND t.claim_token=%s AND t.row_id=v.row_id""",
+                  ([r[0] for r in changed],[r[1] for r in changed],
+                   [r[2] for r in changed],c["job"],token))
+                if cur.rowcount!=len(done):
+                    raise RuntimeError("Embedding proof commit reconciliation failed")
         conn.commit()
         return done
     except Exception:

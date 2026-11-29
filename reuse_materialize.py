@@ -17,7 +17,7 @@ import logging
 import re
 import sys
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 LOG = logging.getLogger("epod.reuse_materialize")
 
@@ -907,7 +907,7 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                     raise ValueError("Invalid expected capture identity")
                 source_binding={"version":1,"format":"pdf","source_sha256":native_version[0],
                     "extraction_hash":native_version[1],"physical_pages":native_version[2],
-                    "native_completed_at":native_version[3].isoformat(),"capture_id":expected_capture_id}
+                    "native_completed_at":native_version[3].astimezone(timezone.utc).isoformat(),"capture_id":expected_capture_id}
             if _english_contract(profile) and translator is None:
                 raise PermissionError("English retrieval requires translation")
             if enrichment is None:

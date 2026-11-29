@@ -786,7 +786,7 @@ class DeploymentPostgresTests(unittest.TestCase):
                         self.assertEqual(binding["source_sha256"],version[0])
                         self.assertEqual(binding["extraction_hash"],version[1])
                         self.assertEqual(binding["physical_pages"],version[2])
-                        self.assertEqual(binding["native_completed_at"],version[3].isoformat())
+                        self.assertEqual(binding["native_completed_at"],version[3].astimezone(__import__("datetime").timezone.utc).isoformat())
                         self.assertEqual(binding["format"],"pdf")
                         self.assertEqual(len(binding["capture_id"]),64)
                     cn.rollback()

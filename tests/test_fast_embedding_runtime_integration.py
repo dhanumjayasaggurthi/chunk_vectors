@@ -45,6 +45,23 @@ class TestRealDatabase(TestCase):
         engine.POOL.closeall()
         engine.POOL=None
 
+    def test_vector_commit_persists_matching_text_and_vector_hashes(self):
+        engine.discover(self.cfg,threading.Event(),None)
+        token,ids=engine.claim(self.cfg,"proof-worker")
+        with mock.patch.object(engine,"call",return_value=[[1.0,0.0,0.0] for _ in ids]):
+            engine.process(self.cfg,None,token,ids,threading.Event())
+        def counts():
+            return engine.txn("""SELECT count(*),count(*) FILTER (WHERE
+                  t.committed_input_sha256=encode(sha256(convert_to(r.input_text,'UTF8')),'hex')
+                  AND t.committed_vector_sha256=encode(sha256(convert_to(r.embedding::text,'UTF8')),'hex'))
+                FROM embedding_runtime.tasks t JOIN public.embedding_integration_rows r
+                  ON t.row_id=r.id::text WHERE t.job_key=%s AND t.status='SUCCESS'""",
+                  (self.job,),True)[0]
+        self.assertEqual(counts(),(8,8))
+        engine.txn("UPDATE public.embedding_integration_rows SET input_text='changed' WHERE id=1")
+        engine.txn("UPDATE public.embedding_integration_rows SET embedding='[0,1,0]'::vector WHERE id=2")
+        self.assertEqual(counts(),(8,6))
+
     def test_heartbeat_skips_rows_locked_by_batch_commit(self):
         """Critical regression: heartbeat must never wait on a locked task row."""
         engine.discover(self.cfg,threading.Event(),None)
