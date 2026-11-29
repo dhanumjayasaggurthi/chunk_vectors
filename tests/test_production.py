@@ -803,6 +803,24 @@ class DeploymentPostgresTests(unittest.TestCase):
                         self.assertEqual(streamed["coverage"]["missing_vectors"],0)
                         self.assertTrue(streamed["publication_streaming"]["final_scan"])
                         self.assertEqual(streamed["publication_streaming"]["notified"],1)
+                        self.assertEqual(streamed["coverage"]["publication_mismatch_documents"],0)
+                        from production import embedding_completion
+                        cn=get_conn()
+                        try:
+                            with cn:
+                                with cn.cursor() as cur:
+                                    cur.execute(f"UPDATE {n['status']} SET chunk_count=chunk_count+1 WHERE doc_id=%s",
+                                                (doc_id,))
+                            mismatch=embedding_completion(d,streamed)
+                            self.assertFalse(mismatch["complete"])
+                            self.assertEqual(mismatch["missing_vectors"],0)
+                            self.assertEqual(mismatch["publication_mismatch_documents"],1)
+                        finally:
+                            with cn:
+                                with cn.cursor() as cur:
+                                    cur.execute(f"UPDATE {n['status']} SET chunk_count=chunk_count-1 WHERE doc_id=%s",
+                                                (doc_id,))
+                            cn.close()
                 finally:
                     conn=get_conn()
                     try:
