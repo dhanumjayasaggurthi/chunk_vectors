@@ -781,6 +781,14 @@ class DeploymentPostgresTests(unittest.TestCase):
                         old_rows=cur.fetchall()
                         cur.execute(f"SELECT * FROM {n['status']} WHERE doc_id=%s",(doc_id,))
                         old_status=cur.fetchone()
+                        cur.execute(f"SELECT source_binding FROM {n['status']} WHERE doc_id=%s",(doc_id,))
+                        binding=cur.fetchone()[0]
+                        self.assertEqual(binding["source_sha256"],version[0])
+                        self.assertEqual(binding["extraction_hash"],version[1])
+                        self.assertEqual(binding["physical_pages"],version[2])
+                        self.assertEqual(binding["native_completed_at"],version[3].isoformat())
+                        self.assertEqual(binding["format"],"pdf")
+                        self.assertEqual(len(binding["capture_id"]),64)
                     cn.rollback()
                     self.assertTrue(old_rows)
                     other_hash="0"*64 if version[1]!="0"*64 else "1"*64

@@ -511,8 +511,20 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
                 stage="docx_materialize"
                 with stage_gate(materialize_gate,doc,stage):
                     result=run_docx(d["evidence"],row["capture_id"],q,config=d["docx"],
-                                    doc_id=doc,file_name=row["file_name"],allow_logical_locators=True,translator=translator)
+                                    doc_id=doc,file_name=row["file_name"],allow_logical_locators=True,translator=translator,
+                                    expected_source_hash=row["source_sha256"])
             else:
+                source_kw={}
+                if names.get("source_binding") is True:
+                    from visual_evidence import capture_identity,_capture_id
+                    from page_stage import extraction_fingerprint
+                    retained=p["extraction"]["retained_evidence"]
+                    expected_capture=_capture_id(capture_identity(row["source_sha256"],
+                        retained["visual_settings"],retained["policy_id"],retained["renderer"]))
+                    if row["capture_id"]!=expected_capture:
+                        raise ValueError("PDF receipt capture identity mismatch")
+                    source_kw={"expected_capture_id":expected_capture,
+                               "expected_extraction_hash":extraction_fingerprint(p)}
                 stage="ocr_discovery"
                 tick=time.monotonic()
                 with stage_gate(ocr_gate,doc,stage):
@@ -590,7 +602,7 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
                 tick=time.monotonic()
                 parts.sort(key=lambda item:(item["page"],item["kind"],json.dumps(item["provenance"],sort_keys=True)))
                 with stage_gate(materialize_gate,doc,stage):
-                    result=run_one(doc,q,names,enrichment=parts,expected_source_hash=row["source_sha256"],translator=translator)
+                    result=run_one(doc,q,names,enrichment=parts,expected_source_hash=row["source_sha256"],translator=translator,**source_kw)
             log.info("finish doc=%s stage=%s status=%s total_elapsed=%.2fs",
                      doc[:12],stage,result["status"],time.monotonic()-started)
             if published is not None and result["status"] in ("SUCCESS","SKIPPED"):

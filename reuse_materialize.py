@@ -336,7 +336,7 @@ def prepare_docx_document(root,capture_id,profile,*,config,doc_id,file_name):
     return rows,{**report,"quality":quality}
 
 
-def _docx_existing(doc_id,source_hash,profile,names,capture_id):
+def _docx_existing(doc_id,source_hash,profile,names,capture_id,*,source_binding=None):
     """Check status and row counts in one read, refusing another format's ID."""
     from db import get_conn
     conn=get_conn()
@@ -350,7 +350,8 @@ def _docx_existing(doc_id,source_hash,profile,names,capture_id):
             total,docx_rows,matching=cur.fetchone()
             if total!=docx_rows:
                 raise ValueError("DOCX document ID collides with non-DOCX rows")
-            cur.execute(f"""SELECT source_hash,profile_hash,chunk_count FROM {names['status']}
+            binding_column=",source_binding" if source_binding is not None else ""
+            cur.execute(f"""SELECT source_hash,profile_hash,chunk_count{binding_column} FROM {names['status']}
                             WHERE doc_id=%s""",(doc_id,))
             status=cur.fetchone()
             if status is None:
@@ -360,6 +361,8 @@ def _docx_existing(doc_id,source_hash,profile,names,capture_id):
             if status[1]!=profile["_fingerprint"]:
                 raise ValueError("DOCX document ID has a different profile")
             if status[0]==source_hash:
+                if source_binding is not None and status[3]!=source_binding:
+                    raise ValueError("DOCX source binding mismatch")
                 if total!=status[2] or matching!=total or not total:
                     raise ValueError("DOCX publication reconciliation failed")
                 return True
@@ -368,7 +371,7 @@ def _docx_existing(doc_id,source_hash,profile,names,capture_id):
         conn.close()
 
 
-def run_docx(root,capture_id,profile,*,config,doc_id,file_name,allow_logical_locators=False,translator=None):
+def run_docx(root,capture_id,profile,*,config,doc_id,file_name,allow_logical_locators=False,translator=None,expected_source_hash=None):
     """Explicit single-document publication using the existing DB transaction.
 
     Consumers must accept NULL physical page columns and logical span citations.
@@ -388,8 +391,15 @@ def run_docx(root,capture_id,profile,*,config,doc_id,file_name,allow_logical_loc
         if not acquired:
             return {"doc_id":doc_id,"status":"BUSY"}
         # Verify evidence even when the publication marker already exists.
-        verify(root,capture_id,config=config)
-        if _docx_existing(doc_id,digest,profile,names,capture_id):
+        verified=verify(root,capture_id,config=config)
+        if expected_source_hash is not None and verified["source_docx_sha256"]!=expected_source_hash:
+            raise ValueError("DOCX receipt source version mismatch")
+        source_binding=None
+        if names.get("source_binding") is True:
+            source_binding={"version":1,"format":"docx","capture_id":capture_id,
+                            "source_sha256":verified["source_docx_sha256"]}
+            digest=hashlib.sha256((digest+"|source-binding-v1|"+_safe_json(source_binding)).encode()).hexdigest()
+        if _docx_existing(doc_id,digest,profile,names,capture_id,source_binding=source_binding):
             return {"doc_id":doc_id,"status":"SKIPPED"}
         rows,report=prepare_docx_document(root,capture_id,profile,config=config,
                                          doc_id=doc_id,file_name=file_name)
@@ -397,7 +407,7 @@ def run_docx(root,capture_id,profile,*,config,doc_id,file_name,allow_logical_loc
             rows=translator.apply_rows(rows,profile,{"source_file_name":file_name,"source_format":"docx"})
         else:
             _reject_translation_loss(doc_id,names)
-        save_document(doc_id,digest,profile,names,rows)
+        save_document(doc_id,digest,profile,names,rows,source_binding=source_binding)
         return {"doc_id":doc_id,"status":"SUCCESS",**report}
 
 
@@ -592,6 +602,7 @@ def init_output(profile, *, apply=False):
                 CREATE TABLE IF NOT EXISTS {names['status']} (
                   doc_id text PRIMARY KEY, profile_hash text NOT NULL,
                   source_hash text NOT NULL, chunk_count bigint NOT NULL,
+                  source_binding jsonb,
                   updated_at timestamptz NOT NULL DEFAULT now()
                 )
             """)
@@ -660,12 +671,18 @@ def verify_output(profile, *, logical_locators=False):
             dims = profile["embedding"].get("dimensions",1536)
             if dim_row is None or dim_row[0] != dims:
                 raise ValueError("Output pgvector dimension differs from profile")
+            # Existing destinations are deliberately not migrated or certified.
+            # New tables can persist a source-byte binding atomically.
+            cur.execute("""SELECT EXISTS(SELECT 1 FROM pg_attribute
+                WHERE attrelid=%s::regclass AND attname='source_binding'
+                  AND atttypid='jsonb'::regtype AND NOT attisdropped)""",(names["status"],))
+            names["source_binding"]=bool(cur.fetchone()[0])
     finally:
         conn.close()
     return names
 
 
-def _current(doc_id, source_hash, profile, names):
+def _current(doc_id, source_hash, profile, names, *, source_binding=None):
     from db import get_conn
     conn = get_conn()
     try:
@@ -673,14 +690,17 @@ def _current(doc_id, source_hash, profile, names):
             # A matching source digest alone does not prove that the
             # published rows still exist. Reconcile in the same snapshot,
             # including contiguous unique chunk indices and profile identity.
+            binding_filter=" AND s.source_binding=%s::jsonb" if source_binding is not None else ""
+            params=(doc_id,source_hash,profile["_fingerprint"])
+            if source_binding is not None:
+                params+=(_safe_json(source_binding),)
             cur.execute(f"""SELECT s.chunk_count,count(c.chunk_id),
                     count(DISTINCT c.chunk_index),min(c.chunk_index),max(c.chunk_index),
                     count(c.chunk_id) FILTER (WHERE c.profile_hash IS DISTINCT FROM s.profile_hash)
                 FROM {names['status']} s
                 LEFT JOIN {names['table']} c ON c.doc_id=s.doc_id
-                WHERE s.doc_id=%s AND s.source_hash=%s AND s.profile_hash=%s
-                GROUP BY s.doc_id,s.chunk_count,s.profile_hash""",
-                (doc_id, source_hash, profile["_fingerprint"]))
+                WHERE s.doc_id=%s AND s.source_hash=%s AND s.profile_hash=%s{binding_filter}
+                GROUP BY s.doc_id,s.chunk_count,s.profile_hash""",params)
             row=cur.fetchone()
             if row is None:
                 return False
@@ -702,7 +722,7 @@ def _native_publication_version(cur, profile, doc_id, *, lock=False):
     return cur.fetchone()
 
 
-def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_version=None):
+def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_version=None, source_binding=None):
     from db import get_conn
     from psycopg2.extras import execute_values
     if not rows or any(row[1] != doc_id for row in rows):
@@ -743,14 +763,19 @@ def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_
                 ) VALUES %s""", rows,
                 template="(" + ",".join(["%s"] * 11 + ["%s::jsonb"] * 5) + ")",
                 page_size=200)
+            binding_column=",source_binding" if names.get("source_binding") is True else ""
+            binding_value=",%s::jsonb" if binding_column else ""
+            binding_update=",source_binding=EXCLUDED.source_binding" if binding_column else ""
+            params=(doc_id, profile["_fingerprint"], source_hash, len(rows))
+            if binding_column:
+                params+=(_safe_json(source_binding) if source_binding is not None else None,)
             cur.execute(f"""INSERT INTO {names['status']} (
-                    doc_id,profile_hash,source_hash,chunk_count,updated_at)
-                    VALUES (%s,%s,%s,%s,now())
+                    doc_id,profile_hash,source_hash,chunk_count,updated_at{binding_column})
+                    VALUES (%s,%s,%s,%s,now(){binding_value})
                     ON CONFLICT (doc_id) DO UPDATE SET
                     profile_hash=EXCLUDED.profile_hash,
                     source_hash=EXCLUDED.source_hash,
-                    chunk_count=EXCLUDED.chunk_count,updated_at=now()""",
-                    (doc_id, profile["_fingerprint"], source_hash, len(rows)))
+                    chunk_count=EXCLUDED.chunk_count,updated_at=now(){binding_update}""",params)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -851,7 +876,7 @@ def _reject_translation_loss(doc_id,names):
         conn.close()
 
 
-def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,translator=None):
+def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,translator=None,expected_capture_id=None,expected_extraction_hash=None):
     from profile_store import profile_document_lock
     from extracted_source import load_extracted_document
     try:
@@ -867,13 +892,22 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                 try:
                     with conn.cursor() as cur:
                         version=_native_publication_version(cur,profile,doc_id)
-                        if version is None or version[0]!=expected_source_hash:
+                        if (version is None or version[0]!=expected_source_hash
+                                or (expected_extraction_hash is not None
+                                    and version[1]!=expected_extraction_hash)):
                             raise ValueError("Native version changed during enrichment")
                         return version
                 finally:
                     conn.rollback()
                     conn.close()
             native_version=read_version()
+            source_binding=None
+            if names.get("source_binding") is True and native_version is not None and expected_capture_id is not None:
+                if not re.fullmatch(r"[0-9a-f]{64}",expected_capture_id):
+                    raise ValueError("Invalid expected capture identity")
+                source_binding={"version":1,"format":"pdf","source_sha256":native_version[0],
+                    "extraction_hash":native_version[1],"physical_pages":native_version[2],
+                    "native_completed_at":native_version[3].isoformat(),"capture_id":expected_capture_id}
             if _english_contract(profile) and translator is None:
                 raise PermissionError("English retrieval requires translation")
             if enrichment is None:
@@ -898,7 +932,9 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                 digest=hashlib.sha256((digest+"\x00"+translator.identity).encode()).hexdigest()
             else:
                 _reject_translation_loss(doc_id,names)
-            if _current(str(doc_id),digest,profile,names):
+            if source_binding is not None:
+                digest=hashlib.sha256((digest+"|source-binding-v1|"+_safe_json(source_binding)).encode()).hexdigest()
+            if _current(str(doc_id),digest,profile,names,source_binding=source_binding):
                 if read_version()!=native_version:
                     raise ValueError("Native publication version changed during replay")
                 return {"doc_id":str(doc_id),"status":"SKIPPED"}
@@ -920,7 +956,7 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                          str(doc_id)[:12],time.monotonic()-tick)
             tick=time.monotonic()
             save_document(str(doc_id),digest,profile,names,rows,
-                          expected_native_version=native_version)
+                          expected_native_version=native_version,source_binding=source_binding)
             LOG.info("materialize doc=%s stage=publish elapsed_seconds=%.3f",
                      str(doc_id)[:12],time.monotonic()-tick)
             return {"doc_id":str(doc_id),"status":"SUCCESS","chunks":len(rows)}
