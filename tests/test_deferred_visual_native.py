@@ -112,6 +112,23 @@ class DeferredVisualNativeUnitTests(unittest.TestCase):
         self.assertEqual(visual["fragment_count"],7)
         self.assertEqual(visual["numeric_interpretation"],"NOT_PERFORMED")
 
+    def test_retained_evidence_rejects_legacy_database_vector_preview(self):
+        from pdf_processor import PDFProcessor,PageElement,ElementType,BBox
+        from page_stage import _page_row
+        from PIL import Image
+        doc=next(PDFProcessor(str(self.pdf),"id",self.pdf.name,
+            strict=True,preserve_uninterpreted_visuals=True).iter_page_batches(batch_pages=2))
+        page=doc.pages[0]
+        buffer=io.BytesIO()
+        Image.new("RGB",(15,15),"white").save(buffer,format="PNG")
+        page.elements.append(PageElement(ElementType.VECTOR_REGION,
+            BBox(10,10,30,30),vector_png=buffer.getvalue()))
+        with self.assertRaisesRegex(ValueError,"Database vector preview forbidden"):
+            _page_row(page,doc,"b"*64,"a"*64,forbid_vector_preview=True)
+        # Preserve the legacy non-retained path; the new guard does not
+        # silently erase unreviewed pixels or change extraction fingerprints.
+        self.assertIn("vector_preview",_page_row(page,doc,"b"*64,"a"*64)[9])
+
     def test_new_policy_is_semantically_versioned(self):
         from page_stage import extraction_fingerprint
         from processing_profile import validate_profile

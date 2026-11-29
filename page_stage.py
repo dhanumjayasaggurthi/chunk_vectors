@@ -292,7 +292,7 @@ def record_document_failure(path, profile, n, error):
         conn.close()
 
 
-def read_completed(doc_id, source, fingerprint, n):
+def read_completed(doc_id, source, fingerprint, n, *, forbid_vector_preview=False):
     conn=get_conn()
     try:
         with conn.cursor() as cur:
@@ -306,6 +306,18 @@ def read_completed(doc_id, source, fingerprint, n):
                 FROM {n['docs']} WHERE doc_id=%s
             """, (doc_id,))
             published=cur.fetchone()
+            if forbid_vector_preview:
+                # Existing checkpoints are not silently redacted, republished
+                # or treated as text-only. Legacy payloads require explicit
+                # approved remediation before the retained-evidence route.
+                for table,needed in ((n["work"],bool(done)),
+                                     (n["published"],published is not None)):
+                    if needed:
+                        cur.execute(f"""SELECT EXISTS(SELECT 1 FROM {table} p
+                            CROSS JOIN LATERAL jsonb_array_elements(p.elements) item
+                            WHERE p.doc_id=%s AND item ? 'vector_preview')""",(doc_id,))
+                        if cur.fetchone()[0]:
+                            raise ValueError("Known database vector preview payload requires retention remediation")
         return done,published
     finally:
         conn.close()
@@ -320,7 +332,7 @@ def _toc_title(toc, page_number):
     return title
 
 
-def _page_row(page, struct, source, extraction_hash):
+def _page_row(page, struct, source, extraction_hash, *, forbid_vector_preview=False):
     from chunker import _page_full_text
     text=_page_full_text(page)
     if not page.is_blank and not text.strip():
@@ -374,6 +386,8 @@ def _page_row(page, struct, source, extraction_hash):
                 raise ValueError("Approved asset metadata or OCR policy invalid")
             entry["approved_asset"]=metadata
         if getattr(element, "vector_png", b""):
+            if forbid_vector_preview:
+                raise ValueError("Database vector preview forbidden in retained evidence mode")
             import base64
             png = element.vector_png
             if not 0 < len(png) <= 128_000 or not png.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -781,7 +795,8 @@ def stage_one(
     with profile_document_lock(doc_id,fingerprint) as acquired:
         if not acquired:
             return {"doc_id":doc_id,"status":"BUSY"}
-        done,published=read_completed(doc_id,source,fingerprint,n)
+        done,published=read_completed(doc_id,source,fingerprint,n,
+                                      forbid_vector_preview=retained_cfg is not None)
         proc=PDFProcessor(
             str(path),doc_id,path.name,strict=True,
             max_render_pixels=cfg["max_render_pixels"],
@@ -853,7 +868,8 @@ def stage_one(
                 if page.page_number in invalid:
                     continue
                 try:
-                    rows.append(_page_row(page,window,source,fingerprint))
+                    rows.append(_page_row(page,window,source,fingerprint,
+                                          forbid_vector_preview=retained_cfg is not None))
                 except Exception as exc:
                     invalid[page.page_number]=exc
             phase_started=time.monotonic()
