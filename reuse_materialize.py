@@ -670,10 +670,24 @@ def _current(doc_id, source_hash, profile, names):
     conn = get_conn()
     try:
         with conn.cursor() as cur:
-            cur.execute(f"""SELECT 1 FROM {names['status']}
-                WHERE doc_id=%s AND source_hash=%s AND profile_hash=%s""",
+            # A matching source digest alone does not prove that the
+            # published rows still exist. Reconcile in the same snapshot,
+            # including contiguous unique chunk indices and profile identity.
+            cur.execute(f"""SELECT s.chunk_count,count(c.chunk_id),
+                    count(DISTINCT c.chunk_index),min(c.chunk_index),max(c.chunk_index),
+                    count(c.chunk_id) FILTER (WHERE c.profile_hash IS DISTINCT FROM s.profile_hash)
+                FROM {names['status']} s
+                LEFT JOIN {names['table']} c ON c.doc_id=s.doc_id
+                WHERE s.doc_id=%s AND s.source_hash=%s AND s.profile_hash=%s
+                GROUP BY s.doc_id,s.chunk_count,s.profile_hash""",
                 (doc_id, source_hash, profile["_fingerprint"]))
-            return cur.fetchone() is not None
+            row=cur.fetchone()
+            if row is None:
+                return False
+            expected,total,unique,first,last,foreign=row
+            if not expected or (total,unique,first,last,foreign)!=(expected,expected,0,expected-1,0):
+                raise ValueError("PDF publication reconciliation failed")
+            return True
     finally:
         conn.close()
 
