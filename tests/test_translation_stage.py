@@ -93,6 +93,31 @@ class TestTranslationUnit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"count mismatch"):
             GoogleTranslation("not-used",cfg,session=session).apply_rows(rows,p,{})
 
+    def test_audit_explicit_source_does_not_change_active_destination(self):
+        from translation_audit import audit_destination, audit_rows
+        from unittest.mock import patch
+        names={"schema":'"multilingual"',"table":'"multilingual"."bench02"',
+               "status":'"multilingual"."bench02_status"'}
+        profile={"_fingerprint":"b"*64}
+        with patch("reuse_materialize.identifiers",return_value=names):
+            self.assertEqual(audit_destination(profile),(names,"b"*64))
+            old,identity=audit_destination(profile,"bench01","a"*64)
+            self.assertEqual(old["table"],'"multilingual"."bench01"')
+            self.assertEqual(old["status"],'"multilingual"."bench01_status"')
+            self.assertEqual(identity,"a"*64)
+            self.assertEqual(names["table"],'"multilingual"."bench02"')
+            for args in (("bench01",None),("bench01","invalid"),("bad;drop","a"*64)):
+                with self.assertRaises(ValueError):
+                    audit_destination(profile,*args)
+        report,hashes=audit_rows([
+            ("original","changed",{"source_language":"en"},None),
+            (None,"model text",{"source_language":"en"},"visual_model"),
+            ("original","changed",{"source_language":"sv"},"ocr")],"a"*64)
+        self.assertEqual(report["counts"]["english_changed_native_rows"],1)
+        self.assertEqual(report["counts"]["model_rows"],1)
+        self.assertEqual(report["counts"]["non_english_changed_native_rows"],1)
+        self.assertEqual(hashes,[])
+
     def test_exact_english_proof_only_reuses_matching_native_and_ocr_text(self):
         import json
         import tempfile
