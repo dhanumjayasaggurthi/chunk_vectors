@@ -53,6 +53,46 @@ class RetentionBatchTests(unittest.TestCase):
         self.assertEqual(receipt["evidence_reconciliation_seconds"],0.001)
         self.assertFalse(receipt["purge_safe"])
 
+    def test_staging_floor_refuses_new_writes_and_restores_context(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from visual_evidence import _write_once,staging_disk_floor,StagingSpaceLow
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"page.png"
+            with patch("visual_evidence.shutil.disk_usage",return_value=SimpleNamespace(free=105)):
+                with staging_disk_floor(100):
+                    _write_once(path,b"12345")
+                    _write_once(path,b"12345")
+                    with self.assertRaises(RuntimeError):
+                        _write_once(path,b"other")
+                    with self.assertRaises(StagingSpaceLow):
+                        _write_once(path.with_name("new.png"),b"123456")
+                    self.assertFalse(path.with_name("new.png").exists())
+                    self.assertEqual(path.read_bytes(),b"12345")
+                _write_once(path.with_name("unguarded.png"),b"123456")
+            self.assertFalse(list(Path(tmp).glob("*.tmp")))
+
+    def test_storage_pressure_receipt_is_incomplete_and_no_capture(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from visual_evidence import StagingSpaceLow
+        cfg=settings({**CFG,"staging_min_free_gib":1})
+        p={"extraction":{"retained_evidence":{"root":"unused"}}}
+        with patch("visual_evidence.shutil.disk_usage",return_value=SimpleNamespace(free=0)), \
+             patch("page_stage.stage_one") as stage:
+            receipt=capture_one({"path":"sample.pdf"},p,None,{},cfg)
+            stage.assert_not_called()
+        self.assertEqual(receipt["status"],"INCOMPLETE_STORAGE_PRESSURE")
+        self.assertFalse(receipt["purge_safe"])
+        self.assertFalse(receipt["durable_storage_verified"])
+        with patch("visual_evidence.shutil.disk_usage",return_value=SimpleNamespace(free=2*1024**3)), \
+             patch("page_stage.stage_one",side_effect=StagingSpaceLow):
+            self.assertEqual(capture_one({"path":"sample.pdf"},p,None,{},cfg)["status"],
+                             "INCOMPLETE_STORAGE_PRESSURE")
+        for invalid in (-1,True,1.5):
+            with self.assertRaises(ValueError):
+                settings({**CFG,"staging_min_free_gib":invalid})
+
     def test_profile_limits(self):
         with self.assertRaises(ValueError):
             settings({**CFG,"workers":0})
