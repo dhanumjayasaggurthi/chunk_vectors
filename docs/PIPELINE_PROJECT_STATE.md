@@ -2,45 +2,48 @@
 
 **Current branch**: [feat/rich-document-multilingual-v2](https://github.com/dhanumjayasaggurthi/chunk_vectors/tree/feat/rich-document-multilingual-v2)
 **Repository**: [chunk_vectors](https://github.com/dhanumjayasaggurthi/chunk_vectors)
-**Updated**: 2026-11-28. Check branch HEAD and CI; never assume a particular commit remains HEAD.
+**Updated**: 2026-11-29. Check branch HEAD and CI; never assume a particular commit remains HEAD.
 
-**This is the canonical handoff link for a new conversation.** Read this document and [native_throughput_semantic_v2.md](native_throughput_semantic_v2.md), inspect branch HEAD, then work from the P0 section below. Update this document whenever implementation, validation, benchmarks or priorities change.
+**Canonical new-chat handoff.** Read this file from the live branch, [source handshake](SOURCE_EVIDENCE_RETENTION.md), [visual quality audit](VISUAL_QUALITY_AND_TEXT_ONLY_AUDIT.md), [server runbook](SERVER_PILOT_RUNBOOK.md), [architecture](native_throughput_semantic_v2.md) and README. The following checkpoint supersedes historical run instructions. Review code and official sources before implementation; do not rely on a previous chat's assertions. Update this file after each substantive change and record commits, actual tests, limitations, operator actions and exact configuration differences.
 
+## CURRENT P0 — authoritative continuation checkpoint (2026-11-29)
 
+### Intent and non-negotiable requirements
 
+- Deliver materially higher sustained throughput for ~656k PDFs and ultimately ~1.3M documents, with no sacrificed source fidelity or accuracy. 13 PDFs taking 90+ minutes is unacceptable to the operator. No numerical completion SLA has yet been agreed; measure actual workloads and provider allocations, do not invent a speed target or claim theoretical speedups as measured.
+- `native_text` preserves original native/OCR source-language text exactly as extracted; `chunk_text` is English retrieval content (English source unchanged when verified, genuine non-English content translated). Model-generated English descriptions have no original transcription, so native_text=NULL and explicit model provenance. Vectors must represent configured English retrieval text. Preserve all chunk occurrences, numeric facts, units, tables, forms and scientific figure meaning; no blanket language bypass, unsupported observations, lower DPI or lossy codec to obtain speed.
+- Original source will eventually be deleted upstream. No persistent PDF/DOCX copies, page images, crops, rasters, reconstructable vectors, binary/base64 substitutes or backups thereof. Temporary staging only if authorized with byte capacity, access, expiry and disposal controls; permitted textual outputs, vectors and provenance retained. No automatic source deletion or false purge acknowledgment. Expiry takes precedence over indefinite retention; escalate unresolved gaps to source owner.
+- GitHub feature branch is accessible here; internal Bitbucket and server are NOT. Operator transfers complete qualified revisions manually and runs sanitized server commands. Preserve local credentials, source-specific config, existing original v4 and bench01 results. Never ask to upload confidential source or proof manifest. Do not repeat completed diagnostics/setup or paid workloads. Do not truncate tables or blindly retry failures.
 
+### Verified server checkpoint (not a successful production benchmark)
 
+- 8 logical CPUs, 30 GiB RAM, ~22 GiB available at preflight, PyMuPDF 1.28.2, PostgreSQL max_connections=1704 (29 sessions, one active at previous audit; not capacity guarantee), coordinator pool16 in bench01. Resource guard enabled. Original v4: 13 PDFs/11639 pages; 12 retrieval documents/49053 chunks; prior 94m36s partial baseline.
+- bench01 cold database/native evidence: all 11639 PNGs freshly rendered, old mupdf encoder accidentally remained enabled. Initial run EXIT1 1762.64s; historical visual MODEL_DEPLOYMENT_MISMATCH (actual local fields matched at later inspection; intervening cause unknown), 4 publications/207 vectors. Targeted recovery EXIT0 20.95s; receipt finish EXIT1 3547.47s (5 SKIPPED/7 SUCCESS/1 FAILED). Final embed EXIT0 861.50s, all 49053 published vectors present, zero foreign/mismatch/missing. 12/13 docs, not complete corpus. Total active split execution 6192.56s=103m12.56s, not controlled uninterrupted benchmark. No remaining embedding run. Existing receipt prefix 20261129T031917-, preserve evidence if still within approved retention; last measured 4.8 GiB evidence and ~28 GiB free. No automatic cleanup yet.
+- Failed document prefix c8a5fea3ad98 physical page1513, VISUAL_RECOVERY_EMPTY_OBSERVATIONS, 2548 physical pages/127 visual candidates. Operator inspected page: sparse CIOMS continuation form, medication terminology includes German term; no obvious scientific chart. Do not infer field coverage from screenshot or skip without proof. Other historical page1528 is not same failure. No original PDF/page screenshot retained in repository.
+- Native worker timers: pdf_parse6704.286s; PNG encode3049.441s + verification decode1200.475s =63.39%; largest3082-page worker1760.612s. Public exact lossless codec qualification: 513/513 physical pages from seven original public PDFs, encode96.647291->37.888623s, decode31.870616->25.188752s, combined2.04x, storage+9.92%; NOT a server speedup. FDA MedWatch eighth fixture HTTP404 abuse-detection redirect, do not waive silently.
+- Seven recovery docs translation 48777 rows/998 successful batches/24054670 submitted chars; 30RPM quota budget 33.27min. Two largest visual docs 999 selected pages/1997 provider calls; 60RPM budget33.28min, reasons historically not differentiated. Embeddings near 3400 rows/min at 30RPM/128 max batch; continuous overlap worked on first four docs only.
+- Final read-only translation audit: 49053 rows across12 docs; 47239 exact prior unchanged English rows (24861 unique hashes,26217206 characters, zero conflicts); 738 provider non-English-classified native rows (552 changed/186 unchanged); 1076 generated visual rows. No changed native English reported. Total native/OCR chars26648283. Provider language labels are not independent truth. Changed rows require local semantic QA; missing doc not covered.
+- Operator already created approved-local `translation_proofs/bench01_english.json` (proof_written=true, no provider calls/DB writes); do NOT ask to regenerate, export or upload. Prior source hash a7e173c370905de5362526975cfe1bef05baa057fc1b0f2296b44d0576fdd20b. Reuse is exact input/provider contract only; changed/new/mixed/model text still needs qualification and processing. A proof-enabled run is a reuse benchmark, not cold start.
 
+### Deployment state and operator action
 
+bench02 planned, census13/11639, preflight-before-init PASSED; tables not initialized at last observed output, no new ingestion authorized. Current local package uses profiles/benchmark_v2 with native/retrieval targets regulatory_pages_bench02/regulatory_chunks_bench02. Verified plan: png_encoding=rgb_filter0_zlib1, workers_max8, finish_documents_max4, finish_materialize_workers2, shared OCR/visual and overlap embeddings true, translation120RPM/8 workers, visual120RPM/1.2M TPM/12 workers, proof false at observation. Retain 300 DPI, OCR8 workers/1500 RPM+IPM/95 inherited JPEG quality/confidence0.6, OCR & visual readers1 each, embedding12 workers/30RPM/750kTPM/batch128/24000 tokens, resource guard and pool16 candidate. Verify actual approved enterprise quotas (including character quota, shared provider allocations) and actual server config before any run. Do not use plan/preflight as semantic, storage or quota certification.
 
+After the next qualified release only, merge DEPLOYMENT.translation_english_proof=translation_proofs/bench01_english.json and translation_document_dedup=true into EMPTY bench02 for reuse benchmark; visual_llm_profile JSON primary_mode=bounded_primary_v1 is a candidate change, separate request identity, requires live public qualification. Do not change bench01 evidence identity. Cold benchmark must leave proof empty; unseen English routing remains outstanding. Provide operator a pinned downloadable revision and complete config/profile diffs before qualification. No additional operator diagnostics or commands required now.
 
+### Implementation state and next engineering sequence
 
+1. **P0 storage lifecycle (current work):** existing temporary page/raster/vector/DOCX manifests and conditional DB preview bytes are not source-contract compliant as final storage. New commits344752b/6ccbcf2 add optional batch-profile staging_min_free_gib (default0, no identity change) and scoped immutable derivative-write reserve; d9fe0bb/7c8b6c8 add rejection/receipt/replay/admission tests, d6f1520 plan field. Stops capture admission when free space below reserve and marks incomplete worker writes. Checks are soft, race with other writers, not a hard byte cap, do not guard all cache/receipt/DB routes, do not delete anything. CI pending. Next implement durable source-versioned completion proof (native/OCR/visual/translation/chunks/current vectors/review), approved text-only projection and DB preview removal, all-writer/readers ownership fencing including shared capture IDs, manifest-scoped idempotent disposal and crash/expiry/orphan recovery. Add independent filesystem/project quota where supported; no broad recursive delete. Exact approval/TTL/budget and upstream acknowledgment still required. Python disk_usage https://docs.python.org/3/library/shutil.html and XFS project quota https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/managing_file_systems/limiting-storage-space-usage-on-xfs-with-quotas. Do not treat this soft guard as finished lifecycle.
+2. **P0 visual accuracy and amplification:** a949e31/cf8e1e2/f4791aa add opt-in bounded_primary_v1, aligned caption instructions, bounded valid targets, explicit English/form guidance, retain numeric validation and fail closed on empty corrective response. Prior revision478743e main/PG46245499649 + embedding46245499610 passed, rich46245499600 unit/Windows/DOCX passed; public visual job141291599064 failed FDA HTTP404. New mode not live-provider qualified. Use public original annotated chart/form/micrograph/mixed content, measure per-attempt rejection/correction reasons, grounded coverage and quality; implement verified text/form-only review route, do not fabricate or globally suppress visuals. Page1513 unresolved.
+3. **P0 language:** exact proof and document-wide dedup implemented, CI through ab41481 main/PG/embedding and rich unit/Windows/DOCX pass; real semantic/cold routing still open. Implement conservative source+segment routing, preserve native text, validate English output and scientific identifiers; evaluate mixed-language and short regulatory text; locally review552 changed rows. Enforce approved character/request quotas and actual UTF8 request bytes. No blind detector or blanket English assumption.
+4. **P0 qualification:** test synthetic failure/recovery and public original PDFs (including large/mixed formats), disposable PostgreSQL, pixel/DPI/geometry fidelity, table/field correctness, scientific interpretation, translation quality, retrieval, vector source hash/lease fencing, no disallowed durable bytes. No live confidential batch until source owner staging/disposal and quality gates satisfied. Separate cold and reuse tests; measure complete13/13 or explicit failures, actual wall, pages/min, provider calls/tokens/chars/retries, peak disk/memory, and disposal. Avoid unbounded reruns; public fixture failure must be explained or fixed with equivalent validated official source, not waived.
+5. **P1 throughput after mandatory gates:** large single-document imbalance, selective render only after recall qualification, quota sizing, continuous embedding overlap and source-aware early skip. Scale with measured representative100/1000 documents and actual source census/deadlines, not thirteen-document linear extrapolation.
 
+### How to resume from a new chat
 
+Open this live file, inspect HEAD and CI (new commits may have landed), read source contract and actual code for item1, continue implementation/tests. Do not ask operator to repeat prior audit or run ingestion. Commit and update this checkpoint and history; provide exact changes for internal transfer only when qualified. Existing authorization switches are not proof of owner approval. If blocked on actual policy or provider capacity, state it explicitly and proceed on synthetic/public qualification rather than guessing.
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-## New-chat continuation contract (updated 2026-11-28)
-
-Read this file first from the live feature branch, then [source handshake](SOURCE_EVIDENCE_RETENTION.md), [server runbook](SERVER_PILOT_RUNBOOK.md), [architecture](native_throughput_semantic_v2.md), README, latest branch HEAD, main implementation and Actions/artifacts. Continue from CURRENT P0 below, not historical entries. User runs internal server commands and shares sanitized output; no assistant server/internal SCM access. Never repeat completed setup/ingestion, never overwrite current config, do not publish private paths/credentials/screenshots. Commit validated changes to feature branch and update state after each substantive iteration; distinguish actual measured results from projections and mock CI. Source text-only requirement overrides historical archive/retained-image instructions. No full workload until approved lifecycle, source quality, large-doc memory and sustained capacity pass.
-
-## CURRENT P0 — six-doc pilot reconciliation PASSED; text-only source handshake and cleanup first (2026-11-28)
+## Implementation and benchmark history (older checkpoints; not current instructions)
 
 ### CURRENT — English proof exported; opt-in constrained visual first pass (2026-11-29)
 
