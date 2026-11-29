@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import math
+import queue
 import random
 import signal
 import socket
@@ -186,6 +187,102 @@ def initialize(job, quota_key, rpm, tpm, batch_tokens, metadata=None):
     finally:
         release(conn)
 
+class PublicationFeed:
+    """Bounded, process-local hints; the database remains the source of truth.
+
+    Dropped hints are safe: a successful intake always ends in a full sweep.
+    No source text, image data or chunk payload is retained in this queue.
+    """
+    def __init__(self, capacity=64):
+        if type(capacity) is not int or not 1<=capacity<=1024:
+            raise ValueError("Invalid publication feed capacity")
+        self.queue=queue.Queue(maxsize=capacity)
+        self.closed=threading.Event()
+        self.final_scan=False
+        self._lock=threading.Lock()
+        self.notified=0
+        self.deferred=0
+
+    def notify(self,doc_id):
+        with self._lock:
+            if self.closed.is_set():
+                raise RuntimeError("Publication feed already closed")
+            try:
+                self.queue.put_nowait(doc_id)
+                self.notified+=1
+            except queue.Full:
+                self.deferred+=1
+
+    def finish(self,*,final_scan):
+        with self._lock:
+            self.final_scan=bool(final_scan)
+            self.closed.set()
+
+
+def _enqueue_ids(cur,job,ids):
+    psycopg2.extras.execute_values(cur,"""INSERT INTO embedding_runtime.tasks(job_key,row_id)
+       VALUES %s ON CONFLICT (job_key,row_id) DO UPDATE
+       SET status='PENDING',owner=NULL,claim_token=NULL,lease_until=NULL,
+           processing_comment='Source was requeued after rediscovery',updated_at=now()
+       WHERE embedding_runtime.tasks.status IN ('SUCCESS','SKIPPED')""",
+       [(job,r) for r in ids],page_size=500)
+
+
+def discover_document(c,stop,doc_id):
+    """Discover committed NULL vectors through the indexed document ID.
+
+    Read bounded keyset windows; final full scan catches rows published or
+    replaced behind this cursor. Existing terminal failures are not retried.
+    """
+    cursor=None
+    while not stop.is_set():
+        conn=db()
+        try:
+            with conn.cursor() as cur:
+                where=f"doc_id=%s AND profile_hash=%s AND {c['vec']} IS NULL"
+                args=[doc_id,c["profile_hash"]]
+                if cursor is not None:
+                    where+=f" AND {c['id']}>%s::{c['idtype']}"
+                    args.append(cursor)
+                cur.execute(f"SELECT {c['id']}::text FROM {c['table']} WHERE {where} "
+                            f"ORDER BY {c['id']} LIMIT 2000",args)
+                ids=[r[0] for r in cur.fetchall()]
+                if ids:
+                    _enqueue_ids(cur,c["job"],ids)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            release(conn)
+        if not ids:
+            return
+        cursor=ids[-1]
+
+
+def discover_publications(c,stop,feed):
+    """Keep workers alive during idle intake; finish with an authoritative scan."""
+    while not stop.is_set():
+        try:
+            doc_id=feed.queue.get(timeout=.2)
+        except queue.Empty:
+            if feed.closed.is_set():
+                break
+            continue
+        discover_document(c,stop,doc_id)
+    if stop.is_set():
+        return
+    if feed.final_scan:
+        # No concurrent publication remains; cursor starts at NULL from run
+        # initialization. This sweep also recovers dropped notifications.
+        discover(c,stop,None)
+    else:
+        # Incomplete intake: drain admitted work, but do not scan unrelated
+        # rows or certify a full destination.
+        txn("UPDATE embedding_runtime.runs SET discovery_done=true WHERE job_key=%s",
+            (c["job"],))
+
+
 def discover(c, stop, max_chunks):
     job=c["job"]
     while not stop.is_set():
@@ -219,13 +316,7 @@ def discover(c, stop, max_chunks):
                             (*args,limit))
                 ids=[r[0] for r in cur.fetchall()]
                 if ids:
-                    psycopg2.extras.execute_values(cur,"""INSERT INTO embedding_runtime.tasks(job_key,row_id)
-                       VALUES %s ON CONFLICT (job_key,row_id) DO UPDATE
-                       SET status='PENDING',owner=NULL,claim_token=NULL,lease_until=NULL,
-                           processing_comment='Source was requeued after rediscovery',
-                           updated_at=now()
-                       WHERE embedding_runtime.tasks.status IN ('SUCCESS','SKIPPED')""",
-                       [(job,r) for r in ids],page_size=500)
+                    _enqueue_ids(cur,job,ids)
                     cur.execute("UPDATE embedding_runtime.runs SET cursor_id=%s WHERE job_key=%s",(ids[-1],job))
                 else:
                     cur.execute("UPDATE embedding_runtime.runs SET discovery_done=true WHERE job_key=%s",(job,))
@@ -619,12 +710,16 @@ def worker(c,owner,stop):
         session.close()
 
 def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
-                   retry_failed=False,rescan_source=False):
+                   retry_failed=False,rescan_source=False,publication_feed=None):
     """Run many workers/hosts. Per-row failures remain queryable and do not abort the run."""
     global POOL
     if not profile["embedding"]["enabled"]:raise ValueError("Embeddings disabled")
     if not 1<=workers<=128:raise ValueError("workers must be 1..128")
     if max_chunks is not None and max_chunks<1:raise ValueError("max_chunks must be positive")
+    if publication_feed is not None and (dry_run or max_chunks is not None
+            or retry_failed or not rescan_source or not profile["embedding"]["reuse_existing"]
+            or not profile.get("_fingerprint")):
+        raise ValueError("Publication streaming requires an uncapped reuse-existing rescan and current profile")
     azure_cfg=configparser.ConfigParser()
     if not azure_cfg.read("config.ini"):raise ValueError("config.ini missing")
     azure=azure_cfg["AZURE_OPENAI_EMBEDDING"]
@@ -643,6 +738,7 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
     # UUID keeps distinct processes on the same host isolated.
     owner=f"{socket.gethostname()}:{uuid.uuid4()}"
     handlers={}
+    lock_conn=None
     try:
         c=validate(profile,azure,max_chunks)
         c.update(job=job,quota=quota,base=azure["api_base"].rstrip("/"),
@@ -663,6 +759,20 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
             where=f"WHERE {c['vec']} IS NULL" if c["reuse"] else ""
             n=txn(f"SELECT count(*) FROM {c['table']} {where}",fetch=True)[0][0]
             return dict(dry_run=True,eligible=min(n,max_chunks) if max_chunks else n)
+        # Shared lock allows ordinary distributed backfills. Streaming must
+        # own discovery exclusively so another upgraded process cannot mark
+        # discovery_done before all source publications are admitted.
+        lock_conn=db()
+        with lock_conn.cursor() as cur:
+            lock_fn=("pg_try_advisory_lock" if publication_feed is not None
+                     else "pg_try_advisory_lock_shared")
+            cur.execute(f"SELECT {lock_fn}(hashtextextended(%s,0))",
+                        ("embedding-discovery:"+job,))
+            if not cur.fetchone()[0]:
+                raise RuntimeError("Embedding discovery already active in an incompatible mode")
+        lock_conn.commit()
+        if publication_feed is not None:
+            c["profile_hash"]=profile["_fingerprint"]
         initialize(job,quota,rpm,tpm,c['batch_tokens'],{
             "source_schema": profile["existing_chunks"]["schema"],
             "source_table": profile["existing_chunks"]["table"],
@@ -688,7 +798,11 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
         )
         errors=[]
         def producer():
-            try:discover(c,stop,max_chunks)
+            try:
+                if publication_feed is None:
+                    discover(c,stop,max_chunks)
+                else:
+                    discover_publications(c,stop,publication_feed)
             except Exception as ex:
                 errors.append(ex)
                 stop.set()
@@ -710,7 +824,12 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
             states,done=status(c)
             LOG.info("embedding_finished job_key=%s states=%s discovery_done=%s",
                      job, states, done)
-            return dict(job_key=job,states=states,discovery_done=done)
+            result=dict(job_key=job,states=states,discovery_done=done)
+            if publication_feed is not None:
+                result["publication_streaming"]={"notified":publication_feed.notified,
+                    "deferred_to_final_scan":publication_feed.deferred,
+                    "final_scan":publication_feed.final_scan and done and not stop.is_set()}
+            return result
         finally:
             stop.set()
             discovery.join(timeout=5)
@@ -721,5 +840,8 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
                 WHERE job_key=%s AND owner=%s AND status='RUNNING'""",(job,owner))
     finally:
         for sig,handler in handlers.items():signal.signal(sig,handler)
+        # Closing the session releases the discovery advisory lock.
+        if lock_conn is not None:
+            POOL.putconn(lock_conn,close=True)
         POOL.closeall()
         POOL=None
