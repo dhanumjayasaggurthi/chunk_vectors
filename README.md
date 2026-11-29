@@ -14,6 +14,8 @@ The [public rich suite](https://github.com/dhanumjayasaggurthi/chunk_vectors/act
 failed on intermittent FDA HTTP 404 acquisition; prior successful FDA results
 do not waive the latest failure. No full-fleet release or semantic certification.
 
+CLI override application revision `963c596`: [main/PG tests](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46309107930) and [embedding tests](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46309107938) passed, including standalone and combined dispatch regressions. Local launcher syntax and 12 mocked dispatch/locking cases passed. [Rich CI](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46309107983) had an FDA download HTTP404; other public jobs were still running at verification. Bounded pilot only.
+
 ## Unified Linux launcher
 
 Use [start.sh](start.sh) from the checkout containing the configured local INI.
@@ -22,7 +24,7 @@ Each mode validates its own prerequisites and writes a unique
 
 | Command | Behavior |
 | --- | --- |
-| `DISPOSAL_REF="$DISPOSAL_REF" bash start.sh` | Fresh 10-PDF pilot, inline translation, authorized text disposal, no embeddings |
+| `DISPOSAL_REF="$DISPOSAL_REF" bash start.sh` | Fresh 10-PDF pilot, translation follows INI; authorized text disposal only with inline translation; no embeddings |
 | `bash start.sh --ingest` | Same pilot; when enable_translation=false stages native text instead, retaining evidence |
 | `bash start.sh --translate` | Finite translation backfill from pending PostgreSQL text |
 | `bash start.sh --translate --retry-failed` | Include failed pending translations after investigation |
