@@ -4,21 +4,29 @@ set -euo pipefail
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 MODE=ingest
-case "${1:-}" in
-  ''|--ingest) ;;
-  --translate) MODE=translate ;;
-  --embed) MODE=embed ;;
-  -h|--help) echo 'Usage: bash start.sh [--ingest | --translate [--retry-failed] | --embed [--once]]'; exit 0 ;;
-  *) echo 'Unknown mode; use --help' >&2; exit 2 ;;
-esac
-if (( $# )); then shift; fi
-EXTRA=()
-case "$MODE:${1:-}" in
-  translate:--retry-failed) EXTRA=(--retry-failed); shift ;;
-  embed:--once) EXTRA=(--rescan-source); shift ;;
-  embed:) EXTRA=(--watch 15) ;;
-esac
-(( $# == 0 )) || { echo 'Unsupported arguments; use --help' >&2; exit 2; }
+INGEST=0; TRANSLATE=0; EMBED=0; ONCE=0; RETRY=0
+for arg in "$@"; do
+  case "$arg" in
+    --ingest) INGEST=1 ;;
+    --translate) TRANSLATE=1 ;;
+    --embed) EMBED=1 ;;
+    --once) ONCE=1 ;;
+    --retry-failed) RETRY=1 ;;
+    -h|--help) echo 'Usage: ./start.sh [--ingest | --translate [--retry-failed] | --embed [--once] | --translate --embed]'; exit 0 ;;
+    *) echo 'Unknown argument; use --help' >&2; exit 2 ;;
+  esac
+done
+if (( (INGEST && (TRANSLATE || EMBED)) || (ONCE && !EMBED) || (RETRY && (!TRANSLATE || EMBED)) )); then
+  echo 'Unsupported combination; use --help' >&2; exit 2
+fi
+STAGES=()
+if (( TRANSLATE )); then STAGES+=(--translate); MODE=translate; fi
+if (( EMBED )); then
+  STAGES+=(--embed)
+  if (( TRANSLATE )); then MODE=translate-embed; else MODE=embed; fi
+fi
+if (( RETRY )); then STAGES+=(--retry-failed); fi
+if (( EMBED && !TRANSLATE && !ONCE )); then STAGES+=(--watch 15); fi
 export DISPOSAL_REF="${DISPOSAL_REF:-}"
 export EXPECTED_PDFS="${EXPECTED_PDFS:-10}"
 if [[ -z "${PY:-}" ]]; then
@@ -27,44 +35,25 @@ if [[ -z "${PY:-}" ]]; then
   else PY=python3; fi
 fi
 mkdir -p logs
-exec 9>"logs/start_${MODE}.lock"
-flock -n 9 || { echo 'Another launcher for this mode is running in this checkout.' >&2; exit 2; }
+# Combined mode takes the same local locks as the individual launchers.
+if (( TRANSLATE )); then
+  exec 8>logs/start_translate.lock
+  flock -n 8 || { echo 'Translation launcher already running in this checkout.' >&2; exit 2; }
+fi
+if (( EMBED )); then
+  exec 9>logs/start_embed.lock
+  flock -n 9 || { echo 'Embedding launcher already running in this checkout.' >&2; exit 2; }
+fi
+if [[ "$MODE" == ingest ]]; then
+  exec 9>logs/start_ingest.lock
+  flock -n 9 || { echo 'Ingestion launcher already running in this checkout.' >&2; exit 2; }
+fi
 RUN_DIR=$(mktemp -d "logs/${MODE}-$(date -u +%Y%m%dT%H%M%S)-XXXXXX")
 echo "Log: $RUN_DIR/console.log"
 trap 'rc=$?; printf "exit_code=%s\n" "$rc" > "$RUN_DIR/result.txt"; echo "Exit: $rc; results: $RUN_DIR"' EXIT
 (
-  if [[ "$MODE" == translate ]]; then
-    "$PY" - <<'PY' || exit $?
-from production import resolve_configuration
-from deferred_translation import require_initialized
-from reuse_materialize import verify_output
-from pathlib import Path
-d = resolve_configuration()
-if not d["enable_translation"] or not d["translation"]:
-    raise ValueError("Translation requires enable_translation=true and authorized_translation=true")
-if d["translation"].get("language_routing", "provider") != "provider":
-    raise ValueError("Use provider routing for this pilot")
-if not Path(d["gcp_key"]).is_file():
-    raise ValueError("Configured GCP credential file not found")
-require_initialized(d["retrieval"])
-if not verify_output(d["retrieval"]).get("source_binding"):
-    raise ValueError("Source-bound retrieval output required")
-print("Translation staging and output verified.", flush=True)
-PY
-    /usr/bin/time -p "$PY" -u production.py translate --apply "${EXTRA[@]}" || exit $?
-    exit 0
-  fi
-  if [[ "$MODE" == embed ]]; then
-    "$PY" - <<'PY' || exit $?
-from production import resolve_configuration
-d = resolve_configuration()
-if not d["enable_embeddings"] or not d["authorized_embedding"] or d["limits"]["overlap_embeddings"]:
-    raise ValueError("Independent embeddings require enable_embeddings=true, authorized_embedding=true, overlap_embeddings=false")
-if d["limits"]["embedding_max_chunks"] or not d["retrieval"]["embedding"]["reuse_existing"]:
-    raise ValueError("Independent embedding launcher requires uncapped reuse-existing mode")
-PY
-    "$PY" -u production.py embed-preview || exit $?
-    /usr/bin/time -p "$PY" -u production.py embed --apply "${EXTRA[@]}" || exit $?
+  if [[ "$MODE" != ingest ]]; then
+    /usr/bin/time -p "$PY" -u production.py "${STAGES[@]}" --apply || exit $?
     exit 0
   fi
   INLINE=$("$PY" -c 'import configparser; c=configparser.ConfigParser(); c.read("config.ini"); print(int(c["PIPELINE"].getboolean("enable_translation", fallback=True)))') || exit $?

@@ -28,20 +28,50 @@ Each mode validates its own prerequisites and writes a unique
 | `bash start.sh --translate --retry-failed` | Include failed pending translations after investigation |
 | `bash start.sh --embed` | Preview, then continuous fast embedding watch (15s discovery interval) |
 | `bash start.sh --embed --once` | Preview, then finite fast embedding rescan |
+| `./start.sh --translate --embed` | Translate pending text, then finite fast embedding rescan; no embedding writes if translation fails |
 
-Use the mode-specific INI settings below. The launcher does not modify INI,
-semantic profiles or provider quotas. For ingestion set enable_embeddings=false
-and overlap_embeddings=false; for translation enable_translation=true and
-authorized_translation=true; for embedding enable_translation=true,
-enable_embeddings=true, authorized_embedding=true, overlap_embeddings=false,
-embedding_max_chunks=0 and reuse_existing=true. Use matching destination and
-profiles across hosts. The ten-PDF census and empty-table/empty-evidence checks
-apply only to ingestion; translate/embed operate on existing tables and do
-not read PDFs. The application still requires valid local configuration.
-Deferred translation remains finite and requires separate evidence disposal
-after English publication. Do not run the legacy ingestion launcher and
-start.sh ingestion concurrently. Local mode-dispatch tests are mocked, not
-live DB/provider qualification.
+### CLI precedence — no configuration edits between stages
+
+`[PIPELINE]` flags set inline ingestion defaults. Explicit standalone stage
+commands enable only their corresponding stage for that invocation; unselected
+stages never execute, even if enabled in the INI. No file is rewritten.
+
+```ini
+[PIPELINE]
+enable_translation = false
+enable_embeddings = false
+```
+
+With that configuration, these commands work without changing execution flags,
+provided the selected stages are authorized and initialized:
+
+```bash
+./start.sh --translate                 # finite translation backfill only
+./start.sh --embed                     # continuous embeddings only
+./start.sh --embed --once              # finite embeddings only
+./start.sh --translate --embed         # translation then finite embeddings
+python production.py --translate --apply
+python production.py --embed --apply --watch 15
+python production.py --embed --apply   # finite rescan
+python production.py --translate --embed --apply
+```
+
+Existing positional `translate --apply` and `embed --apply` also override
+their own execution switch; positional embed retains its existing cursor
+behavior unless --rescan-source is supplied. The Python entry point owns
+precedence and stage ordering; the shell supplies --apply, watch defaults,
+local locks and logging. Both orders of stage flags select translation first.
+Combined runs stop if translation returns failure/busy; one bounded
+translation batch is processed, not an unlimited drain. Explicit embedding
+flags retain uncapped reuse-existing mode and read-only preview; translation
+flags retain qualified provider routing. Provider authorizations, credentials,
+DB/schema/profile validation, quotas, and initialized staging are still
+required. Inline-only overlap and translation/embedding dependencies do not
+apply to standalone commands. Matching destination and profiles across hosts
+remain mandatory. Ingestion still requires embeddings disabled in its bounded
+launcher. The ten-PDF census and empty-table/evidence checks only apply to
+ingestion. Deferred evidence requires separate disposal after English
+publication. Do not run legacy and current launchers concurrently.
 
 ## 1. Choose the execution mode
 
@@ -50,8 +80,8 @@ live DB/provider qualification.
 | Native capture only (temporary evidence) | Either valid configuration | false | `capture --apply` |
 | Extract + OCR + visuals; defer translation (PDF only) | false | false | `run --apply` |
 | Extract + inline English translation | true | false | `run --apply --dispose-after-text --disposal-policy-reference <authorized-reference>` |
-| Translate previously staged PDF text | true | false | `translate --apply` |
-| Independent continuous embeddings | true | true | `embed --apply --watch 15` |
+| Translate previously staged PDF text | Either (CLI override) | Either | `translate --apply` |
+| Independent continuous embeddings | Either | Either (CLI override) | `embed --apply --watch 15` |
 | Full pipeline with vector-gated cleanup | true | true | `run --apply --dispose-evidence --disposal-policy-reference <authorized-reference>` |
 
 All commands above are arguments to `python -u production.py`. Apply commands
@@ -271,7 +301,7 @@ use model_text, not native_text. The final English chunk table remains unchanged
 Do not use --dispose-after-text or --dispose-evidence in this mode. Only admit
 as much temporary evidence as can be translated and cleaned up before expiry.
 
-On the translation host, with the same retrieval profile and source identity:
+On the translation host, with the same retrieval profile and source identity. Execution switches below are optional defaults; the explicit translation command overrides its own switch.
 
 ```ini
 [PIPELINE]
@@ -302,7 +332,7 @@ host may retain enable_translation=false for this standalone disposal command.
 
 ## 6. Independent fast embeddings
 
-On the embedding host, target the same final retrieval table/profile.
+On the embedding host, target the same final retrieval table/profile. Execution switches below are optional defaults for standalone commands; embedding does not enable translation.
 
 ```ini
 [PIPELINE]

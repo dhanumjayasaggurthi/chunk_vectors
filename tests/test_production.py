@@ -141,6 +141,112 @@ class EvidenceLifecycleTests(unittest.TestCase):
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_standalone_stage_overrides_only_corresponding_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path,c=fixture(Path(tmp))
+            c["DEPLOYMENT"].update(authorized_translation="true",authorized_embedding="true",
+                                    overlap_embeddings="false")
+            for tr in (False,True):
+                for em in (False,True):
+                    c["PIPELINE"].update(enable_translation=str(tr),enable_embeddings=str(em))
+                    save(path,c)
+                    original=path.read_bytes()
+                    for command,want in (("translate",(True,em)),("embed",(tr,True)),
+                                         ("translate-embed",(True,True)),("embed-preview",(tr,em))):
+                        with self.subTest(tr=tr,em=em,command=command):
+                            d=resolve_configuration(path,command=command)
+                            self.assertEqual((d["enable_translation"],d["enable_embeddings"]),want)
+                            self.assertEqual(path.read_bytes(),original)
+                    if em and not tr:
+                        with self.assertRaisesRegex(ValueError,"Disable inline embeddings"):
+                            resolve_configuration(path)
+                    else:
+                        d=resolve_configuration(path)
+                        self.assertEqual((d["enable_translation"],d["enable_embeddings"]),(tr,em))
+                        self.assertEqual(d["retrieval"]["_fingerprint"],
+                            resolve_configuration(path,command="translate-embed")["retrieval"]["_fingerprint"])
+
+    def test_standalone_overrides_never_override_authorization(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path,c=fixture(Path(tmp))
+            c["PIPELINE"].update(enable_translation="false",enable_embeddings="false")
+            c["DEPLOYMENT"].update(authorized_translation="false",authorized_embedding="false")
+            save(path,c)
+            for command in ("translate","embed","translate-embed"):
+                with self.subTest(command=command),self.assertRaises(PermissionError):
+                    resolve_configuration(path,command=command)
+            c["DEPLOYMENT"]["authorized_translation"]="true"
+            save(path,c)
+            self.assertFalse(resolve_configuration(path,command="translate")["enable_embeddings"])
+            with self.assertRaises(PermissionError):
+                resolve_configuration(path,command="translate-embed")
+            c["DEPLOYMENT"].update(authorized_translation="false",authorized_embedding="true")
+            save(path,c)
+            self.assertFalse(resolve_configuration(path,command="embed")["enable_translation"])
+
+    def test_cli_stage_dispatch_order_failure_and_apply(self):
+        from production import main
+        with tempfile.TemporaryDirectory() as tmp:
+            path,c=fixture(Path(tmp))
+            c["PIPELINE"].update(enable_translation="false",enable_embeddings="false")
+            c["DEPLOYMENT"].update(authorized_translation="true",authorized_embedding="true",
+                                    overlap_embeddings="false",embedding_max_chunks="0")
+            key=Path(tmp)/"key.json"
+            key.write_text("{}")
+            c["GCP"]["gcp_key_path"]=str(key)
+            save(path,c)
+            original=path.read_bytes()
+            events=[]
+            def translation(*a,**kw):
+                events.append("translate")
+                return {"outcomes":{"SUCCESS":1}}
+            def embedding(d,**kw):
+                if kw.get("dry_run"):
+                    events.append("preview")
+                    return {"eligible":1}
+                events.append("embed")
+                return {"coverage":{"complete":True}}
+            with (patch("production.resolve_configuration",side_effect=lambda **kw:resolve_configuration(path,**kw)),
+                  patch("production._database"),
+                  patch("translation_stage.GoogleTranslation"),
+                  patch("deferred_translation.run",side_effect=translation) as translate,
+                  patch("production.run_embeddings",side_effect=embedding) as embed):
+                cases=[(["--translate","--apply"],["translate"]),
+                       (["translate","--apply"],["translate"]),
+                       (["--embed","--apply"],["preview","embed"]),
+                       (["embed","--apply"],["embed"]),
+                       (["--embed","--translate","--apply"],["preview","translate","embed"])]
+                for argv,want in cases:
+                    with self.subTest(argv=argv):
+                        events.clear()
+                        self.assertEqual(main(argv),0)
+                        self.assertEqual(events,want)
+                        self.assertEqual(path.read_bytes(),original)
+                self.assertTrue(embed.call_args.kwargs["rescan_source"])
+                events.clear()
+                translate.side_effect=lambda *a,**kw:{"outcomes":{"FAILED":1}}
+                self.assertEqual(main(["--translate","--embed","--apply"]),1)
+                self.assertEqual(events,["preview"])
+                events.clear()
+                with self.assertRaises(SystemExit):
+                    main(["--translate","--embed"])
+                self.assertEqual(events,[])
+                with self.assertRaises(SystemExit):
+                    main(["run","--embed","--apply"])
+                self.assertEqual(events,[])
+                c["DEPLOYMENT"]["authorized_embedding"]="false"
+                save(path,c)
+                with self.assertRaises(PermissionError):
+                    main(["--translate","--embed","--apply"])
+                self.assertEqual(events,[])
+                c["DEPLOYMENT"].update(authorized_embedding="true",authorized_translation="false")
+                save(path,c)
+                with self.assertRaises(PermissionError):
+                    main(["--translate","--apply"])
+                self.assertEqual(events,[])
+                self.assertEqual(main(["--embed","--apply"]),0)
+                self.assertEqual(events,["preview","embed"])
+
     def test_visual_identity_mismatch_rejected_before_capture_and_encoder_visible(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

@@ -56,7 +56,7 @@ def _absolute(section,key):
     return path
 
 
-def resolve_configuration(path="config.ini"):
+def resolve_configuration(path="config.ini", *, command=None):
     """Resolve the canonical INI into existing validated profiles. No DB or RPC."""
     from processing_profile import load_profile
     from visual_evidence import load_visual_profile
@@ -183,11 +183,20 @@ def resolve_configuration(path="config.ini"):
     overlap=dep.getboolean("overlap_enrichment",fallback=False)
     enable_embeddings=cfg["PIPELINE"].getboolean("enable_embeddings",fallback=False)
     enable_translation=cfg["PIPELINE"].getboolean("enable_translation",fallback=True)
-    if enable_embeddings and not enable_translation:
+    # Standalone stages override only their corresponding in-memory flag.
+    # The inline scheduling dependency does not apply to existing-table jobs.
+    standalone=command in ("translate","embed","translate-embed","embed-preview")
+    translate_requested=command in ("translate","translate-embed")
+    embed_requested=command in ("embed","translate-embed")
+    enable_translation=enable_translation or translate_requested
+    enable_embeddings=enable_embeddings or embed_requested
+    if translate_requested and translation is None:
+        raise PermissionError("Explicit translation provider authorization required")
+    if not standalone and enable_embeddings and not enable_translation:
         raise ValueError("Disable inline embeddings when deferring translation")
-    if enable_embeddings and not dep.getboolean("authorized_embedding"):
+    if (embed_requested or (not standalone and enable_embeddings)) and not dep.getboolean("authorized_embedding"):
         raise PermissionError("Embedding switch requires explicit provider authorization")
-    if limits["overlap_embeddings"] and (not enable_embeddings or limits["embedding_max_chunks"]
+    if not standalone and limits["overlap_embeddings"] and (not enable_embeddings or limits["embedding_max_chunks"]
             or not retrieval["embedding"]["reuse_existing"]):
         raise ValueError("overlap_embeddings requires authorized uncapped reuse-existing embeddings")
     return {"optional_enrichment":optional,"overlap_enrichment":overlap,"enable_embeddings":enable_embeddings,"enable_translation":enable_translation,"translation":translation,"visual_llm":vision,"capture":capture,"retrieval":retrieval,"batch":batch,"docx":docx,
@@ -1053,9 +1062,11 @@ def run_embeddings(d, *, dry_run=False, retry_failed=False, rescan_source=False,
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command",choices=("plan","status","census","preflight","init","run","capture","materialize","docx-preview","docx-publish",
+    parser.add_argument("command",nargs="?",choices=("plan","status","census","preflight","init","run","capture","materialize","docx-preview","docx-publish",
                                            "finish","enrich-preview","enrich","ocr-init","ocr-discover","ocr-enqueue","ocr-run","ocr-status","ocr-recover-crops","visual-plan","visual-probe",
                                            "embed-preview","embed","completion-audit","dispose-resume","dispose-text","translate"))
+    parser.add_argument("--translate",action="store_true",help="Translate staged text, overriding enable_translation for this invocation")
+    parser.add_argument("--embed",action="store_true",help="Embed published English text, overriding enable_embeddings for this invocation")
     parser.add_argument("--before-init",action="store_true")
     parser.add_argument("--apply",action="store_true")
     parser.add_argument("--doc-id")
@@ -1074,16 +1085,27 @@ def main(argv=None):
     parser.add_argument("--disposal-policy-reference")
     parser.add_argument("--confirm-no-active-readers",action="store_true")
     args=parser.parse_args(argv)
+    explicit_stages=args.translate or args.embed
+    if explicit_stages:
+        if args.command is not None:
+            parser.error("Use a positional command or --translate/--embed, not both")
+        args.command="translate-embed" if args.translate and args.embed else ("translate" if args.translate else "embed")
+    if args.command is None:
+        parser.error("Specify a command or --translate/--embed")
+    if args.command=="translate-embed" and args.retry_failed:
+        parser.error("Retry failed translations or embeddings separately")
+    if explicit_stages and args.embed and args.watch is None:
+        args.rescan_source=True
     if args.page is not None and (args.command!="visual-probe" or args.page<1):
         parser.error("--page requires visual-probe and a positive physical page number")
     if args.targeted_recovery and (args.command!="visual-probe" or args.page is None):
         parser.error("--targeted-recovery requires visual-probe and an explicit page")
     if args.before_init and args.command!="preflight":
         parser.error("--before-init applies only to preflight")
-    if args.watch is not None and (args.command!="embed" or not 5<=args.watch<=3600
+    if args.watch is not None and (args.command not in ("embed","translate-embed") or not 5<=args.watch<=3600
             or args.retry_failed or args.rescan_source):
         parser.error("--watch requires embed, interval 5..3600 seconds, no retry/rescan options")
-    if args.rescan_source and args.command!="embed":
+    if args.rescan_source and args.command not in ("embed","translate-embed"):
         parser.error("Rescan applies only to embed")
     if args.retry_failed and args.command not in ("embed","translate"):
         parser.error("Retry applies only to embed or translate")
@@ -1097,7 +1119,7 @@ def main(argv=None):
         parser.error("Disposal requires an explicit approved policy reference")
     if args.confirm_no_active_readers!=(args.command in ("dispose-resume","dispose-text")):
         parser.error("Standalone disposal requires --confirm-no-active-readers")
-    writes={"init","run","capture","finish","materialize","docx-publish","ocr-init","ocr-enqueue","ocr-run","embed","enrich","dispose-resume","dispose-text","translate"}
+    writes={"init","run","capture","finish","materialize","docx-publish","ocr-init","ocr-enqueue","ocr-run","embed","enrich","dispose-resume","dispose-text","translate","translate-embed"}
     if args.command in writes and not args.apply:
         parser.error("Explicit --apply required for writes or provider calls")
     # All existing modules and spawned workers read config.ini in the working
@@ -1105,7 +1127,16 @@ def main(argv=None):
     if Path.cwd()!=ROOT:
         parser.error("Run from the repository directory containing local config.ini")
     logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
-    d=resolve_configuration()
+    d=resolve_configuration(command=args.command)
+    # Preserve the qualified launcher's provider routing and uncapped reuse
+    # prechecks. The legacy positional commands retain their wider options.
+    if explicit_stages and args.translate and d["translation"].get("language_routing","provider")!="provider":
+        parser.error("Use provider routing for on-demand translation")
+    if explicit_stages and args.embed:
+        if d["limits"]["embedding_max_chunks"] or not d["retrieval"]["embedding"]["reuse_existing"]:
+            parser.error("On-demand embeddings require uncapped reuse-existing mode")
+        _database(d)
+        print(json.dumps(run_embeddings(d,dry_run=True),indent=2,default=str),flush=True)
     if args.dispose_after_text and not d["enable_translation"]:
         parser.error("Deferred translation retains evidence until English publication")
     if args.dispose_after_text and d["enable_embeddings"]:
@@ -1114,12 +1145,18 @@ def main(argv=None):
     # Read-only catalog commands do not touch retained evidence. All actual
     # evidence consumers using production CLI participate in root exclusion.
     uses_evidence=args.command not in ("plan","status","census","preflight","init",
-                                      "embed","embed-preview","completion-audit","ocr-status","translate")
+                                      "embed","embed-preview","completion-audit","ocr-status","translate","translate-embed")
     with (evidence_session(d["evidence"],exclusive=disposal) if uses_evidence
           else contextlib.nullcontext()):
         if disposal:
             validate_isolation(d,args.disposal_policy_reference,fresh=args.dispose_evidence or args.dispose_after_text,
                                text_only=text_disposal)
+        if args.command=="translate-embed":
+            # Both authorizations are checked before either paid stage.
+            code=_execute_command(parser,argparse.Namespace(**{**vars(args),"command":"translate"}),d)
+            if code:
+                return code
+            return _execute_command(parser,argparse.Namespace(**{**vars(args),"command":"embed"}),d)
         return _execute_command(parser,args,d)
 
 
@@ -1199,7 +1236,9 @@ def _execute_command(parser,args,d):
                         args.disposal_policy_reference,audit=source_completion_audit)
     elif cmd=="translate":
         if not d["translation"] or not d.get("enable_translation",True):
-            parser.error("Translate requires enable_translation=true and authorized_translation=true")
+            parser.error("Translate requires explicit provider authorization")
+        if not Path(d["gcp_key"]).is_file():
+            parser.error("Configured GCP credential file not found")
         from deferred_translation import run
         from translation_stage import GoogleTranslation
         result=run(q,GoogleTranslation(d["gcp_key"],d["translation"]),
