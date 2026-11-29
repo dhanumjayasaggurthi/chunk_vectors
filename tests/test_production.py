@@ -720,6 +720,85 @@ class DeploymentTests(unittest.TestCase):
     and __import__("os").getenv("PGDATABASE")=="embedding_test",
     "Only disposable PostgreSQL integration")
 class DeploymentPostgresTests(unittest.TestCase):
+    def test_deferred_pdf_translation_preserves_native_and_promotes_atomically(self):
+        from production import finish_captured,status
+        from page_stage import init
+        from reuse_materialize import init_output,verify_output
+        from deferred_ocr import init as init_ocr
+        import deferred_translation as pending
+        from retention_batch import run_batch
+        from db import get_conn
+        from profile_store import _safe_identifier
+        from translation_stage import GoogleTranslation
+        from unittest.mock import Mock
+        import uuid
+        with tempfile.TemporaryDirectory() as tmp:
+            path,c=fixture(Path(tmp))
+            suffix=uuid.uuid4().hex[:10]
+            c["POSTGRES"].update(native_table="native_"+suffix,chunk_table="chunks_"+suffix)
+            c["PIPELINE"].update(enable_translation="false",enable_embeddings="false")
+            c["DEPLOYMENT"].update(overlap_embeddings="false",authorized_translation="false")
+            save(path,c)
+            d=resolve_configuration(path)
+            p,q=d["capture"],d["retrieval"]
+            self.assertFalse(d["enable_translation"])
+            n=pending.names(q)
+            try:
+                init(p,apply=True)
+                init_output(q,apply=True)
+                init_ocr(p,apply=True)
+                pending.init(q)
+                output=verify_output(q)
+                receipt=d["receipts"]/"deferred.jsonl"
+                self.assertEqual(run_batch(d["inventory"],receipt,p,docx_config=d["docx"],config=d["batch"])["outcomes"],{"LOCAL_CAPTURE_VERIFIED":1})
+                member=json.loads(receipt.read_text())
+                doc=member["doc_id"]
+                with patch("translation_stage._google_session") as forbidden:
+                    self.assertEqual(finish_captured(d,receipt),{"SUCCESS":1})
+                    forbidden.assert_not_called()
+                marker,rows=pending.read(q,doc)
+                self.assertTrue(rows)
+                self.assertIn("Title: Test document",rows[0][6])
+                self.assertEqual(status(d)["retrieval"]["chunks"],0)
+                self.assertEqual(status(d)["translation_pending"]["PENDING"]["documents"],1)
+                cfg={"model":"nmt","rpm":10000,"max_chars":30000,"timeout_seconds":60,"attempts":1}
+                bad=Mock(identity="a"*64)
+                bad.apply_rows.side_effect=RuntimeError("Synthetic translation error")
+                self.assertEqual(pending.translate_one(q,output,doc,bad),"FAILED")
+                self.assertEqual(pending.read(q,doc)[0],marker)
+                self.assertEqual(status(d)["retrieval"]["chunks"],0)
+                session=Mock()
+                def reply(*args,**kwargs):
+                    response=Mock(status_code=200)
+                    response.json.return_value={"data":{"translations":[
+                        {"detectedSourceLanguage":"fr","translatedText":"Translated document"}
+                        for _ in kwargs["json"]["q"]]}}
+                    return response
+                session.post.side_effect=reply
+                translator=GoogleTranslation("unused",cfg,session=session)
+                self.assertEqual(pending.translate_one(q,output,doc,translator),"SUCCESS")
+                self.assertEqual(pending.read(q,doc),(None,[]))
+                conn=get_conn()
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute(f"SELECT native_text,chunk_text,chunk_vector FROM {output['table']} WHERE doc_id=%s ORDER BY chunk_index",(doc,))
+                        actual=cur.fetchall()
+                    self.assertEqual([r[0] for r in actual],[r[6] for r in rows])
+                    self.assertTrue(all(r[1]=="Translated document" and r[2] is None for r in actual))
+                finally:
+                    conn.close()
+            finally:
+                conn=get_conn()
+                try:
+                    with conn:
+                        with conn.cursor() as cur:
+                            for name in ("rows","docs"):
+                                cur.execute(f"DROP TABLE IF EXISTS {n[name]}")
+                            for schema,table in reversed(d["relations"]):
+                                cur.execute("DROP TABLE IF EXISTS "+_safe_identifier(schema)+"."+_safe_identifier(table))
+                finally:
+                    conn.close()
+
     def test_config_to_preflight_capture_replay_and_chunk_publication(self):
         from production import _database,status
         from page_stage import init

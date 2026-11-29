@@ -33,6 +33,20 @@ def init(profile):
         conn.close()
 
 
+def require_initialized(profile):
+    from db import get_conn
+    conn=get_conn()
+    try:
+        with conn.cursor() as cur:
+            for relation in names(profile).values():
+                cur.execute("SELECT to_regclass(%s)",(relation,))
+                if cur.fetchone()[0] is None:
+                    raise ValueError("Translation staging missing; run init --apply with enable_translation=false")
+    finally:
+        conn.rollback()
+        conn.close()
+
+
 def stage(profile,output,doc,digest,binding,version,rows):
     from db import get_conn
     from psycopg2.extras import execute_values
@@ -154,6 +168,7 @@ def run(profile,translator,*,workers,max_docs,retry_failed=False):
     from db import get_conn
     from reuse_materialize import verify_output
     output=verify_output(profile)
+    require_initialized(profile)
     if not output.get("source_binding"):
         raise ValueError("Source binding required")
     n=names(profile)

@@ -221,6 +221,8 @@ def plan(d):
             "shared_visual_runtime":d["limits"].get("shared_visual_runtime",False),
             "shared_ocr_runtime":d["limits"].get("shared_ocr_runtime",False),
             "overlap_embeddings":d["limits"].get("overlap_embeddings",False),
+            "enable_translation":d.get("enable_translation",True),
+            "enable_embeddings":d["enable_embeddings"],
             "translation_rpm":d["translation"]["rpm"] if d.get("translation") else None,
             "translation_characters_per_minute":d["translation"].get("characters_per_minute",0) if d.get("translation") else None,
             "translation_workers":d["translation"]["workers"] if d.get("translation") else None,
@@ -400,6 +402,12 @@ def status(d):
                                   "pages":sum(v["pages"] for v in versions),
                                   "configured_extraction_hash":native_hash,
                                   "versions":versions}
+            from deferred_translation import names as pending_names
+            pending=pending_names(d["retrieval"])
+            if exists(pending["docs"]):
+                cur.execute(f"""SELECT state,count(*),coalesce(sum(chunk_count),0)
+                    FROM {pending['docs']} WHERE profile_hash=%s GROUP BY state""",(retrieval_hash,))
+                report["translation_pending"]={s:{"documents":n,"chunks":c} for s,n,c in cur.fetchall()}
             if exists(retrieval["status"]):
                 cur.execute(f"""SELECT profile_hash,COUNT(*),COALESCE(SUM(chunk_count),0)
                     FROM {retrieval['status']} GROUP BY profile_hash ORDER BY profile_hash""")
@@ -1148,8 +1156,11 @@ def _execute_command(parser,args,d):
     elif cmd in ("run","capture"):
         readiness=preflight(d)
         if cmd=="run":
-            if not d.get("enable_translation",True) and readiness["storage"]["docx_records"]:
-                parser.error("Deferred translation currently supports PDFs only")
+            if not d.get("enable_translation",True):
+                if readiness["storage"]["docx_records"]:
+                    parser.error("Deferred translation currently supports PDFs only")
+                from deferred_translation import require_initialized
+                require_initialized(q)
             if d.get("enable_translation",True) and not d["translation"]:
                 parser.error("English retrieval requires authorized_translation=true; use capture for evidence only")
             if not d["authorized_ocr"]:
