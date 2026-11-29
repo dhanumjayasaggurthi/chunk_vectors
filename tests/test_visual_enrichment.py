@@ -370,14 +370,18 @@ class VisualEnrichmentTests(unittest.TestCase):
             def packet(n):
                 return prepare_page(retained,cap["capture_id"],n,
                                     visual_settings=vs,config=cfg)
-            def execute(pkt,attempts=3):
-                return _execute_page(retained,pkt,cfg,{"max_attempts":attempts},quota,locks)
+            def execute(pkt,attempts=3,metrics=None):
+                return _execute_page(retained,pkt,cfg,{"max_attempts":attempts},quota,locks,metrics=metrics)
             for n,bad in enumerate(bads,1):
                 pkt=packet(n)
                 quota.reset_mock()
                 with patch("azure_client.call_visual_structured",
                            side_effect=[(bad,{}),(good,{})]) as api:
-                    result=execute(pkt)
+                    metrics={}
+                    result=execute(pkt,metrics=metrics)
+                    self.assertEqual(metrics["provider_calls"],2)
+                    self.assertEqual(metrics["corrective_transitions"],1)
+                    self.assertEqual(sum(v for k,v in metrics.items() if k.startswith("contract_rejection_")),1)
                     self.assertEqual(result["provider_attempts"],2)
                     self.assertTrue(result["verified_result"]["corrective_response"])
                     self.assertEqual(result["verified_result"]["recovery_note"],RECOVERY_NOTE)
