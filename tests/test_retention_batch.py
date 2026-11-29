@@ -93,6 +93,32 @@ class RetentionBatchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 settings({**CFG,"staging_min_free_gib":invalid})
 
+    def test_storage_admission_accounts_every_document_without_submitting(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from retention_batch import run_batch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            inventory=root/"intake.jsonl"
+            receipt=root/"receipt.jsonl"
+            inventory.write_text("".join(json.dumps({"path":str(root/(name+".pdf"))})+"\n"
+                                         for name in ("a","b")),encoding="utf-8")
+            cfg={**CFG,"staging_min_free_gib":1,"authorized_receipt_storage":True}
+            native={"retained_evidence":{"root":str(root)},"worker_backend":"processes"}
+            with patch("page_stage.settings",return_value=native), \
+                 patch("page_stage.require_initialized",return_value={}), \
+                 patch("docx_evidence.settings",return_value={}), \
+                 patch("visual_evidence.shutil.disk_usage",return_value=SimpleNamespace(free=0)), \
+                 patch("retention_batch.concurrent.futures.ProcessPoolExecutor") as executor:
+                report=run_batch(inventory,receipt,{},docx_config={},config=cfg)
+                executor.return_value.__enter__.return_value.submit.assert_not_called()
+            self.assertEqual(report["outcomes"],{"NOT_ADMITTED_STORAGE":2})
+            self.assertEqual(report["receipts"],2)
+            self.assertFalse(report["all_local_capture_verified"])
+            self.assertFalse(report["purge_safe"])
+            self.assertEqual([json.loads(line)["status"] for line in receipt.read_text().splitlines()],
+                             ["NOT_ADMITTED_STORAGE"]*2)
+
     def test_profile_limits(self):
         with self.assertRaises(ValueError):
             settings({**CFG,"workers":0})
