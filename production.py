@@ -152,6 +152,12 @@ def resolve_configuration(path="config.ini"):
         model["authorized_provider"]=True
         execution["authorized_result_storage"]=True
         model=model_settings(model)
+        # Match the exact local adapter contract before any capture or RPC.
+        section=model["section"]
+        if (not cfg.has_section(section)
+                or cfg[section].get("deployment")!=model["deployment"]
+                or cfg[section].get("model",cfg[section].get("deployment"))!=model["model"]):
+            raise ValueError("MODEL_DEPLOYMENT_MISMATCH: visual profile and configured Azure section differ")
         execution=execution_settings(execution,model)
         vision=(model,execution)
     translation=None
@@ -193,6 +199,7 @@ def plan(d):
             "ocr_table":tables(d["capture"])["ocr"],
             "retrieval_tables":{k:output[k] for k in ("table","status","failures")},
             "native_fingerprint":extraction_fingerprint(d["capture"]),
+            "png_encoding":d["capture"]["extraction"]["retained_evidence"]["visual_settings"].get("png_encoding","mupdf"),
             "native_table_prepass_requested":d["capture"]["extraction"].get("native_table_prepass",False),
             "native_open_grid_body_requested":d["capture"]["extraction"].get("native_open_grid_body",False),
             "native_table_prepass_qualified_runtime":__import__("native_table_prepass").qualified_runtime(),
@@ -586,8 +593,6 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
 
     def ready_rows(stream):
         for line in stream:
-            if stopped.is_set():
-                return
             row=json.loads(line)
             if row["status"]=="LOCAL_CAPTURE_VERIFIED":
                 yield row
@@ -602,6 +607,9 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
                                        else contextlib.nullcontext(records))
         if workers==1:
             for row in ready_rows(stream):
+                if stopped.is_set():
+                    counts["NOT_ADMITTED_SYSTEMIC"]+=1
+                    continue
                 if admit is not None and not admit():
                     counts["NOT_ADMITTED_RESOURCE"]+=1
                     continue
@@ -621,7 +629,8 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
                     while pending and (len(pending)>=workers or row["doc_id"] in pending.values()):
                         drain()
                     if stopped.is_set():
-                        break
+                        counts["NOT_ADMITTED_SYSTEMIC"]+=1
+                        continue
                     if admit is not None and not admit():
                         counts["NOT_ADMITTED_RESOURCE"]+=1
                         continue
