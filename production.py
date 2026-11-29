@@ -138,6 +138,9 @@ def resolve_configuration(path="config.ini"):
         raise ValueError("finish_materialize_workers must be within finish_workers and materialize_workers")
     limits["finish_materialize_workers"]=finish_materialize_workers
     limits["shared_visual_runtime"]=dep.getboolean("shared_visual_runtime",fallback=False)
+    limits["shared_ocr_runtime"]=dep.getboolean("shared_ocr_runtime",fallback=False)
+    if limits["shared_ocr_runtime"] and not dep.getboolean("authorized_ocr"):
+        raise PermissionError("shared_ocr_runtime requires authorized_ocr=true")
     limits["overlap_embeddings"]=dep.getboolean("overlap_embeddings",fallback=False)
     if retrieval["embedding"]["enabled"] is not False:
         raise ValueError("Deployment policy embedding.enabled must remain false; use explicit embed command")
@@ -198,6 +201,7 @@ def plan(d):
             "finish_documents_max":d["limits"].get("finish_workers",1),
             "finish_materialize_workers":d["limits"].get("finish_materialize_workers",1),
             "shared_visual_runtime":d["limits"].get("shared_visual_runtime",False),
+            "shared_ocr_runtime":d["limits"].get("shared_ocr_runtime",False),
             "overlap_embeddings":d["limits"].get("overlap_embeddings",False),"writes":False,
             "cloud_calls":False}
 
@@ -416,11 +420,14 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
     materializers=d["limits"].get("finish_materialize_workers",1)
     if type(materializers) is not int or not 1<=materializers<=min(workers,d["limits"].get("materialize_workers",workers)):
         raise ValueError("Invalid finish materialization worker count")
+    shared_ocr=d["limits"].get("shared_ocr_runtime",False)
+    if shared_ocr and not d["authorized_ocr"]:
+        raise PermissionError("Shared OCR requires authorized OCR")
     if workers>1 and d.get("pool_enabled"):
         from deferred_ocr import settings as ocr_settings
         # Each materializer holds an advisory-lock lease and may need a
         # second lease to load/publish; keep one additional coordinator lease.
-        required=ocr_settings(p)["workers"]+2*materializers+1
+        required=ocr_settings(p)["workers"]+2*materializers+(workers if shared_ocr else 1)
         if d["pool_max_connections"]<required:
             raise ValueError(f"Parallel finish requires at least {required} pool connections")
     if workers>1 and admit is None and d.get("batch",{}).get("resource_guard"):
@@ -429,7 +436,9 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
     systemic={"HTTP_401","HTTP_403","HTTP_404","MODEL_DEPLOYMENT_MISMATCH"}
     shared_visual=bool(d["limits"].get("shared_visual_runtime",False) and d["visual_llm"])
     runtime=None
-    ocr_gate=threading.Lock()
+    ocr_gate=threading.BoundedSemaphore(workers) if shared_ocr else threading.Lock()
+    ocr_runtime=None
+    ocr_runtime_lock=threading.Lock()
     materialize_gate=threading.BoundedSemaphore(materializers)
     visual_gate=threading.BoundedSemaphore(workers) if shared_visual else threading.Lock()
 
@@ -452,6 +461,17 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
             finally:
                 log.info("finish doc=%s stage_gate=%s wait_seconds=%.3f service_seconds=%.3f",
                          doc[:12],stage,entered-tick,time.monotonic()-entered)
+
+    def run_ocr(doc):
+        nonlocal ocr_runtime
+        if not shared_ocr:
+            return ocr.run(p,max_jobs=d["limits"]["ocr_max_jobs"],doc_id=doc)
+        # Lazy initialization: a fully recognized replay opens no extra pool.
+        # The finish coordinator closes resources after all document workers.
+        with ocr_runtime_lock:
+            if ocr_runtime is None:
+                ocr_runtime=resources.enter_context(ocr.shared_ocr_runtime(p))
+        return ocr_runtime(max_jobs=d["limits"]["ocr_max_jobs"],doc_id=doc)
 
     def finish_one(row):
         doc=row["doc_id"]
@@ -485,7 +505,7 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
                             raise
                         if not d["authorized_ocr"]:
                             raise PermissionError("OCR provider approval required for visual source")
-                        report=ocr.run(p,max_jobs=d["limits"]["ocr_max_jobs"],doc_id=doc)
+                        report=run_ocr(doc)
                         log.info("finish doc=%s OCR processed=%s statuses=%s",
                                  doc[:12],report["processed"],report["statuses"])
                         parts,visual_pages=ocr.retrieval_results(p,doc,row["source_sha256"],discovered["candidates"])
