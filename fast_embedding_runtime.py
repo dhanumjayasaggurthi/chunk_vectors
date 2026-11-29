@@ -277,10 +277,10 @@ def discover_publications(c,stop,feed):
         # initialization. This sweep also recovers dropped notifications.
         discover(c,stop,None)
     else:
-        # Incomplete intake: drain admitted work, but do not scan unrelated
-        # rows or certify a full destination.
-        txn("UPDATE embedding_runtime.runs SET discovery_done=true WHERE job_key=%s",
-            (c["job"],))
+        # Incomplete intake: drain admitted work locally without ever
+        # setting durable discovery_done. A crash cannot leave a falsely
+        # completed discovery marker behind.
+        c["scoped_discovery_drained"].set()
 
 
 def discover(c, stop, max_chunks):
@@ -695,8 +695,10 @@ def worker(c,owner,stop):
                 continue
             # Completion probe must use indexes, not aggregate COUNT(*) across
             # millions of historical task rows from every idle worker.
-            completed=txn("SELECT discovery_done FROM embedding_runtime.runs WHERE job_key=%s",
-                          (c["job"],),True)[0][0]
+            scoped_done=c.get("scoped_discovery_drained")
+            completed=(scoped_done is not None and scoped_done.is_set()) or txn(
+                "SELECT discovery_done FROM embedding_runtime.runs WHERE job_key=%s",
+                (c["job"],),True)[0][0]
             if completed:
                 remaining=txn("""SELECT EXISTS(SELECT 1 FROM embedding_runtime.tasks
                    WHERE job_key=%s AND status='PENDING' LIMIT 1),
@@ -773,6 +775,7 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
         lock_conn.commit()
         if publication_feed is not None:
             c["profile_hash"]=profile["_fingerprint"]
+            c["scoped_discovery_drained"]=threading.Event()
         initialize(job,quota,rpm,tpm,c['batch_tokens'],{
             "source_schema": profile["existing_chunks"]["schema"],
             "source_table": profile["existing_chunks"]["table"],
@@ -823,9 +826,7 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
             if errors:raise errors[0]
             states,done=status(c)
             if publication_feed is not None and not publication_feed.final_scan:
-                # Scoped draining is not a completed table discovery. Leave
-                # the ledger resumable even for standalone callers.
-                txn("UPDATE embedding_runtime.runs SET cursor_id=NULL,discovery_done=false WHERE job_key=%s", (job,))
+                # The local drain flag never changes the durable cursor.
                 done=False
             LOG.info("embedding_finished job_key=%s states=%s discovery_done=%s",
                      job, states, done)
