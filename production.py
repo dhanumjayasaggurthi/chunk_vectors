@@ -138,6 +138,7 @@ def resolve_configuration(path="config.ini"):
         raise ValueError("finish_materialize_workers must be within finish_workers and materialize_workers")
     limits["finish_materialize_workers"]=finish_materialize_workers
     limits["shared_visual_runtime"]=dep.getboolean("shared_visual_runtime",fallback=False)
+    limits["overlap_embeddings"]=dep.getboolean("overlap_embeddings",fallback=False)
     if retrieval["embedding"]["enabled"] is not False:
         raise ValueError("Deployment policy embedding.enabled must remain false; use explicit embed command")
     vision=None
@@ -166,6 +167,9 @@ def resolve_configuration(path="config.ini"):
     enable_embeddings=cfg["PIPELINE"].getboolean("enable_embeddings",fallback=False)
     if enable_embeddings and not dep.getboolean("authorized_embedding"):
         raise PermissionError("Embedding switch requires explicit provider authorization")
+    if limits["overlap_embeddings"] and (not enable_embeddings or limits["embedding_max_chunks"]
+            or not retrieval["embedding"]["reuse_existing"]):
+        raise ValueError("overlap_embeddings requires authorized uncapped reuse-existing embeddings")
     return {"optional_enrichment":optional,"overlap_enrichment":overlap,"enable_embeddings":enable_embeddings,"translation":translation,"visual_llm":vision,"capture":capture,"retrieval":retrieval,"batch":batch,"docx":docx,
             "evidence":evidence,"source":source,"receipts":receipts,"inventory":inventory,
             "limits":limits,"relations":relations,
@@ -193,7 +197,8 @@ def plan(d):
             "workers_max":d["batch"]["workers"],
             "finish_documents_max":d["limits"].get("finish_workers",1),
             "finish_materialize_workers":d["limits"].get("finish_materialize_workers",1),
-            "shared_visual_runtime":d["limits"].get("shared_visual_runtime",False),"writes":False,
+            "shared_visual_runtime":d["limits"].get("shared_visual_runtime",False),
+            "overlap_embeddings":d["limits"].get("overlap_embeddings",False),"writes":False,
             "cloud_calls":False}
 
 
@@ -384,7 +389,7 @@ def status(d):
     return report
 
 
-def finish_captured(d,receipt,*,records=None,admit=None):
+def finish_captured(d,receipt,*,records=None,admit=None,published=None):
     """Process a bounded window of successful records from this invocation.
 
     Each feature keeps one coordinator; its internal worker limits and quotas
@@ -543,6 +548,8 @@ def finish_captured(d,receipt,*,records=None,admit=None):
                     result=run_one(doc,q,names,enrichment=parts,expected_source_hash=row["source_sha256"],translator=translator)
             log.info("finish doc=%s stage=%s status=%s total_elapsed=%.2fs",
                      doc[:12],stage,result["status"],time.monotonic()-started)
+            if published is not None and result["status"] in ("SUCCESS","SKIPPED"):
+                published(doc)
             return result["status"]
         except _FinishStopped:
             return "NOT_ADMITTED_SYSTEMIC"
@@ -672,16 +679,17 @@ def _enrichment_admission(config):
     return admit
 
 
-def run_capture_and_finish(d,receipt,*,overlap=False,finish=False):
+def run_capture_and_finish(d,receipt,*,overlap=False,finish=False,published=None):
     """Existing capture and provider workers, with optional one-consumer overlap.
 
     No in-memory document queue or additional database table. Native capture
     keeps priority; provider errors do not stop capturing other documents.
-    Embeddings run only after both stages finish.
+    Optional publication callback admits only committed document chunks.
     """
     from retention_batch import run_batch,run_root
     cfg,readers=_overlap_batch(d) if overlap and finish else (d["batch"],0)
     streaming=bool(overlap and finish)
+    finish_kw={"published":published} if published is not None else {}
     def capture():
         kw=dict(docx_config=d["docx"],config=cfg,stream_receipts=streaming)
         if d["inventory"]:
@@ -690,12 +698,12 @@ def run_capture_and_finish(d,receipt,*,overlap=False,finish=False):
     if not streaming:
         result=capture()
         if finish:
-            result["retrieval"]=finish_captured(d,receipt)
+            result["retrieval"]=finish_captured(d,receipt,**finish_kw)
         return result
     done=threading.Event()
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         future=pool.submit(finish_captured,d,receipt,records=_live_receipts(receipt,done),
-                           admit=_enrichment_admission(cfg))
+                           admit=_enrichment_admission(cfg),**finish_kw)
         try:
             result=capture()
         finally:
@@ -714,6 +722,40 @@ def _finish_complete(counts, expected=None):
                         if status not in ("SUCCESS","SKIPPED")))
 
 
+def _embedding_publication_gate(result):
+    finished=result["retrieval"]
+    expected=result["outcomes"].get("LOCAL_CAPTURE_VERIFIED",0)
+    capture_ok=result["all_local_capture_verified"] is True
+    publication_ok=capture_ok and _finish_complete(finished,expected)
+    accounted=(expected>0 and sum(finished.values())==expected
+               and finished.get("SUCCESS",0)+finished.get("SKIPPED",0)>0
+               and not any(n for status,n in finished.items()
+                           if status not in ("SUCCESS","SKIPPED","FAILED")))
+    return publication_ok,capture_ok and (publication_ok or accounted)
+
+
+def run_with_streaming_embeddings(d,receipt):
+    """One embedding runtime, bounded hints, no competing final backfill."""
+    from fast_embedding_runtime import PublicationFeed
+    feed=PublicationFeed()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        future=pool.submit(run_embeddings,d,rescan_source=True,publication_feed=feed)
+        try:
+            result=run_capture_and_finish(d,receipt,overlap=d["overlap_enrichment"],
+                                          finish=True,published=feed.notify)
+            _,allowed=_embedding_publication_gate(result)
+        except BaseException:
+            feed.finish(final_scan=False)
+            raise
+        feed.finish(final_scan=allowed)
+        try:
+            result["embedding"]=future.result()
+        except Exception as exc:
+            logging.getLogger(__name__).error("Streaming embedding failed: %s",type(exc).__name__)
+            result["embedding"]={"error_type":type(exc).__name__,"coverage":{"complete":False}}
+    return result
+
+
 def finalize_run_embeddings(d, result):
     """Backfill the configured isolated table without certifying failed intake.
 
@@ -723,17 +765,11 @@ def finalize_run_embeddings(d, result):
     capture/admission and unexpected outcome types stay fail-closed. This is
     table coverage, not per-source freshness or concurrent stage scheduling.
     """
-    finished=result["retrieval"]
-    expected=result["outcomes"].get("LOCAL_CAPTURE_VERIFIED",0)
-    capture_ok=result["all_local_capture_verified"] is True
-    publication_ok=capture_ok and _finish_complete(finished,expected)
-    accounted=(expected>0 and sum(finished.values())==expected
-               and finished.get("SUCCESS",0)+finished.get("SKIPPED",0)>0
-               and not any(n for status,n in finished.items()
-                           if status not in ("SUCCESS","SKIPPED","FAILED")))
+    publication_ok,allowed=_embedding_publication_gate(result)
     code=int(not publication_ok)
-    if d["enable_embeddings"] and capture_ok and (publication_ok or accounted):
-        result["embedding"]=run_embeddings(d,rescan_source=True)
+    if d["enable_embeddings"] and allowed:
+        if "embedding" not in result:
+            result["embedding"]=run_embeddings(d,rescan_source=True)
         result["embedding_after_partial_publication"]=not publication_ok
         # Complete table coverage cannot turn a failed source into success.
         code=int(bool(code or not result["embedding"]["coverage"]["complete"]))
@@ -764,6 +800,7 @@ def embedding_completion(d, result):
         conn.rollback()
         conn.close()
     complete=(total>0 and missing==0 and foreign==0
+              and result.get("publication_streaming",{}).get("final_scan",True) is True
               and result.get("discovery_done") is True
               and not any(n for state,n in result["states"].items()
                           if state not in ("SUCCESS","SKIPPED")))
@@ -772,14 +809,15 @@ def embedding_completion(d, result):
             "foreign_profile_chunks":foreign,"complete":complete}
 
 
-def run_embeddings(d, *, dry_run=False, retry_failed=False, rescan_source=False):
+def run_embeddings(d, *, dry_run=False, retry_failed=False, rescan_source=False,publication_feed=None):
     from existing_embeddings import embed_existing
     ep=copy.deepcopy(d["retrieval"])
     ep["embedding"]["enabled"]=True
     lim=d["limits"]
     result=embed_existing(ep,dry_run=dry_run,max_chunks=lim["embedding_max_chunks"] or None,
                           workers=lim["embedding_workers"],retry_failed=retry_failed,
-                          rescan_source=rescan_source)
+                          rescan_source=rescan_source,
+                          **({"publication_feed":publication_feed} if publication_feed is not None else {}))
     if not dry_run:
         result["coverage"]=embedding_completion(d,result)
     return result
@@ -854,7 +892,10 @@ def main(argv=None):
                 parser.error("Run init --apply once with authorized_ocr=true")
         run_id=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")+"-"+uuid.uuid4().hex
         receipt=d["receipts"]/(run_id+".jsonl")
-        result=run_capture_and_finish(d,receipt,overlap=d["overlap_enrichment"],finish=cmd=="run")
+        if cmd=="run" and d["limits"].get("overlap_embeddings",False):
+            result=run_with_streaming_embeddings(d,receipt)
+        else:
+            result=run_capture_and_finish(d,receipt,overlap=d["overlap_enrichment"],finish=cmd=="run")
         result["receipt"]=str(receipt)
         code=int(not result["all_local_capture_verified"])
         if cmd=="run":
