@@ -816,11 +816,13 @@ class DeploymentPostgresTests(unittest.TestCase):
                             self.assertEqual(mismatch["missing_vectors"],0)
                             self.assertEqual(mismatch["publication_mismatch_documents"],1)
                         finally:
-                            with cn:
-                                with cn.cursor() as cur:
-                                    cur.execute(f"UPDATE {n['status']} SET chunk_count=chunk_count-1 WHERE doc_id=%s",
-                                                (doc_id,))
-                            cn.close()
+                            try:
+                                with cn:
+                                    with cn.cursor() as cur:
+                                        cur.execute(f"UPDATE {n['status']} SET chunk_count=chunk_count-1 WHERE doc_id=%s",
+                                                    (doc_id,))
+                            finally:
+                                cn.close()
                 finally:
                     conn=get_conn()
                     try:
