@@ -763,6 +763,38 @@ class DeploymentPostgresTests(unittest.TestCase):
                     second=finish_captured(d,receipt)
                     self.assertEqual(second,{"SKIPPED":2},second)
                     self.assertEqual((vision.call_count,llm.call_count,session.post.call_count),counts)
+                # A same-source-byte native republish with a different extraction
+                # identity must not replace the existing retrieval transaction.
+                from page_stage import names as stage_names
+                from reuse_materialize import save_document
+                cn=get_conn()
+                try:
+                    with cn.cursor() as cur:
+                        cur.execute(f"""SELECT source_hash,extraction_hash,page_count,completed_at
+                            FROM {stage_names(p)['docs']} WHERE doc_id=%s""",(doc_id,))
+                        version=cur.fetchone()
+                        cur.execute(f"""SELECT chunk_id,doc_id,profile_hash,chunk_index,
+                            file_path,file_name,native_text,chunk_text,page_start,page_end,
+                            section_title,headers::text,document_metadata::text,
+                            chunk_metadata::text,content_types::text,metadata_evidence::text
+                            FROM {n['table']} WHERE doc_id=%s ORDER BY chunk_index""",(doc_id,))
+                        old_rows=cur.fetchall()
+                        cur.execute(f"SELECT * FROM {n['status']} WHERE doc_id=%s",(doc_id,))
+                        old_status=cur.fetchone()
+                    cn.rollback()
+                    self.assertTrue(old_rows)
+                    other_hash="0"*64 if version[1]!="0"*64 else "1"*64
+                    stale=(version[0],other_hash,version[2],version[3])
+                    with self.assertRaisesRegex(ValueError,"Native publication version changed"):
+                        save_document(doc_id,"f"*64,q,n,old_rows,expected_native_version=stale)
+                    with cn.cursor() as cur:
+                        cur.execute(f"SELECT * FROM {n['status']} WHERE doc_id=%s",(doc_id,))
+                        self.assertEqual(cur.fetchone(),old_status)
+                        cur.execute(f"SELECT chunk_id,chunk_text FROM {n['table']} WHERE doc_id=%s ORDER BY chunk_index",(doc_id,))
+                        self.assertEqual(cur.fetchall(),[(r[0],r[7]) for r in old_rows])
+                finally:
+                    cn.rollback()
+                    cn.close()
                 report=status(d)
                 self.assertEqual(report["native"]["documents"],2)
                 self.assertEqual(report["native"]["pages"],2)

@@ -692,7 +692,17 @@ def _current(doc_id, source_hash, profile, names):
         conn.close()
 
 
-def save_document(doc_id, source_hash, profile, names, rows):
+def _native_publication_version(cur, profile, doc_id, *, lock=False):
+    """Read the exact native publication marker, optionally fencing its update."""
+    from page_stage import names as stage_names
+    table=stage_names(profile)["docs"]
+    suffix=" FOR SHARE" if lock else ""
+    cur.execute(f"""SELECT source_hash,extraction_hash,page_count,completed_at
+                    FROM {table} WHERE doc_id=%s{suffix}""",(doc_id,))
+    return cur.fetchone()
+
+
+def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_version=None):
     from db import get_conn
     from psycopg2.extras import execute_values
     if not rows or any(row[1] != doc_id for row in rows):
@@ -716,6 +726,13 @@ def save_document(doc_id, source_hash, profile, names, rows):
     conn = get_conn()
     try:
         with conn.cursor() as cur:
+            # The native marker can change after enrichment's read-only check.
+            # Fence its update only during the short retrieval write transaction,
+            # never across translation or model calls. A stale marker must not
+            # replace an existing complete retrieval publication.
+            if expected_native_version is not None:
+                if _native_publication_version(cur,profile,doc_id,lock=True)!=expected_native_version:
+                    raise ValueError("Native publication version changed before retrieval commit")
             # A document is replaced only after every new chunk has passed
             # deterministic chunking, metadata and embedding-input validation.
             cur.execute(f"DELETE FROM {names['table']} WHERE doc_id=%s", (doc_id,))
@@ -842,21 +859,21 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
             if not acquired:
                 return {"doc_id":str(doc_id),"status":"BUSY"}
             # A native version change invalidates any selected OCR/model output.
-            def check_version():
+            def read_version():
                 if expected_source_hash is None:
-                    return
-                from page_stage import names as stage_names
+                    return None
                 from db import get_conn
                 conn=get_conn()
                 try:
                     with conn.cursor() as cur:
-                        cur.execute(f"SELECT source_hash FROM {stage_names(profile)['docs']} WHERE doc_id=%s",(doc_id,))
-                        if cur.fetchone()!=(expected_source_hash,):
+                        version=_native_publication_version(cur,profile,doc_id)
+                        if version is None or version[0]!=expected_source_hash:
                             raise ValueError("Native version changed during enrichment")
+                        return version
                 finally:
                     conn.rollback()
                     conn.close()
-            check_version()
+            native_version=read_version()
             if _english_contract(profile) and translator is None:
                 raise PermissionError("English retrieval requires translation")
             if enrichment is None:
@@ -882,6 +899,8 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
             else:
                 _reject_translation_loss(doc_id,names)
             if _current(str(doc_id),digest,profile,names):
+                if read_version()!=native_version:
+                    raise ValueError("Native publication version changed during replay")
                 return {"doc_id":str(doc_id),"status":"SKIPPED"}
             tick=time.monotonic()
             try:
@@ -899,9 +918,9 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                 rows=translator.apply_rows(rows,profile,getattr(struct,"source_metadata",{}))
                 LOG.info("materialize doc=%s stage=translation elapsed_seconds=%.3f",
                          str(doc_id)[:12],time.monotonic()-tick)
-            check_version()
             tick=time.monotonic()
-            save_document(str(doc_id),digest,profile,names,rows)
+            save_document(str(doc_id),digest,profile,names,rows,
+                          expected_native_version=native_version)
             LOG.info("materialize doc=%s stage=publish elapsed_seconds=%.3f",
                      str(doc_id)[:12],time.monotonic()-tick)
             return {"doc_id":str(doc_id),"status":"SUCCESS","chunks":len(rows)}

@@ -17,6 +17,18 @@
   "max_download_bytes": 104857600,
   "sources": [
     [
+      "cioms_suspect_reaction",
+      "https://cioms.ch/wp-content/uploads/2017/05/cioms-form1.pdf",
+      1,
+      0
+    ],
+    [
+      "fda_medwatch_3500a_2015_layout_proof",
+      "https://www.reginfo.gov/public/do/DownloadDocument?objectID=56071801",
+      1,
+      0
+    ],
+    [
       "nist_sem",
       "https://nvlpubs.nist.gov/nistpubs/jres/125/jres.125.014.pdf",
       1,
@@ -145,6 +157,8 @@
   "native_validation_sources": [
     "reagan_udall_fda_access",
     "glass_durability_charts",
-    "fda_medwatch_3500a"
+    "fda_medwatch_3500a",
+    "cioms_suspect_reaction",
+    "fda_medwatch_3500a_2015_layout_proof"
   ]
 }
