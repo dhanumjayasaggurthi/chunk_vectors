@@ -53,6 +53,62 @@ def make_pdf(where):
 
 
 class DeferredOcrUnitTests(unittest.TestCase):
+    def test_shared_scope_concurrent_documents_preserve_global_claim_budget(self):
+        from collections import Counter
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import BoundedSemaphore,Barrier,Lock
+        slots=BoundedSemaphore(2)
+        lock=Lock()
+        rendezvous=Barrier(2,timeout=5)
+        outstanding=peak=0
+        seen=[]
+        def scope(doc):
+            jobs=[(doc+str(i),doc,"source","version") for i in range(5)]
+            def claim(limit):
+                nonlocal outstanding,peak
+                picked=jobs[:limit]
+                del jobs[:limit]
+                with lock:
+                    outstanding+=len(picked)
+                    peak=max(peak,outstanding)
+                    self.assertLessEqual(outstanding,4)
+                return picked
+            def process(group):
+                nonlocal outstanding
+                self.assertTrue(all(job[1]==doc for job in group))
+                if group[0][0]==doc+"0":
+                    rendezvous.wait()
+                with lock:
+                    seen.extend(job[0] for job in group)
+                    outstanding-=len(group)
+                return Counter(TEXT_READY=len(group))
+            # A first batch per document proves that both scopes can run at
+            # once. The next call checks the remaining budget and refill.
+            first=ocr._shared_scope(network,slots,2,2,claim,process)
+            second=ocr._shared_scope(network,slots,1,2,claim,process)
+            return first+second,jobs
+        with ThreadPoolExecutor(max_workers=2) as network:
+            with ThreadPoolExecutor(max_workers=2) as controllers:
+                results=list(controllers.map(scope,("a","b")))
+        self.assertEqual(peak,4)
+        self.assertEqual(outstanding,0)
+        self.assertEqual(set(seen),{"a0","a1","a2","b0","b1","b2"})
+        for counts,remaining in results:
+            self.assertEqual(counts,{"TEXT_READY":3})
+            self.assertEqual(len(remaining),2)
+
+    def test_shared_scope_releases_slot_when_claim_fails(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import BoundedSemaphore
+        slots=BoundedSemaphore(1)
+        def claim(limit):
+            raise RuntimeError("database unavailable")
+        with ThreadPoolExecutor(max_workers=1) as network:
+            with self.assertRaisesRegex(RuntimeError,"database unavailable"):
+                ocr._shared_scope(network,slots,1,1,claim,lambda group:None)
+        self.assertTrue(slots.acquire(blocking=False))
+        slots.release()
+
     def test_continuous_refill_does_not_wait_for_slowest_group(self):
         from collections import Counter
         from concurrent.futures import ThreadPoolExecutor
