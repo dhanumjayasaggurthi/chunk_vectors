@@ -24,11 +24,11 @@ Each mode validates its own prerequisites and writes a unique
 
 | Command | Behavior |
 | --- | --- |
-| `DISPOSAL_REF="$DISPOSAL_REF" bash start.sh` | Fresh 10-PDF pilot, translation follows INI; authorized text disposal only with inline translation; no embeddings |
+| `DISPOSAL_REF="$DISPOSAL_REF" bash start.sh` | Fresh configured PDF shard, translation follows INI; authorized text disposal only with inline translation; no embeddings |
 | `bash start.sh --ingest` | Same pilot; when enable_translation=false stages native text instead, retaining evidence |
 | `bash start.sh --translate` | Finite translation backfill from pending PostgreSQL text |
 | `bash start.sh --translate --retry-failed` | Include failed pending translations after investigation |
-| `bash start.sh --embed` | Preview, then continuous fast embedding watch (15s discovery interval) |
+| `bash start.sh --embed` | Preview, then continuous fast embedding watch (EMBED_WATCH_SECONDS, default 15s) |
 | `bash start.sh --embed --once` | Preview, then finite fast embedding rescan |
 | `./start.sh --translate --embed` | Translate pending text, then finite fast embedding rescan; no embedding writes if translation fails |
 
@@ -71,7 +71,7 @@ DB/schema/profile validation, quotas, and initialized staging are still
 required. Inline-only overlap and translation/embedding dependencies do not
 apply to standalone commands. Matching destination and profiles across hosts
 remain mandatory. Ingestion still requires embeddings disabled in its bounded
-launcher. The ten-PDF census and empty-table/evidence checks only apply to
+launcher. The PDF census and empty-table/evidence checks only apply to
 ingestion. Deferred evidence requires separate disposal after English
 publication. Do not run legacy and current launchers concurrently.
 
@@ -243,38 +243,42 @@ verified groups. No original source removal. Save the exact receipt path.
 Failure or incomplete capture can retain evidence; approved TTL and escalation
 remain mandatory. See [retention](docs/SOURCE_EVIDENCE_RETENTION.md).
 
-### Single-command bounded PDF pilot (Linux)
+### Single-command PDF shard ingestion (Linux)
 
-Use [start_ingestion.sh](start_ingestion.sh) instead of manually running census,
-preflight, init and run. Configure a dedicated new/empty destination (for example
-regulatory_pages_bench03 and regulatory_chunks_bench03), a folder or explicit
-inventory containing exactly ten distinct new PDFs, and an existing empty
-authorized evidence root in config.ini. Keep max_documents >=10 and a positive
-staging_min_free_gib in the active batch profile. Do not modify bench02.
-For a cold-set benchmark clear translation_english_proof; keep dedup and
-provider routing. For a representative reuse benchmark retain the proof and
-report the match count.
+Use [start.sh](start.sh) (or the compatibility [start_ingestion.sh](start_ingestion.sh))
+instead of manually running census, preflight, init and run. Configure a dedicated
+new/empty destination, a source folder or explicit inventory, and an existing
+empty authorized evidence root in config.ini. The document count is discovered
+automatically: no fixed count, no EXPECTED_PDFS variable, and no launcher-specific
+100-document ceiling. The only workload count limit is max_documents in the
+active JSON selected by [DEPLOYMENT] batch_profile. Set that limit to cover
+the assigned shard and retain a positive staging_min_free_gib. Oversized shards
+are rejected, not truncated. Use a stable source assignment during startup
+and execution. Preserve existing bench02 data.
 
-With section 4 switches and provider approvals configured, run:
+For a cold-set benchmark clear translation_english_proof; keep dedup and provider
+routing. For a representative reuse benchmark retain the proof and report match
+counts. With the required provider authorizations configured:
 
 ```bash
-# DISPOSAL_REF is your actual authorized operator/change reference.
-DISPOSAL_REF="$DISPOSAL_REF" bash start_ingestion.sh
+# When inline translation is enabled, use an actual authorized disposal reference.
+DISPOSAL_REF="$DISPOSAL_REF" ./start.sh
+# When translation is deferred, no disposal reference is needed for ingestion.
+./start.sh
+# Embedding polling interval is optional; Python validates it (5..3600 seconds).
+EMBED_WATCH_SECONDS=30 ./start.sh --embed
 ```
 
-The launcher defaults to EXPECTED_PDFS=10 (override 1..100 for a bounded
-pilot). It validates the entire selected PDF census, evidence isolation,
-resource reserve, DB preflight and empty destination; invokes idempotent
-init --apply and then run --apply --dispose-after-text. Run performs its own
-post-init preflight. It does not rewrite configs, copy/delete original PDFs,
-select an arbitrary prefix of a larger source set, or start embeddings.
-Only one launcher per checkout; ensure no other coordinator writes the
-destination. All output including run wall time goes to a unique
-logs/ingestion-*/console.log, with exit_code in result.txt. The launcher runs
-in the foreground; use the approved service manager for detached execution.
-A failed pilot needs scoped recovery, not a blind second launch. Shell and
-control-flow tests passed with mock application components; not a live server
-or semantic qualification.
+The launcher checks every assigned PDF, evidence isolation, resource reserve,
+DB preflight and empty destination; invokes idempotent init --apply, then run
+with text disposal if translation is inline, or without disposal if deferred.
+Run performs its own post-init preflight. This is a fresh-shard launcher, not
+an incremental append or recovery command for populated tables. It does not
+rewrite configs, copy/delete original PDFs or start embeddings. No concurrent
+writers to the same destination; compatibility entry point shares the same lock.
+All output goes to unique logs/ingest-*/console.log with exit_code in result.txt.
+Use scoped recovery for failures. Local control-flow tests use mocked
+application components; live server qualification remains separate.
 
 ## 5. Extract now, translate later (PDF-only deferred mode)
 

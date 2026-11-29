@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One entry point for a bounded PDF pilot, translation backfill, or fast embeddings.
+# PDF ingestion, translation backfill, or fast embeddings.
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
@@ -26,9 +26,8 @@ if (( EMBED )); then
   if (( TRANSLATE )); then MODE=translate-embed; else MODE=embed; fi
 fi
 if (( RETRY )); then STAGES+=(--retry-failed); fi
-if (( EMBED && !TRANSLATE && !ONCE )); then STAGES+=(--watch 15); fi
+if (( EMBED && !TRANSLATE && !ONCE )); then STAGES+=(--watch "${EMBED_WATCH_SECONDS:-15}"); fi
 export DISPOSAL_REF="${DISPOSAL_REF:-}"
-export EXPECTED_PDFS="${EXPECTED_PDFS:-10}"
 if [[ -z "${PY:-}" ]]; then
   if [[ -x .venv/bin/python ]]; then PY="$PWD/.venv/bin/python"
   elif [[ -x venv/bin/python ]]; then PY="$PWD/venv/bin/python"
@@ -69,9 +68,6 @@ from deferred_translation import names as pending_names
 from profile_store import _safe_identifier
 from db import get_conn
 
-expected = int(os.environ["EXPECTED_PDFS"])
-if not 1 <= expected <= 100:
-    raise ValueError("EXPECTED_PDFS must be 1..100 for this bounded pilot")
 d = resolve_configuration()
 if d["enable_translation"] != (os.environ["INLINE"] == "1"):
     raise ValueError("Translation switch changed during startup")
@@ -81,8 +77,6 @@ if not d["authorized_ocr"] or not d["visual_llm"] or (d["enable_translation"] an
     raise ValueError("Required OCR, visual and enabled translation processing must be authorized")
 if d["enable_translation"] and d["translation"].get("language_routing", "provider") != "provider":
     raise ValueError("Use qualified provider routing for this pilot")
-if d["batch"]["max_documents"] < expected:
-    raise ValueError("Batch max_documents is smaller than expected PDF count")
 if d["enable_translation"]:
     validate_isolation(d, os.environ["DISPOSAL_REF"], fresh=True, text_only=True)
 else:
@@ -98,20 +92,32 @@ else:
 reserve = d["batch"].get("staging_min_free_gib", 0)
 if not reserve or shutil.disk_usage(d["evidence"]).free <= reserve * 1024**3:
     raise ValueError("Configure a positive runtime staging reserve with available headroom")
+# The assigned workload and active batch profile determine the document count.
+max_docs = d["batch"]["max_documents"]
 if d["inventory"]:
     with d["inventory"].open("rb") as stream:
-        rows = list(iter_inventory(stream, {**d["batch"], "max_documents": expected}))
+        rows = list(iter_inventory(stream, d["batch"]))
 else:
-    rows = [{"path": str(p)} for p in iter_source_files(d["source"], expected + 1)]
+    rows = [{"path": str(p)} for p in iter_source_files(d["source"], max_docs + 1)]
 paths = [Path(r["path"]) for r in rows]
 source = d["source"].resolve(strict=True)
-if (len(paths) != expected or len({p.resolve() for p in paths}) != expected
-        or any(p.is_symlink() or not p.resolve().is_relative_to(source) or p.suffix.lower() != ".pdf" for p in paths)
-        or any(_expired(r, d["batch"]) for r in rows)):
-    raise ValueError("Expected exactly the configured number of distinct, nonexpired PDFs under the source root")
+discovered = len(paths)
+if not discovered:
+    raise ValueError("No source documents found")
+if discovered > max_docs:
+    raise ValueError("Source count exceeds configured batch max_documents; increase the approved limit or split the shard")
+if len({p.resolve() for p in paths}) != discovered:
+    raise ValueError("Duplicate source paths found")
+if any(p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(source)
+       or p.suffix.lower() != ".pdf" for p in paths):
+    raise ValueError("Source must contain valid PDFs under the configured source root")
+if any(_expired(r, d["batch"]) for r in rows):
+    raise ValueError("Expired inventory documents found")
+print(f"Discovered {discovered} PDFs (batch limit: {max_docs})", flush=True)
+# Serial metadata-only census: no worker spawning from the stdin entry point.
 census = census_paths(paths, 1)
 print(json.dumps({"pilot_census": census}, indent=2), flush=True)
-if census["errors"] or census["pdf_documents"] != expected:
+if census["errors"] or census["pdf_documents"] != discovered:
     raise ValueError("PDF census failed")
 report = preflight(d, before_init=True)
 print(json.dumps(report, indent=2), flush=True)
