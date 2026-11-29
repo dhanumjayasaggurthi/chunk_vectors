@@ -890,7 +890,7 @@ def embedding_completion(d, result):
             "publication_mismatch_documents":mismatch,"complete":complete}
 
 
-def source_completion_audit(d, row, job_key):
+def source_completion_audit(d, row, job_key=None, *, text_only=False):
     """Read-only mechanical proof for ONE receipt member, never purge approval.
 
     The same repeatable-read snapshot reconciles source binding, native
@@ -907,7 +907,7 @@ def source_completion_audit(d, row, job_key):
     cid=row.get("capture_id")
     valid=lambda x:isinstance(x,str) and re.fullmatch(r"[0-9a-f]{64}",x) is not None
     if (fmt not in ("pdf","docx") or not valid(source) or not valid(cid)
-            or not valid(job_key) or not isinstance(doc,str)
+            or (not text_only and not valid(job_key)) or not isinstance(doc,str)
             or not valid(doc if fmt=="pdf" else doc.removeprefix("docx:"))
             or (fmt=="docx" and not doc.startswith("docx:"))
             or row.get("status")!="LOCAL_CAPTURE_VERIFIED"
@@ -920,7 +920,8 @@ def source_completion_audit(d, row, job_key):
     result={"doc_id":doc,"source_sha256":source,"capture_id":cid,
             "format":fmt,"embedding_job_key":job_key,"writes":False,
             "cloud_calls":False,"purge_safe":False,"durable_storage_verified":False,
-            "semantic_quality_verified":False,"mechanical_proof_current":False}
+            "semantic_quality_verified":False,"mechanical_proof_current":False,
+            "text_only":text_only}
     blockers=[]
     conn=get_conn()
     try:
@@ -976,12 +977,23 @@ def source_completion_audit(d, row, job_key):
                 blockers.append("SOURCE_BINDING_MISMATCH")
             if q.get("output",{}).get("text_contract")!="english_v1":
                 return {**result,"blockers":blockers+["ENGLISH_CONTRACT_REQUIRED"]}
-            cur.execute("""SELECT count(*) FROM pg_attribute
-                WHERE attrelid=to_regclass('embedding_runtime.tasks')
-                  AND attname IN ('committed_input_sha256','committed_vector_sha256')
-                  AND NOT attisdropped""")
-            if cur.fetchone()[0]!=2:
-                return {**result,"blockers":blockers+["EMBEDDING_PROVENANCE_UNAVAILABLE"]}
+            vector_proof="0::bigint"
+            join=""
+            params=[q["_fingerprint"]]
+            if not text_only:
+                cur.execute("""SELECT count(*) FROM pg_attribute
+                    WHERE attrelid=to_regclass('embedding_runtime.tasks')
+                      AND attname IN ('committed_input_sha256','committed_vector_sha256')
+                      AND NOT attisdropped""")
+                if cur.fetchone()[0]!=2:
+                    return {**result,"blockers":blockers+["EMBEDDING_PROVENANCE_UNAVAILABLE"]}
+                vector_proof="""count(*) FILTER (WHERE c.chunk_vector IS NOT NULL
+                    AND t.status IN ('SUCCESS','SKIPPED')
+                    AND t.committed_input_sha256=encode(sha256(convert_to(c.chunk_text,'UTF8')),'hex')
+                    AND t.committed_vector_sha256=encode(sha256(convert_to(c.chunk_vector::text,'UTF8')),'hex'))"""
+                join="LEFT JOIN embedding_runtime.tasks t ON t.row_id=c.chunk_id AND t.job_key=%s"
+                params.append(job_key)
+            params.append(doc)
             cur.execute(f"""SELECT count(*),count(DISTINCT c.chunk_index),
                 min(c.chunk_index),max(c.chunk_index),
                 count(*) FILTER (WHERE c.profile_hash IS DISTINCT FROM %s
@@ -994,18 +1006,14 @@ def source_completion_audit(d, row, job_key):
                         OR c.chunk_metadata->'translation'->>'source_text_sha256' IS DISTINCT FROM
                            encode(sha256(convert_to(c.native_text,'UTF8')),'hex')
                     END),
-                count(*) FILTER (WHERE c.chunk_vector IS NOT NULL
-                    AND t.status IN ('SUCCESS','SKIPPED')
-                    AND t.committed_input_sha256=encode(sha256(convert_to(c.chunk_text,'UTF8')),'hex')
-                    AND t.committed_vector_sha256=encode(sha256(convert_to(c.chunk_vector::text,'UTF8')),'hex'))
-                FROM {n['table']} c LEFT JOIN embedding_runtime.tasks t
-                    ON t.row_id=c.chunk_id AND t.job_key=%s WHERE c.doc_id=%s""",
-                (q["_fingerprint"],job_key,doc))
+                {vector_proof}
+                FROM {n['table']} c {join} WHERE c.doc_id=%s""",params)
             total,unique,first,last,invalid,proven=cur.fetchone()
-            result.update(chunks=total,current_vector_proof_chunks=proven,invalid_text_chunks=invalid)
+            result.update(chunks=total,current_vector_proof_chunks=None if text_only else proven,
+                          invalid_text_chunks=invalid)
             if not expected or (total,unique,first,last,invalid)!=(expected,expected,0,expected-1,0):
                 blockers.append("RETRIEVAL_COVERAGE_OR_TEXT_MISMATCH")
-            if proven!=total or not total:
+            if not text_only and (proven!=total or not total):
                 blockers.append("CURRENT_VECTOR_PROOF_INCOMPLETE")
     finally:
         conn.rollback()
@@ -1031,7 +1039,7 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command",choices=("plan","status","census","preflight","init","run","capture","materialize","docx-preview","docx-publish",
                                            "finish","enrich-preview","enrich","ocr-init","ocr-discover","ocr-enqueue","ocr-run","ocr-status","ocr-recover-crops","visual-plan","visual-probe",
-                                           "embed-preview","embed","completion-audit","dispose-resume"))
+                                           "embed-preview","embed","completion-audit","dispose-resume","dispose-text"))
     parser.add_argument("--before-init",action="store_true")
     parser.add_argument("--apply",action="store_true")
     parser.add_argument("--doc-id")
@@ -1044,6 +1052,7 @@ def main(argv=None):
     parser.add_argument("--retry-failed",action="store_true")
     parser.add_argument("--rescan-source",action="store_true")
     parser.add_argument("--dispose-evidence",action="store_true")
+    parser.add_argument("--dispose-after-text",action="store_true",help="Explicitly approve temporary evidence cleanup before embeddings")
     parser.add_argument("--disposal-policy-reference")
     parser.add_argument("--confirm-no-active-readers",action="store_true")
     args=parser.parse_args(argv)
@@ -1055,12 +1064,15 @@ def main(argv=None):
         parser.error("Embedding retry/rescan options apply only to embed")
     if args.dispose_evidence and args.command!="run":
         parser.error("--dispose-evidence applies only to run")
-    disposal=args.dispose_evidence or args.command=="dispose-resume"
+    if args.dispose_after_text and (args.command!="run" or args.dispose_evidence):
+        parser.error("--dispose-after-text requires run and is exclusive with --dispose-evidence")
+    text_disposal=args.dispose_after_text or args.command=="dispose-text"
+    disposal=args.dispose_evidence or args.command=="dispose-resume" or text_disposal
     if disposal!=bool(args.disposal_policy_reference):
         parser.error("Disposal requires an explicit approved policy reference")
-    if args.confirm_no_active_readers!=(args.command=="dispose-resume"):
-        parser.error("Recovery requires --confirm-no-active-readers")
-    writes={"init","run","capture","finish","materialize","docx-publish","ocr-init","ocr-enqueue","ocr-run","embed","enrich","dispose-resume"}
+    if args.confirm_no_active_readers!=(args.command in ("dispose-resume","dispose-text")):
+        parser.error("Standalone disposal requires --confirm-no-active-readers")
+    writes={"init","run","capture","finish","materialize","docx-publish","ocr-init","ocr-enqueue","ocr-run","embed","enrich","dispose-resume","dispose-text"}
     if args.command in writes and not args.apply:
         parser.error("Explicit --apply required for writes or provider calls")
     # All existing modules and spawned workers read config.ini in the working
@@ -1077,7 +1089,8 @@ def main(argv=None):
     with (evidence_session(d["evidence"],exclusive=disposal) if uses_evidence
           else contextlib.nullcontext()):
         if disposal:
-            validate_isolation(d,args.disposal_policy_reference,fresh=args.dispose_evidence)
+            validate_isolation(d,args.disposal_policy_reference,fresh=args.dispose_evidence or args.dispose_after_text,
+                               text_only=text_disposal)
         return _execute_command(parser,args,d)
 
 
@@ -1127,6 +1140,15 @@ def _execute_command(parser,args,d):
         code=int(not result["all_local_capture_verified"])
         if cmd=="run":
             code=finalize_run_embeddings(d,result)
+            if args.dispose_after_text:
+                if not result["all_local_capture_verified"]:
+                    result["disposal"]={"status":"BLOCKED_UNRECONCILED_CAPTURE","purge_safe":False}
+                    code=1
+                else:
+                    from evidence_lifecycle import dispose_text_groups
+                    result["disposal"]=dispose_text_groups(d,receipt,args.disposal_policy_reference,
+                        audit=lambda d,row:source_completion_audit(d,row,text_only=True))
+                    code=int(bool(code or result["disposal"]["retained_captures"]))
             if args.dispose_evidence:
                 if code or not result.get("embedding",{}).get("coverage",{}).get("complete"):
                     result["disposal"]={"status":"BLOCKED_INCOMPLETE_BATCH","purge_safe":False}
@@ -1135,6 +1157,13 @@ def _execute_command(parser,args,d):
                     from evidence_lifecycle import dispose_batch
                     result["disposal"]=dispose_batch(d,receipt,result["embedding"]["job_key"],
                         args.disposal_policy_reference,audit=source_completion_audit)
+    elif cmd=="dispose-text":
+        if not args.receipt or args.doc_id or args.all_docs:
+            parser.error("dispose-text requires the complete original --receipt")
+        from evidence_lifecycle import dispose_text_groups
+        result=dispose_text_groups(d,Path(args.receipt),args.disposal_policy_reference,
+            audit=lambda d,row:source_completion_audit(d,row,text_only=True))
+        code=int(bool(result["retained_captures"]))
     elif cmd=="dispose-resume":
         if not args.receipt or args.doc_id or args.all_docs:
             parser.error("dispose-resume requires the original --receipt")

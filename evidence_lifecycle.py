@@ -46,7 +46,7 @@ def evidence_session(root,*,exclusive=False):
         os.close(fd)
 
 
-def validate_isolation(d,policy,*,fresh):
+def validate_isolation(d,policy,*,fresh,text_only=False):
     if not isinstance(policy,str) or not POLICY.fullmatch(policy):
         raise ValueError("Explicit approved disposal policy reference required")
     if not shutil.rmtree.avoids_symlink_attacks or os.name!="posix":
@@ -62,7 +62,7 @@ def validate_isolation(d,policy,*,fresh):
             raise ValueError("Evidence root must be disjoint from source and receipt paths")
     if fresh and any(root.iterdir()):
         raise ValueError("Automatic disposal requires a fresh, empty evidence root")
-    if not d["enable_embeddings"] or d["limits"]["embedding_max_chunks"]:
+    if not text_only and (not d["enable_embeddings"] or d["limits"]["embedding_max_chunks"]):
         raise ValueError("Automatic disposal requires uncapped authorized embeddings")
     return root
 
@@ -194,3 +194,77 @@ def dispose_batch(d,receipt,job_key,policy,*,audit,resume=False):
     _write_once(done,json.dumps(report,sort_keys=True,separators=(",",":")).encode())
     _sync_dir(done.parent)
     return report
+
+
+def dispose_text_groups(d,receipt,policy,*,audit):
+    """Release independent capture groups after text publication, not vectors.
+
+    Requires an exclusive isolated root and complete original capture receipt.
+    An unresolved owner blocks its entire shared capture, not unrelated ones.
+    Group-specific immutable journals permit recovery after interrupted unlink.
+    Does not certify semantic correctness, source deletion or durable storage.
+    """
+    from visual_evidence import _write_once,digest_file
+    root=validate_isolation(d,policy,fresh=False,text_only=True)
+    receipt=Path(receipt).resolve(strict=True)
+    if not receipt.is_relative_to(Path(d["receipts"]).resolve(strict=True)):
+        raise ValueError("Receipt outside approved directory")
+    if receipt.with_suffix(".disposal-intent.json").exists():
+        raise ValueError("Existing vector-gated disposal intent; use its recovery command")
+    groups=_members(receipt)
+    seen=_scan(root,groups,resume=True)
+    identity=root.stat()
+    receipt_hash=digest_file(receipt)
+    removed=retained=documents=0
+    for rel,owners in sorted(groups.items()):
+        cid=rel.name
+        prefix=receipt.with_suffix(".text-disposal-"+owners[0]["format"]+"-"+cid)
+        intent=Path(str(prefix)+".intent.json")
+        done=Path(str(prefix)+".done.json")
+        payload={"version":1,"gate":"text-only","receipt_sha256":receipt_hash,
+                 "root_sha256":hashlib.sha256(os.fsencode(root)).hexdigest(),
+                 "root_device":identity.st_dev,"root_inode":identity.st_ino,
+                 "policy_reference":policy,"capture":rel.as_posix(),
+                 "owners":sorted(row["doc_id"] for row in owners)}
+        data=json.dumps(payload,sort_keys=True,separators=(",",":")).encode()
+        result=json.dumps({"intent_sha256":hashlib.sha256(data).hexdigest(),
+                           "removed":True},sort_keys=True,separators=(",",":")).encode()
+        if intent.is_symlink() or done.is_symlink():
+            raise ValueError("Invalid disposal journal link")
+        existing=intent.exists()
+        if existing and intent.read_bytes()!=data:
+            raise ValueError("Text disposal intent mismatch")
+        if done.exists():
+            if not existing or done.read_bytes()!=result or rel in seen:
+                raise ValueError("Text disposal receipt reconciliation failed")
+            removed+=1
+            documents+=len(owners)
+            continue
+        if rel not in seen and not existing:
+            raise ValueError("Capture missing without durable disposal intent")
+        if not all(audit(d,row).get("mechanical_proof_current") is True for row in owners):
+            retained+=1
+            continue
+        if not existing:
+            _write_once(intent,data)
+            _sync_dir(intent.parent)
+        if rel in seen:
+            fd=os.open(root/rel.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                shutil.rmtree(rel.name,dir_fd=fd)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        if (root/rel).exists() or (root/rel).is_symlink():
+            raise RuntimeError("Capture remains after disposal")
+        _write_once(done,result)
+        _sync_dir(done.parent)
+        removed+=1
+        documents+=len(owners)
+    remaining=_scan(root,groups,resume=True)
+    if len(remaining)!=retained:
+        raise RuntimeError("Text disposal remaining capture count mismatch")
+    return {"status":"COMPLETE" if not retained else "PARTIAL_TEXT_DISPOSAL",
+            "removed_captures":removed,"retained_captures":retained,
+            "documents_with_evidence_removed":documents,"embedding_gate":False,
+            "semantic_quality_verified":False,"durable_storage_verified":False,"purge_safe":False}

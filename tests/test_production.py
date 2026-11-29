@@ -48,6 +48,39 @@ def save(path,c):
 class EvidenceLifecycleTests(unittest.TestCase):
     @unittest.skipUnless(__import__("os").name=="posix" and __import__("shutil").rmtree.avoids_symlink_attacks,
                          "Requires POSIX fd-safe disposal")
+    def test_text_disposal_independent_of_vectors_and_shared_failed_owner(self):
+        from evidence_lifecycle import dispose_text_groups,evidence_session
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for name in ("evidence","source","receipts"):
+                (root/name).mkdir()
+            d={"evidence":root/"evidence","source":root/"source","receipts":root/"receipts",
+               "enable_embeddings":False,"limits":{"embedding_max_chunks":0}}
+            rows=[{"doc_id":str(i)*64,"format":"pdf","capture_id":cid*64,
+                   "source_sha256":cid*64,"local_content_verified":True,
+                   "status":"LOCAL_CAPTURE_VERIFIED"} for i,cid in ((1,"a"),(2,"b"),(3,"b"))]
+            receipt=d["receipts"]/"run.jsonl"
+            receipt.write_text("".join(json.dumps(r)+"\n" for r in rows))
+            for cid in ("a","b"):
+                folder=d["evidence"]/(cid*2)/(cid*64)
+                folder.mkdir(parents=True)
+                (folder/"page.png").write_bytes(b"temporary")
+            with evidence_session(d["evidence"],exclusive=True):
+                result=dispose_text_groups(d,receipt,"test-approved",
+                    audit=lambda d,row:{"mechanical_proof_current":row["doc_id"]!="3"*64})
+                self.assertEqual(result["removed_captures"],1)
+                self.assertEqual(result["retained_captures"],1)
+                self.assertFalse((d["evidence"]/"aa"/("a"*64)).exists())
+                self.assertTrue((d["evidence"]/"bb"/("b"*64)/"page.png").exists())
+                result=dispose_text_groups(d,receipt,"test-approved",
+                    audit=lambda d,row:{"mechanical_proof_current":True})
+                self.assertEqual(result["documents_with_evidence_removed"],3)
+                self.assertEqual(result["retained_captures"],0)
+                self.assertEqual(dispose_text_groups(d,receipt,"test-approved",
+                    audit=lambda d,row:{"mechanical_proof_current":True}),result)
+
+    @unittest.skipUnless(__import__("os").name=="posix" and __import__("shutil").rmtree.avoids_symlink_attacks,
+                         "Requires POSIX fd-safe disposal")
     def test_shared_capture_disposal_recovery_and_reader_exclusion(self):
         from evidence_lifecycle import dispose_batch,evidence_session,validate_isolation
         from unittest.mock import patch
@@ -984,6 +1017,7 @@ class DeploymentPostgresTests(unittest.TestCase):
                         proof=source_completion_audit(d,member,job)
                         self.assertTrue(proof["mechanical_proof_current"],proof)
                         self.assertFalse(proof["purge_safe"])
+                        self.assertTrue(source_completion_audit(d,member,text_only=True)["mechanical_proof_current"])
                         wrong={**member,"source_sha256":"0"*64}
                         self.assertFalse(source_completion_audit(d,wrong,job)["mechanical_proof_current"])
                         cn=get_conn()
@@ -994,6 +1028,7 @@ class DeploymentPostgresTests(unittest.TestCase):
                                                 (doc_id,))
                             mismatch=embedding_completion(d,streamed)
                             self.assertFalse(source_completion_audit(d,member,job)["mechanical_proof_current"])
+                            self.assertFalse(source_completion_audit(d,member,text_only=True)["mechanical_proof_current"])
                             self.assertFalse(mismatch["complete"])
                             self.assertEqual(mismatch["missing_vectors"],0)
                             self.assertEqual(mismatch["publication_mismatch_documents"],1)
