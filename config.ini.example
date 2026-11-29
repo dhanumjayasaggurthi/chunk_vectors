@@ -120,6 +120,7 @@ docs_root = /approved/input/server01
 
 [PIPELINE]
 ; Automatic embedding after successful capture/enrichment. Separate embed command remains available.
+enable_translation = true
 enable_embeddings = false
 table_summaries_enabled = false
 

@@ -182,12 +182,15 @@ def resolve_configuration(path="config.ini"):
     optional=optional_settings(cfg["ENRICHMENT"] if cfg.has_section("ENRICHMENT") else cfg["DEFAULT"])
     overlap=dep.getboolean("overlap_enrichment",fallback=False)
     enable_embeddings=cfg["PIPELINE"].getboolean("enable_embeddings",fallback=False)
+    enable_translation=cfg["PIPELINE"].getboolean("enable_translation",fallback=True)
+    if enable_embeddings and not enable_translation:
+        raise ValueError("Disable inline embeddings when deferring translation")
     if enable_embeddings and not dep.getboolean("authorized_embedding"):
         raise PermissionError("Embedding switch requires explicit provider authorization")
     if limits["overlap_embeddings"] and (not enable_embeddings or limits["embedding_max_chunks"]
             or not retrieval["embedding"]["reuse_existing"]):
         raise ValueError("overlap_embeddings requires authorized uncapped reuse-existing embeddings")
-    return {"optional_enrichment":optional,"overlap_enrichment":overlap,"enable_embeddings":enable_embeddings,"translation":translation,"visual_llm":vision,"capture":capture,"retrieval":retrieval,"batch":batch,"docx":docx,
+    return {"optional_enrichment":optional,"overlap_enrichment":overlap,"enable_embeddings":enable_embeddings,"enable_translation":enable_translation,"translation":translation,"visual_llm":vision,"capture":capture,"retrieval":retrieval,"batch":batch,"docx":docx,
             "evidence":evidence,"source":source,"receipts":receipts,"inventory":inventory,
             "limits":limits,"relations":relations,
             "authorized_ocr":dep.getboolean("authorized_ocr"),
@@ -436,9 +439,10 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
     quota=LocalQuota(d["visual_llm"][1]) if d["visual_llm"] else None
     names=verify_output(q)
     from translation_stage import GoogleTranslation
-    if not d.get("translation"):
+    deferred=not d.get("enable_translation",True)
+    if not deferred and not d.get("translation"):
         raise PermissionError("English retrieval requires authorized_translation=true")
-    translator=GoogleTranslation(d["gcp_key"],d["translation"])
+    translator=None if deferred else GoogleTranslation(d["gcp_key"],d["translation"])
     counts=Counter()
     log=logging.getLogger(__name__)
     workers=d["limits"].get("finish_workers",1)
@@ -510,6 +514,8 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
             if stopped.is_set():
                 return "NOT_ADMITTED_SYSTEMIC"
             if row["format"]=="docx":
+                if deferred:
+                    raise ValueError("Deferred translation currently supports PDFs only")
                 stage="docx_materialize"
                 with stage_gate(materialize_gate,doc,stage):
                     result=run_docx(d["evidence"],row["capture_id"],q,config=d["docx"],
@@ -604,7 +610,7 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
                 tick=time.monotonic()
                 parts.sort(key=lambda item:(item["page"],item["kind"],json.dumps(item["provenance"],sort_keys=True)))
                 with stage_gate(materialize_gate,doc,stage):
-                    result=run_one(doc,q,names,enrichment=parts,expected_source_hash=row["source_sha256"],translator=translator,**source_kw)
+                    result=run_one(doc,q,names,enrichment=parts,expected_source_hash=row["source_sha256"],translator=translator,defer_translation=deferred,**source_kw)
             log.info("finish doc=%s stage=%s status=%s total_elapsed=%.2fs",
                      doc[:12],stage,result["status"],time.monotonic()-started)
             if published is not None and result["status"] in ("SUCCESS","SKIPPED"):
@@ -630,7 +636,8 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
                 yield row
 
     with contextlib.ExitStack() as resources:
-        resources.enter_context(translator.shared_runtime())
+        if translator is not None:
+            resources.enter_context(translator.shared_runtime())
         if shared_visual:
             model,execution=d["visual_llm"]
             runtime=resources.enter_context(visual_runtime(d["evidence"],
@@ -1040,7 +1047,7 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command",choices=("plan","status","census","preflight","init","run","capture","materialize","docx-preview","docx-publish",
                                            "finish","enrich-preview","enrich","ocr-init","ocr-discover","ocr-enqueue","ocr-run","ocr-status","ocr-recover-crops","visual-plan","visual-probe",
-                                           "embed-preview","embed","completion-audit","dispose-resume","dispose-text"))
+                                           "embed-preview","embed","completion-audit","dispose-resume","dispose-text","translate"))
     parser.add_argument("--before-init",action="store_true")
     parser.add_argument("--apply",action="store_true")
     parser.add_argument("--doc-id")
@@ -1068,8 +1075,10 @@ def main(argv=None):
     if args.watch is not None and (args.command!="embed" or not 5<=args.watch<=3600
             or args.retry_failed or args.rescan_source):
         parser.error("--watch requires embed, interval 5..3600 seconds, no retry/rescan options")
-    if (args.retry_failed or args.rescan_source) and args.command!="embed":
-        parser.error("Embedding retry/rescan options apply only to embed")
+    if args.rescan_source and args.command!="embed":
+        parser.error("Rescan applies only to embed")
+    if args.retry_failed and args.command not in ("embed","translate"):
+        parser.error("Retry applies only to embed or translate")
     if args.dispose_evidence and args.command!="run":
         parser.error("--dispose-evidence applies only to run")
     if args.dispose_after_text and (args.command!="run" or args.dispose_evidence):
@@ -1080,7 +1089,7 @@ def main(argv=None):
         parser.error("Disposal requires an explicit approved policy reference")
     if args.confirm_no_active_readers!=(args.command in ("dispose-resume","dispose-text")):
         parser.error("Standalone disposal requires --confirm-no-active-readers")
-    writes={"init","run","capture","finish","materialize","docx-publish","ocr-init","ocr-enqueue","ocr-run","embed","enrich","dispose-resume","dispose-text"}
+    writes={"init","run","capture","finish","materialize","docx-publish","ocr-init","ocr-enqueue","ocr-run","embed","enrich","dispose-resume","dispose-text","translate"}
     if args.command in writes and not args.apply:
         parser.error("Explicit --apply required for writes or provider calls")
     # All existing modules and spawned workers read config.ini in the working
@@ -1089,13 +1098,15 @@ def main(argv=None):
         parser.error("Run from the repository directory containing local config.ini")
     logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
     d=resolve_configuration()
+    if args.dispose_after_text and not d["enable_translation"]:
+        parser.error("Deferred translation retains evidence until English publication")
     if args.dispose_after_text and d["enable_embeddings"]:
         parser.error("--dispose-after-text requires enable_embeddings=false; use independent embed workers")
     from evidence_lifecycle import evidence_session,validate_isolation
     # Read-only catalog commands do not touch retained evidence. All actual
     # evidence consumers using production CLI participate in root exclusion.
     uses_evidence=args.command not in ("plan","status","census","preflight","init",
-                                      "embed","embed-preview","completion-audit","ocr-status")
+                                      "embed","embed-preview","completion-audit","ocr-status","translate")
     with (evidence_session(d["evidence"],exclusive=disposal) if uses_evidence
           else contextlib.nullcontext()):
         if disposal:
@@ -1127,14 +1138,19 @@ def _execute_command(parser,args,d):
         from page_stage import init
         from reuse_materialize import init_output
         result={"native":init(p,apply=True),"retrieval":init_output(q,apply=True)}
+        if not d.get("enable_translation",True):
+            from deferred_translation import init as init_translation
+            init_translation(q)
         if d["authorized_ocr"]:
             from deferred_ocr import init as init_ocr
             result["ocr"]=init_ocr(p,apply=True)
         result["verified"]=_database(d)
     elif cmd in ("run","capture"):
-        preflight(d)
+        readiness=preflight(d)
         if cmd=="run":
-            if not d["translation"]:
+            if not d.get("enable_translation",True) and readiness["storage"]["docx_records"]:
+                parser.error("Deferred translation currently supports PDFs only")
+            if d.get("enable_translation",True) and not d["translation"]:
                 parser.error("English retrieval requires authorized_translation=true; use capture for evidence only")
             if not d["authorized_ocr"]:
                 parser.error("run requires authorized_ocr=true; use capture for native-only capture")
@@ -1150,6 +1166,9 @@ def _execute_command(parser,args,d):
         code=int(not result["all_local_capture_verified"])
         if cmd=="run":
             code=finalize_run_embeddings(d,result)
+            if not d.get("enable_translation",True):
+                result["translation_pending"]=result.pop("retrieval")
+                result["retrieval"]={"status":"NOT_PUBLISHED_PENDING_TRANSLATION"}
             if args.dispose_after_text:
                 if not result["all_local_capture_verified"]:
                     result["disposal"]={"status":"BLOCKED_UNRECONCILED_CAPTURE","purge_safe":False}
@@ -1167,6 +1186,15 @@ def _execute_command(parser,args,d):
                     from evidence_lifecycle import dispose_batch
                     result["disposal"]=dispose_batch(d,receipt,result["embedding"]["job_key"],
                         args.disposal_policy_reference,audit=source_completion_audit)
+    elif cmd=="translate":
+        if not d["translation"] or not d.get("enable_translation",True):
+            parser.error("Translate requires enable_translation=true and authorized_translation=true")
+        from deferred_translation import run
+        from translation_stage import GoogleTranslation
+        result=run(q,GoogleTranslation(d["gcp_key"],d["translation"]),
+                   workers=lim["finish_materialize_workers"],max_docs=lim["materialize_max_docs"],
+                   retry_failed=args.retry_failed)
+        code=int(any(result["outcomes"].get(k,0) for k in ("FAILED","BUSY")))
     elif cmd=="dispose-text":
         if not args.receipt or args.doc_id or args.all_docs:
             parser.error("dispose-text requires the complete original --receipt")

@@ -727,7 +727,7 @@ def _native_publication_version(cur, profile, doc_id, *, lock=False):
     return cur.fetchone()
 
 
-def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_version=None, source_binding=None):
+def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_version=None, source_binding=None,pending_marker=None):
     from db import get_conn
     from psycopg2.extras import execute_values
     if not rows or any(row[1] != doc_id for row in rows):
@@ -758,6 +758,15 @@ def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_
             if expected_native_version is not None:
                 if _native_publication_version(cur,profile,doc_id,lock=True)!=expected_native_version:
                     raise ValueError("Native publication version changed before retrieval commit")
+            if pending_marker is not None:
+                from deferred_translation import names as pending_names
+                pending=pending_names(profile)
+                cur.execute(f"SELECT source_hash,source_binding,chunk_count,profile_hash FROM {pending['docs']} WHERE doc_id=%s FOR UPDATE",(doc_id,))
+                if cur.fetchone()!=pending_marker:
+                    raise ValueError("Pending publication changed")
+                cur.execute(f"SELECT 1 FROM {names['status']} WHERE doc_id=%s",(doc_id,))
+                if cur.fetchone():
+                    raise ValueError("Pending promotion cannot overwrite English publication")
             # A document is replaced only after every new chunk has passed
             # deterministic chunking, metadata and embedding-input validation.
             cur.execute(f"DELETE FROM {names['table']} WHERE doc_id=%s", (doc_id,))
@@ -781,6 +790,10 @@ def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_
                     profile_hash=EXCLUDED.profile_hash,
                     source_hash=EXCLUDED.source_hash,
                     chunk_count=EXCLUDED.chunk_count,updated_at=now(){binding_update}""",params)
+            if pending_marker is not None:
+                cur.execute(f"DELETE FROM {pending['docs']} WHERE doc_id=%s",(doc_id,))
+                if cur.rowcount!=1:
+                    raise ValueError("Pending promotion reconciliation failed")
         conn.commit()
     except Exception:
         conn.rollback()
@@ -881,7 +894,7 @@ def _reject_translation_loss(doc_id,names):
         conn.close()
 
 
-def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,translator=None,expected_capture_id=None,expected_extraction_hash=None):
+def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,translator=None,expected_capture_id=None,expected_extraction_hash=None,defer_translation=False):
     from profile_store import profile_document_lock
     from extracted_source import load_extracted_document
     try:
@@ -913,7 +926,9 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                 source_binding={"version":1,"format":"pdf","source_sha256":native_version[0],
                     "extraction_hash":native_version[1],"physical_pages":native_version[2],
                     "native_completed_at":native_version[3].astimezone(timezone.utc).isoformat(),"capture_id":expected_capture_id}
-            if _english_contract(profile) and translator is None:
+            if defer_translation and (translator is not None or not _english_contract(profile) or source_binding is None):
+                raise ValueError("Deferred translation requires bound English profile")
+            if _english_contract(profile) and translator is None and not defer_translation:
                 raise PermissionError("English retrieval requires translation")
             if enrichment is None:
                 from db import get_conn
@@ -935,11 +950,11 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                 digest=hashlib.sha256((digest+"\x00enriched-v1\x00"+_safe_json(enrichment)).encode()).hexdigest()
             if translator is not None:
                 digest=hashlib.sha256((digest+"\x00"+translator.identity).encode()).hexdigest()
-            else:
+            elif not defer_translation:
                 _reject_translation_loss(doc_id,names)
             if source_binding is not None:
                 digest=hashlib.sha256((digest+"|source-binding-v1|"+_safe_json(source_binding)).encode()).hexdigest()
-            if _current(str(doc_id),digest,profile,names,source_binding=source_binding):
+            if not defer_translation and _current(str(doc_id),digest,profile,names,source_binding=source_binding):
                 if read_version()!=native_version:
                     raise ValueError("Native publication version changed during replay")
                 return {"doc_id":str(doc_id),"status":"SKIPPED"}
@@ -954,6 +969,10 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                 rows=append_enrichment_rows(struct,profile,rows,enrichment)
             LOG.info("materialize doc=%s stage=chunk_metadata rows=%d elapsed_seconds=%.3f",
                      str(doc_id)[:12],len(rows),time.monotonic()-tick)
+            if defer_translation:
+                from deferred_translation import stage
+                outcome=stage(profile,names,str(doc_id),digest,source_binding,native_version,rows)
+                return {"doc_id":str(doc_id),"status":outcome,"chunks":len(rows),"translation_pending":True}
             if translator is not None:
                 tick=time.monotonic()
                 rows=translator.apply_rows(rows,profile,getattr(struct,"source_metadata",{}))

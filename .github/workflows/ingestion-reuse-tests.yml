@@ -39,6 +39,7 @@ on:
       - page_stage.py
       - retention_batch.py
       - production.py
+      - deferred_translation.py
       - evidence_lifecycle.py
       - config.py
       - logger.py
