@@ -76,6 +76,8 @@ translation_timeout_seconds = 60
 translation_attempts = 3
 ; Optional approved hash-only manifest from translation_audit.py; leave empty for cold qualification.
 translation_english_proof =
+; Reuse exact duplicate inputs within a document, preserving every output row.
+translation_document_dedup = false
 
 [RETENTION]
 root = /approved/evidence
