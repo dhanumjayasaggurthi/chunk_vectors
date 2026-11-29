@@ -301,6 +301,29 @@ class TestPostgresRechunkIntegration(unittest.TestCase):
                     WHERE doc_id='doc_ok'""")
                 self.assertEqual(cur.fetchone()[0],3)
         conn.close()
+        # A matching digest must not conceal missing or inconsistent chunks.
+        from reuse_materialize import _current, identifiers
+        names=identifiers(p)
+        conn=self.connect()
+        try:
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(f"SELECT source_hash FROM {names['status']} WHERE doc_id=%s",("doc_ok",))
+                    digest=cur.fetchone()[0]
+            self.assertTrue(_current("doc_ok",digest,p,names))
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(f"UPDATE {names['status']} SET chunk_count=chunk_count+1 WHERE doc_id=%s",("doc_ok",))
+            try:
+                with self.assertRaisesRegex(ValueError,"publication reconciliation"):
+                    _current("doc_ok",digest,p,names)
+            finally:
+                with conn:
+                    with conn.cursor() as cur:
+                        cur.execute(f"UPDATE {names['status']} SET chunk_count=chunk_count-1 WHERE doc_id=%s",("doc_ok",))
+            self.assertTrue(_current("doc_ok",digest,p,names))
+        finally:
+            conn.close()
         # Use the SAME initialized output table, profile, and transaction;
         # preserve physical PDF citations and publish NULL DOCX page values.
         from reuse_materialize import run_docx
