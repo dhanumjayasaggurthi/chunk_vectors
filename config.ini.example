@@ -69,6 +69,8 @@ authorized_embedding = false
 authorized_translation = false
 translation_model = nmt
 translation_rpm = 30
+; Set approved per-coordinator Unicode-character quota; 0 disables character pacing.
+translation_characters_per_minute = 0
 ; Per coordinator, shared request pacing. Increase only within approved quotas.
 translation_workers = 1
 translation_max_chars = 30000

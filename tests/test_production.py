@@ -64,7 +64,7 @@ class EvidenceLifecycleTests(unittest.TestCase):
                    "source_sha256":"b"*64,"local_content_verified":True,
                    "status":"LOCAL_CAPTURE_VERIFIED"} for i in (1,2)]
             receipt=d["receipts"]/"run.jsonl"
-            receipt.write_text("".join(json.dumps(r)+"\\n" for r in rows))
+            receipt.write_text("".join(json.dumps(r)+"\n" for r in rows))
             validate_isolation(d,"approved-test",fresh=True)
             folder=d["evidence"]/cid[:2]/cid
             folder.mkdir(parents=True)

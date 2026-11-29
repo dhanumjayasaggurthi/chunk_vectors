@@ -17,6 +17,7 @@ on:
       - docx_evidence.py
       - retention_batch.py
       - production.py
+      - evidence_lifecycle.py
       - config.ini.example
       - profiles/deployment_policy.example.yml
       - profiles/visual_evidence_native.example.json
@@ -163,9 +164,33 @@ jobs:
       - run: python -m unittest discover -s tests -p test_retention_batch.py -v
       - run: python -m unittest discover -s tests -p test_production.py -v
 
+  public-visual-cases:
+    runs-on: ubuntu-latest
+    outputs:
+      cases: ${{ steps.matrix.outputs.cases }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: matrix
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          cfg=json.loads(Path("tests/public_visual_evidence_sources.json").read_text())
+          cases=[spec[0] for spec in cfg["sources"]]
+          if "long_document_stress" in cfg:
+              cases.append("synthetic_long_document")
+          assert cases and len(cases)==len(set(cases))
+          print("cases="+json.dumps(cases,separators=(",",":")))
+          PY
+
   public-visual-evidence:
+    needs: public-visual-cases
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ${{ fromJSON(needs.public-visual-cases.outputs.cases) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -186,11 +211,13 @@ jobs:
           [GCP]
           gcp_key_path=not-used.json
           EOF
-      - run: python tests/public_visual_evidence_benchmark.py tests/public_visual_evidence_sources.json public_visual_report.json
+      - env:
+          PUBLIC_CASE: ${{ matrix.case }}
+        run: python tests/public_visual_evidence_benchmark.py tests/public_visual_evidence_sources.json public_visual_report.json "$PUBLIC_CASE"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: public-visual-evidence-report
+          name: public-visual-evidence-report-${{ matrix.case }}
           path: public_visual_report.json
           if-no-files-found: error
 

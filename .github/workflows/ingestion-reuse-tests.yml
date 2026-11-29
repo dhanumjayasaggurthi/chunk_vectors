@@ -39,6 +39,7 @@ on:
       - page_stage.py
       - retention_batch.py
       - production.py
+      - evidence_lifecycle.py
       - config.py
       - logger.py
       - tests/test_logger_encoding.py

@@ -437,8 +437,33 @@ def check(spec, config):
             assert "checksum/size" in str(error), str(error)
         else:
             raise AssertionError("Tampered evidence was accepted")
+        disposal=None
+        if name in ("cioms_suspect_reaction","fda_medwatch_3500a_2015_layout_proof"):
+            # Restore only the intentionally injected corruption. This is a
+            # public fixture filesystem test; the DB proof is mocked explicitly.
+            with png.open("r+b") as stream:
+                stream.truncate(png.stat().st_size-len(b"tamper"))
+            verify(retained,cid,last,last,settings=config["visual_evidence"])
+            from evidence_lifecycle import dispose_batch,evidence_session
+            boundary=root/"source-boundary"
+            receipts=root/"disposal-receipts"
+            boundary.mkdir()
+            receipts.mkdir()
+            receipt=receipts/"public.jsonl"
+            receipt.write_text(json.dumps({"doc_id":"a"*64,"format":"pdf",
+                "capture_id":cid,"source_sha256":source_hash,"pages":count,
+                "status":"LOCAL_CAPTURE_VERIFIED","local_content_verified":True})+"\n",
+                encoding="utf-8")
+            d={"evidence":retained,"source":boundary,"receipts":receipts,
+               "enable_embeddings":True,"limits":{"embedding_max_chunks":0}}
+            with evidence_session(retained,exclusive=True):
+                disposal=dispose_batch(d,receipt,"b"*64,"public-fixture-test",
+                    audit=lambda *a:{"mechanical_proof_current":True})
+            assert not list(retained.rglob("*.png"))
+            assert not disposal["purge_safe"]
         return {
             "source": name, "url": url, "source_sha256": source_hash,
+            "mock_proof_filesystem_disposal":disposal,
             "source_pages": count, "tested_pages": n, "first": first, "last": last,
             "strict_native_validation":native_validation,
             "png_codec_benchmark":codec_benchmark,
@@ -535,10 +560,21 @@ def check_long(config):
 
 
 def main():
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: public_visual_evidence_benchmark.py CONFIG REPORT")
+    if len(sys.argv) not in (3,4):
+        raise SystemExit("usage: public_visual_evidence_benchmark.py CONFIG REPORT [CASE]")
     config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     output = Path(sys.argv[2])
+    if len(sys.argv)==4:
+        case=sys.argv[3]
+        if case=="synthetic_long_document":
+            if "long_document_stress" not in config:
+                raise ValueError("Missing configured long-document test")
+            config["sources"]=[]
+        else:
+            config["sources"]=[spec for spec in config["sources"] if spec[0]==case]
+            if len(config["sources"])!=1:
+                raise ValueError("Unknown or duplicate public fixture case")
+            config.pop("long_document_stress",None)
     results, failures = [], []
     # Do not nest document pools and page pools. Benchmark fixed page-pool cap
     # per document, measuring serial vs parallel on the same runner.
