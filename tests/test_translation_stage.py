@@ -118,6 +118,31 @@ class TestTranslationUnit(unittest.TestCase):
         self.assertEqual(report["counts"]["non_english_changed_native_rows"],1)
         self.assertEqual(hashes,[])
 
+    def test_offline_local_evaluation_keeps_provider_proof_independent(self):
+        from unittest.mock import Mock
+        from translation_audit import audit_rows
+        native="English source"; mixed="English und Deutsch"
+        def meta(text,lang,status="ENGLISH_SOURCE"):
+            return {"provider":"google-translate-v2","fingerprint":SEMANTIC,
+                    "source_text_sha256":hashlib.sha256(text.encode()).hexdigest(),
+                    "target_language":"en","source_language":lang,"status":status}
+        rows=[(native,native,meta(native,"en"),None),
+              (native,native,meta(native,"en"),"ocr"),
+              (mixed,"English and German",meta(mixed,"en","MACHINE_TRANSLATION_UNVERIFIED"),None),
+              (native,native,{**meta(native,"en"),"route":"EXACT_PRIOR_UNCHANGED_ENGLISH"},None)]
+        router=Mock(fingerprint="a"*64)
+        router.is_english.return_value=True
+        ordinary,hashes=audit_rows(rows,SEMANTIC)
+        evaluated,other=audit_rows(rows,SEMANTIC,router=router)
+        self.assertEqual(hashes,other)
+        self.assertEqual(ordinary["counts"],evaluated["counts"])
+        result=evaluated["local_routing_evaluation"]
+        self.assertEqual(result["reference_rows"],3)
+        self.assertEqual(result["candidate_rows"],3)
+        self.assertEqual(result["provider_disagreements"],1)
+        self.assertEqual(result["detector_calls"],2)
+        self.assertEqual(router.is_english.call_count,2)
+
     def test_exact_english_proof_only_reuses_matching_native_and_ocr_text(self):
         import json
         import tempfile

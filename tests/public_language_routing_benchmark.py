@@ -16,6 +16,46 @@ from language_routing import make_router
 import fitz
 import requests
 
+
+def native_chunks(raw,lang):
+    from pdf_processor import PDFProcessor
+    from processing_profile import load_profile
+    from page_stage import _tables
+    from reuse_materialize import prepare_document
+    repo=Path(__file__).resolve().parents[1]
+    p=load_profile(str(repo/"profiles/deployment_policy.example.yml"),[
+        'extraction.schema="intake_ci"','extraction.table="language_pages"',
+        'extracted_content.schema="intake_ci"','extracted_content.table="language_pages"',
+        'output.schema="intake_ci"','output.table="language_chunks"',
+        'output.text_contract="english_v1"'])
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp)/(lang+".pdf")
+        path.write_bytes(raw)
+        proc=PDFProcessor(str(path),hashlib.sha256(raw).hexdigest(),path.name,
+            strict=True,capture_rich_text=True,capture_table_structure=True,
+            preserve_uninterpreted_visuals=True,empty_table_policy="preserve_defer")
+        struct=None
+        all_pages=[]
+        for window in proc.iter_page_batches(batch_pages=32):
+            assert all(not page.error for page in window.pages),"Native extraction failed"
+            assert not _tables(window.pages,str(path),{"table_summaries_enabled":False}),"Table validation failed"
+            all_pages.extend(window.pages)
+            if struct is None:
+                struct=window
+        assert struct is not None and len(all_pages)==struct.page_count
+        struct.pages=all_pages
+        rows=prepare_document(struct,p)
+        assert rows and all(isinstance(row[6],str) and row[6].strip() for row in rows)
+        return [row[6] for row in rows]
+
+
+def measure(router,rows):
+    start=time.monotonic()
+    accepted=[x for x in rows if router.is_english(x)]
+    return {"rows":len(rows),"characters":sum(map(len,rows)),
+            "routed_english_rows":len(accepted),"routed_english_characters":sum(map(len,accepted)),
+            "elapsed_seconds":round(time.monotonic()-start,3)},accepted
+
 URL="https://www.ema.europa.eu/{lang}/documents/product-information/balversa-epar-product-information_{lang}.pdf"
 
 
@@ -40,6 +80,8 @@ def main():
             "pages":pages,"blocks":len(rows),"characters":sum(map(len,rows)),
             "routed_english_blocks":len(accepted),"routed_english_characters":sum(map(len,accepted)),
             "elapsed_seconds":round(time.monotonic()-start,3)})
+        chunk_metrics,chunk_accepted=measure(router,native_chunks(raw,lang))
+        report["results"][-1]["retrieval_chunks"]=chunk_metrics
         if lang=="en":
             assert accepted,"No useful English routing on public English PDF"
             english=max(accepted,key=len)
@@ -55,7 +97,7 @@ def main():
             value=english+separator+phrase
             decision=router.is_english(value)
             report["mixed"].append({"separator":repr(separator),"phrase":phrase,"routed_english":decision})
-    report["scope"]="Nominal document language and explicit adversarial mixed text; not chunk-level semantic ground truth"
+    report["scope"]="Nominal document language, native retrieval chunker and explicit adversarial mixed text; not independently annotated chunk-level semantic ground truth"
     Path(sys.argv[1]).write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(json.dumps(report),flush=True)
     assert not any(x["routed_english"] for x in report["mixed"]),"Mixed-language false bypass"

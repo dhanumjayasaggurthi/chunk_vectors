@@ -175,7 +175,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install -r requirements-language-routing.txt "PyMuPDF>=1.24,<2" "requests>=2.32,<3"
+      - run: python -m pip install -r requirements-language-routing.txt "PyMuPDF>=1.24,<2" "requests>=2.32,<3" "pdfplumber>=0.11,<1" "pillow>=10,<13" "PyYAML>=6,<7" "psycopg2-binary>=2.9,<3" "tiktoken>=0.7,<1"
+      - name: CI-only local config
+        run: |
+          cat > config.ini <<'EOF'
+          [POSTGRES]
+          host=localhost
+          port=5432
+          database=embedding_test
+          user=postgres
+          password=test
+          schema=intake_ci
+          folder=ci
+          [GCP]
+          gcp_key_path=not-used.json
+          EOF
       - run: python tests/public_language_routing_benchmark.py public_language_report.json
       - uses: actions/upload-artifact@v4
         if: always()

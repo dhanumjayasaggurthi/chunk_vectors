@@ -14,7 +14,14 @@ import re
 from translation_stage import LANGUAGE, translation_fingerprint
 
 
-def audit_rows(rows, identity):
+def audit_rows(rows, identity, *, router=None):
+    # Optional local shadow evaluation against already published provider
+    # responses. Keep a bounded hash-to-decision cache, never native strings.
+    from collections import OrderedDict
+    from time import monotonic
+    started=monotonic()
+    decisions=OrderedDict()
+    routing=Counter()
     counts=Counter()
     languages=Counter()
     eligible=Counter()
@@ -40,6 +47,29 @@ def audit_rows(rows, identity):
             counts["non_english_native_rows"]+=1
             if native!=english:
                 counts["non_english_changed_native_rows"]+=1
+        if (router is not None and trans.get("provider")=="google-translate-v2"
+                and trans.get("fingerprint")==identity
+                and trans.get("source_text_sha256")==digest
+                and trans.get("target_language")=="en"
+                and not trans.get("route")):
+            unchanged=language=="en" and native==english
+            routing["reference_rows"]+=1
+            routing["reference_characters"]+=len(native)
+            routing["reference_unchanged_english_rows"]+=int(unchanged)
+            if digest not in decisions:
+                decisions[digest]=router.is_english(native)
+                routing["detector_calls"]+=1
+                if len(decisions)>32768:
+                    decisions.popitem(last=False)
+            else:
+                decisions.move_to_end(digest)
+            if decisions[digest]:
+                routing["candidate_rows"]+=1
+                routing["candidate_characters"]+=len(native)
+                routing["provider_disagreements"]+=int(not unchanged)
+                routing["provider_disagreement_characters"]+=len(native) if not unchanged else 0
+                routing["non_english_label_candidates"]+=int(language!="en")
+                routing["changed_text_candidates"]+=int(native!=english)
         if (trans.get("provider")=="google-translate-v2"
                 and trans.get("fingerprint")==identity
                 and trans.get("source_text_sha256")==digest
@@ -58,7 +88,12 @@ def audit_rows(rows, identity):
     counts["exact_english_unique_inputs"]=len(hashes)
     counts["exact_english_reusable_characters"]=sum(eligible[h]*eligible_chars[h] for h in hashes)
     counts["conflicting_english_digests"]=len(set(eligible)&conflicts)
-    return {"counts":dict(counts),"reported_source_languages":dict(languages)},hashes
+    report={"counts":dict(counts),"reported_source_languages":dict(languages)}
+    if router is not None:
+        report["local_routing_evaluation"]={**dict(routing),"router_fingerprint":router.fingerprint,
+            "elapsed_seconds":round(monotonic()-started,3),
+            "scope":"Prior provider-backed rows only; disagreements require semantic review, not automatic certification"}
+    return report,hashes
 
 
 def audit_destination(profile,source_table=None,source_profile_hash=None):
@@ -82,7 +117,13 @@ def main():
     parser.add_argument("--write-proof",help="New approved hash-only manifest path; never overwrite")
     parser.add_argument("--source-table",help="Existing retrieval table in configured retrieval schema")
     parser.add_argument("--source-profile-hash",help="Expected source table profile fingerprint")
+    parser.add_argument("--evaluate-local-routing",action="store_true",
+                        help="Read-only offline comparison against prior provider responses; no API calls")
     args=parser.parse_args()
+    router=None
+    if args.evaluate_local_routing:
+        from language_routing import make_router
+        router=make_router()
     from production import resolve_configuration
     from db import get_conn
     d=resolve_configuration()
@@ -112,7 +153,7 @@ def main():
             cur.execute(f"""SELECT native_text,chunk_text,
                     chunk_metadata->'translation',chunk_metadata->>'source_kind'
                     FROM {names['table']}""")
-            report,hashes=audit_rows(cur,identity)
+            report,hashes=audit_rows(cur,identity,router=router)
     finally:
         conn.rollback()
         conn.close()
