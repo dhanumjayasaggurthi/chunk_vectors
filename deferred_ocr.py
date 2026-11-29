@@ -1035,6 +1035,94 @@ def _refill_claimed_groups(executor, counters, max_jobs, workers, batch_size,
             counters.update(future.result())
 
 
+def _shared_scope(executor, slots, max_jobs, batch_size, claim_jobs, process_group):
+    """Per-document controller; reserve a global slot *before* claiming work.
+
+    At most one batch is leased for each global slot. Other document
+    controllers can use idle slots, but cannot multiply readers, RPC workers
+    or the outstanding asset budget. Only the controller waits on its own
+    futures, never a network worker waiting on the same executor.
+    """
+    counters=Counter()
+    pending={}
+    reserved=0
+    try:
+        while True:
+            remaining=max_jobs-sum(counters.values())-reserved
+            while remaining>0:
+                # If we already own work, wait for its completion rather
+                # than holding any additional resource while waiting for slots.
+                if not slots.acquire(blocking=not pending):
+                    break
+                submitted=False
+                try:
+                    jobs=claim_jobs(min(remaining,batch_size))
+                    if not jobs:
+                        break
+                    groups=_group_jobs(jobs,batch_size)
+                    # A scoped claim should be one current document/version.
+                    # If split, still process every lease under this one slot.
+                    def work(groups=groups):
+                        counts=Counter()
+                        for group in groups:
+                            counts.update(process_group(group))
+                        return counts
+                    future=executor.submit(work)
+                    future.add_done_callback(lambda _:slots.release())
+                    submitted=True
+                    pending[future]=len(jobs)
+                    reserved+=len(jobs)
+                    remaining-=len(jobs)
+                finally:
+                    if not submitted:
+                        slots.release()
+            if not pending:
+                return counters
+            done,_=concurrent.futures.wait(pending,
+                       return_when=concurrent.futures.FIRST_COMPLETED)
+            for future in done:
+                reserved-=pending.pop(future)
+                counters.update(future.result())
+    finally:
+        # Persistence errors propagate, but don't return while our own
+        # admitted jobs are still reading evidence or committing results.
+        if pending:
+            concurrent.futures.wait(pending)
+
+
+@contextlib.contextmanager
+def shared_ocr_runtime(profile):
+    """One retained-evidence reader pool, network pool and quota per intake."""
+    from ocr_quota import PostgresOcrLimiter,detect_project_id,init_quota
+    cfg=settings(profile)
+    retained=cfg.get("retained_evidence")
+    if retained is None:
+        raise ValueError("Shared OCR requires retained evidence")
+    workers=cfg["workers"]
+    key=init_quota(detect_project_id(),rpm=cfg["rpm"],ipm=cfg["ipm"])
+    limiter=PostgresOcrLimiter(key,rpm=cfg["rpm"],ipm=cfg["ipm"],
+                               max_wait_seconds=cfg["quota_wait_seconds"])
+    verifier=_SourceVerifier()
+    slots=threading.BoundedSemaphore(workers)
+    with concurrent.futures.ProcessPoolExecutor(
+            max_workers=retained["read_workers"],
+            mp_context=multiprocessing.get_context("spawn")) as readers:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as network:
+            def run_document(*,doc_id,max_jobs):
+                if (not isinstance(doc_id,str) or len(doc_id)!=64
+                        or any(ch not in "0123456789abcdef" for ch in doc_id)):
+                    raise ValueError("Shared OCR requires a full document ID")
+                if type(max_jobs) is not int or max_jobs<1:
+                    raise ValueError("Invalid OCR job limit")
+                counts=_shared_scope(network,slots,max_jobs,cfg["batch_images"],
+                    lambda limit:claim(profile,limit,cfg["max_attempts"],
+                                       cfg["lease_seconds"],doc_id=doc_id),
+                    lambda group:run_group(profile,group,cfg,limiter,verifier,readers))
+                return {"processed":sum(counts.values()),"statuses":dict(counts),
+                        "cloud_calls_possible":True}
+            yield run_document
+
+
 def run(profile,max_jobs=100,workers=None,*,doc_id=None,retry_only=False):
     from ocr_quota import (PostgresOcrLimiter,detect_project_id,init_quota)
     cfg=settings(profile)
