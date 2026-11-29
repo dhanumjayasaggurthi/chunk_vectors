@@ -1,7 +1,6 @@
 ; Source handshake: no persistent source copies or non-text derivatives. Evidence is temporary only
-; under approved capacity, TTL and disposal conditions. Current code lacks automatic disposal.
-; No additional real-source or bulk run until lifecycle is approved and qualified.
-; See docs/SOURCE_EVIDENCE_RETENTION.md; no new runtime settings in this documentation update.
+; under approved capacity, TTL and disposal conditions. Batch-end disposal is opt-in.
+; See README.md and docs/SOURCE_EVIDENCE_RETENTION.md. Full fleet release remains gated.
 ; 8 logical CPU / 30 GiB RAM pilot only. Not a full-corpus configuration.
 ; Replace placeholder paths/credentials/schema locally. Do not replace a working config.ini.
 ; All authorization flags remain false until separately approved. Current resolver requires
@@ -70,10 +69,12 @@ authorized_visual_llm = false
 visual_llm_profile = profiles/visual_enrichment_pilot.json
 visual_llm_execution = profiles/visual_enrichment_execution_pilot.json
 authorized_embedding = false
-; Required for production run/finish: English-target retrieval. Capture-only remains available without provider approval.
+; Required for inline English publication or translate --apply; false is valid for deferred PDF staging.
 authorized_translation = false
 translation_model = nmt
 translation_rpm = 30
+; Approved per-coordinator Unicode characters/min; 0 disables character pacing.
+translation_characters_per_minute = 0
 ; Per coordinator, shared request pacing. Increase only within approved quotas.
 translation_workers = 4
 translation_max_chars = 30000
@@ -83,6 +84,8 @@ translation_attempts = 3
 translation_english_proof =
 ; Reuse exact duplicate inputs within a document, preserving every output row.
 translation_document_dedup = false
+; Provider is recommended; shadow/local are experimental qualification paths.
+translation_language_routing = provider
 
 [RETENTION]
 root = /approved/evidence
@@ -119,7 +122,10 @@ source_type = nas
 docs_root = /approved/input/server01
 
 [PIPELINE]
-; Automatic embedding after successful capture/enrichment. Separate embed command remains available.
+; Translation false stages PDF text for later translate --apply; requires embeddings false.
+; Translation true publishes English inline or permits standalone translate.
+; Automatic embeddings are independent; see README for embed --watch 15.
+enable_translation = true
 enable_embeddings = false
 table_summaries_enabled = false
 

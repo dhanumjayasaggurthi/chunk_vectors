@@ -27,9 +27,27 @@
 
 ### Deployment state and operator action
 
-bench02 planned, census13/11639, preflight-before-init PASSED; tables not initialized at last observed output, no new ingestion authorized. Current local package uses profiles/benchmark_v2 with native/retrieval targets regulatory_pages_bench02/regulatory_chunks_bench02. Verified plan: png_encoding=rgb_filter0_zlib1, workers_max8, finish_documents_max4, finish_materialize_workers2, shared OCR/visual and overlap embeddings true, translation120RPM/8 workers, visual120RPM/1.2M TPM/12 workers, proof false at observation. Retain 300 DPI, OCR8 workers/1500 RPM+IPM/95 inherited JPEG quality/confidence0.6, OCR & visual readers1 each, embedding12 workers/30RPM/750kTPM/batch128/24000 tokens, resource guard and pool16 candidate. Verify actual approved enterprise quotas (including character quota, shared provider allocations) and actual server config before any run. Do not use plan/preflight as semantic, storage or quota certification.
+Bench02 initialized and ran successfully through capture but only 12/13 final
+publications: 2772.25s wall (46m12s), 1332.913s capture, 49052 current published
+vectors, no missing vectors. Document c8a5fea3ad98 failed at physical page2529
+VISUAL_RECOVERY_EMPTY_OBSERVATIONS; not page1513 in this run. Disposal blocked.
+Keep bench02 evidence within approved TTL and original receipt, recover only
+the failed document with targeted probe + scoped finish; do not repeat full run.
+Bench02 used proof reuse + dedup, fast lossless PNG, 10 GiB reserve, native8
+budget/6 observed in flight, finish4/materialize2, shared OCR/visual, translation
+8/120 RPM, visual12/120 RPM/1.2M TPM, overlap embeddings. Actual quota not verified.
 
-After the next qualified release only, merge DEPLOYMENT.translation_english_proof=translation_proofs/bench01_english.json and translation_document_dedup=true into EMPTY bench02 for reuse benchmark; visual_llm_profile JSON primary_mode=bounded_primary_v1 is a candidate change, separate request identity, requires live public qualification. Do not change bench01 evidence identity. Cold benchmark must leave proof empty; unseen English routing remains outstanding. Provide operator a pinned downloadable revision and complete config/profile diffs before qualification. No additional operator diagnostics or commands required now.
+For next bounded disjoint pilot use [README](../README.md) mode matrix and
+configuration map. Recommended first: inline translation and independent
+embeddings, text disposal only with operator authorization. Deferred PDF
+translation now passed its specific real PostgreSQL test at 9012ca9
+(main run 46300821778, job 141465064041); embedding 46300821712 passed.
+Public rich 46300821744 failed intermittent FDA acquisition HTTP404.
+Provider responses mocked in integration; no live semantic certification.
+Deferred backfill is finite, no translation watch; evidence retained until
+English promotion. No full-fleet release. Do not edit capture fingerprints,
+overwrite local configs, or rerun completed work. Remaining visual numeric
+amplification, private page2529, cold routing and retention expiry remain P0.
 
 ### Implementation state and next engineering sequence
 

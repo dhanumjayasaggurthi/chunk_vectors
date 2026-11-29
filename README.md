@@ -1,411 +1,341 @@
-# chunk_vectors — production quick start
+# chunk_vectors — regulatory document ingestion
 
-> **Resume here:** [Current engineering checkpoint and new-chat handoff](docs/PIPELINE_PROJECT_STATE.md). This is authoritative over historical pilot commands. As of 2026-11-29 bench01 remains 12/13 published (49,053 vectors); bench02 is prepared but not released for confidential ingestion. Read the current P0 gates before running anything.
+One entry point: `production.py`. One local `config.ini` per execution host.
+PostgreSQL + pgvector; no additional message broker or orchestration framework.
 
-One entry point: `production.py`. One local `config.ini`. No Docker.
-Use the existing legacy `main.py` and embedding launchers only for legacy jobs.
+**Current release:** bounded qualification only. Bench02 captured 13/13 PDFs
+and published/embedded 12/13 (49,052 chunks) in 46m12s, versus bench01's
+103m13s split execution. The failed document's page 2529 still needs recovery.
+Exact English reuse made this a reuse benchmark, not a cold-start result.
+Deferred PDF translation passed real PostgreSQL integration at application
+revision `9012ca9` (provider responses mocked). [Main CI](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46300821778)
+and [embedding CI](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46300821712) passed.
+The [public rich suite](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46300821744)
+failed on intermittent FDA HTTP 404 acquisition; prior successful FDA results
+do not waive the latest failure. No full-fleet release or semantic certification.
 
-> **Release gate:** Tested application commit `b965877` completed the live
-> six-document pilot: 98 pages, 304 chunks, 304 valid 1536-dimensional vectors,
-> zero missing/foreign vectors. Per-document counts reconciled. Not a clean
-> sustained throughput or semantic-accuracy certification.
-> **Source-team handshake: text-only retention. No persistent source copies,
-> images or non-text substitutes.** Current evidence staging lacks automatic
-> disposal. Resolve the [source handshake](docs/SOURCE_EVIDENCE_RETENTION.md)
-> before additional real-source workloads; do not launch 656k/1.3M until the
-> gates in [project state](docs/PIPELINE_PROJECT_STATE.md) pass.
->
-> [Server pilot runbook — setup, recovery, nohup, monitoring and larger shards](docs/SERVER_PILOT_RUNBOOK.md).
-> [Pilot INI template](config.pilot.ini.example) and [pilot YAML](profiles/deployment_policy.pilot.yml)
-> record the 8-logical-CPU / 30-GiB configuration; never overwrite existing local settings.
+## 1. Choose the execution mode
 
-## 1. Configure once
+| Mode | `[PIPELINE] enable_translation` | `enable_embeddings` | Command |
+| --- | --- | --- | --- |
+| Native capture only (temporary evidence) | Either valid configuration | false | `capture --apply` |
+| Extract + OCR + visuals; defer translation (PDF only) | false | false | `run --apply` |
+| Extract + inline English translation | true | false | `run --apply --dispose-after-text --disposal-policy-reference <authorized-reference>` |
+| Translate previously staged PDF text | true | false | `translate --apply` |
+| Independent continuous embeddings | true | true | `embed --apply --watch 15` |
+| Full pipeline with vector-gated cleanup | true | true | `run --apply --dispose-evidence --disposal-policy-reference <authorized-reference>` |
 
-Activate your existing virtual environment and run from the repository root:
+All commands above are arguments to `python -u production.py`. Apply commands
+require authorization for their actual operations. Translation off is not a
+foreign-language bypass into the final retrieval table. The separate translation
+backfill is finite; **no translation watch mode yet**. Do not enable automatic
+disposal with deferred translation until English publication has completed.
 
-~~~bash
+```text
+PDF -> native extraction + OCR + visual observations
+    -> pending text tables (optional, translation off)
+    -> English translation / exact English reuse
+    -> atomic final chunks (native_text + chunk_text)
+    -> independent fast embedding engine -> chunk_vector
+```
+
+Model-generated observations are identified separately; they are not native
+source transcription. Native text is source-language text as extracted.
+English-target output is not independent proof of scientific accuracy.
+
+## 2. Configuration files — edit these, not application code
+
+Copy an example only for a NEW installation. Existing servers merge settings
+into the local INI and active profiles; preserve credentials and fingerprints.
+Never commit config.ini, private inventories, receipts, logs, source text or keys.
+
+| File | What it controls |
+| --- | --- |
+| [config.ini.example](config.ini.example) | General INI template, conservative defaults |
+| [config.pilot.ini.example](config.pilot.ini.example) | 8 CPU / 30 GiB candidate template; approvals remain false |
+| [profiles/deployment_policy.pilot.yml](profiles/deployment_policy.pilot.yml) | Native extraction, metadata, table/chunk policy, OCR and embedding batch/quota |
+| [profiles/deployment_policy.example.yml](profiles/deployment_policy.example.yml) | General processing policy |
+| [profiles/retention_batch_pilot.json](profiles/retention_batch_pilot.json) | Native process budget, document cap, resource guard, runtime disk reserve |
+| [profiles/retention_batch_linux_8core_30gb.example.json](profiles/retention_batch_linux_8core_30gb.example.json) | General adaptive Linux resource profile |
+| [profiles/visual_evidence_native.example.json](profiles/visual_evidence_native.example.json) | Capture selection, DPI, image settings |
+| [profiles/visual_enrichment_pilot.json](profiles/visual_enrichment_pilot.json) | Visual model identity and prompt |
+| [profiles/visual_enrichment_execution_pilot.json](profiles/visual_enrichment_execution_pilot.json) | Visual readers, workers, RPM/TPM |
+| [profiles/docx_evidence_example.json](profiles/docx_evidence_example.json) | DOCX capture policy (inline translation path) |
+
+Actual files are selected by INI paths, not necessarily the example names.
+Use [current project state](docs/PIPELINE_PROJECT_STATE.md) for deployed bench02
+settings and [source retention contract](docs/SOURCE_EVIDENCE_RETENTION.md)
+for mandatory limits and authorization.
+
+### INI ownership
+
+| Section | Settings |
+| --- | --- |
+| POSTGRES | host, database, schema, native_table, chunk_table, optional chunk_schema, connection pool |
+| DEPLOYMENT | source_root, inventory, receipt_dir, policy, batch_profile, docx_profile, worker limits, provider authorizations and visual profiles |
+| RETENTION | root (dedicated temporary staging), policy_id, renderer, visual_profile, temporary storage permissions |
+| GCP / AZURE_OPENAI_CHAT / AZURE_OPENAI_EMBEDDING | Local credentials and exact approved deployment/model/dimensions |
+| PIPELINE | enable_translation, enable_embeddings |
+| ENRICHMENT | Optional independent metadata/table review (off by default) |
+
+Server A (extraction) and Server B (embedding) must agree on DB, table names,
+semantic policy fingerprint and embedding deployment. Translation backfill may
+run on either host or a separate host. Each host needs valid local config and
+referenced profiles; the current resolver still expects full configuration
+even for independent commands. Only ingestion/disposal requires access to
+retained evidence. Never edit a running coordinator's config.
+
+### Bench02 measured performance settings (candidate for bounded new pilot)
+
+Merge only into existing [DEPLOYMENT]; do not duplicate sections.
+
+```ini
+[DEPLOYMENT]
+finish_workers = 4
+finish_materialize_workers = 2
+materialize_workers = 4
+shared_ocr_runtime = true
+shared_visual_runtime = true
+overlap_enrichment = true
+overlap_embeddings = false
+translation_workers = 8
+translation_rpm = 120
+translation_document_dedup = true
+translation_language_routing = provider
+embedding_workers = 12
+embedding_max_chunks = 0
+```
+
+Set `translation_characters_per_minute` to the approved allocation; 0 disables
+the application character ceiling. 4,000,000/min was a suggested candidate,
+not a verified entitlement. Set `translation_english_proof` to an approved
+local manifest (bench02 used `translation_proofs/bench01_english.json`).
+Leave it empty for true cold-start qualification. Exact matching only; never
+enable experimental local detection based on these reuse results.
+
+| Active file / section | Bench02 reference values |
+| --- | --- |
+| Batch JSON | workers=8; staging_min_free_gib=10; bounded shard and adaptive resource guard |
+| Visual evidence JSON | 300 DPI, rgb_filter0_zlib1 lossless PNG; all pages |
+| Visual execution JSON | workers=12, read_workers=1, rpm=120, tpm=1200000 |
+| Deployment YAML deferred_ocr | workers=8, approved 1500 RPM/IPM candidate |
+| Deployment YAML embedding | batch128, token cap24000, approved 30 RPM / 750000 TPM candidate |
+| INI POSTGRES | pool16 candidate; measure shared DB capacity |
+| INI DEPLOYMENT | ocr_read_workers=1; native_table_prepass=true and native_open_grid_body=true on new qualified destinations only |
+
+The actual native admission was at most six processes because two reader
+processes are reserved. Shared pools and quota pacing do not mean unlimited
+concurrency. Allocate provider quotas across hosts. Preserve exact renderer
+version (bench02 used PyMuPDF 1.28.2). Changes to extraction settings, visual
+prompt or semantic YAML may invalidate existing identities/caches.
+
+## 3. Installation and one-time initialization
+
+From the repository root, with the local approved virtual environment:
+
+```bash
 python -m pip install -r requirements.txt
 python -m pip check
 python -c "import pymupdf; print(pymupdf.VersionBind)"
-~~~
-
-For a new install, copy [config.ini.example](config.ini.example) to `config.ini`.
-For an existing install, **merge only missing settings**. Preserve credentials,
-approved policies, and existing table names. Never commit secrets.
-
-| File / section | Configure |
-| --- | --- |
-| `config.ini` — POSTGRES | Connection, schema, native_table, chunk_table |
-| PATHS / DEPLOYMENT | Input folder, receipt directory, profile references |
-| RETENTION | Approved evidence directory, renderer version, retention permissions |
-| GCP / Azure | Approved credentials, models and dimensions (even if embeddings disabled) |
-| [Deployment YAML](profiles/deployment_policy.example.yml) | Extraction, metadata, table continuity, chunking, summaries and quotas |
-| [Batch profile](profiles/retention_batch_example.json) | Document workers and maximum documents per run |
-
-Windows: use `profiles/retention_batch_example.json`. Linux: use the
-adaptive Linux profile if resource checks are supported. Start with a bounded
-pilot; ensure the maximum-document cap covers the assigned folder for a full run.
-Repeated capped runs revisit the same source prefix. Keep server source
-assignments disjoint. Use the exact approved renderer version throughout.
-
-## Size the assigned workload (read-only)
-
-~~~bash
+python production.py plan
 python production.py census
-~~~
-
-Reads PDF page counts and file sizes from the assigned source root or
-configured inventory. Counts DOCX separately, reports unreadable PDFs,
-and uses existing batch worker settings. Does not extract page contents,
-write a database, or call providers. Counts are for the assigned shard;
-unique/disjoint inventory entries are the upstream responsibility.
-For 10-day sizing, use actual PDF pages divided by 864000 seconds and
-include headroom, DOCX workload, provider quotas and storage constraints.
-Do not infer content quality or duplicate-document detection from this census.
-
-## 2. Initialize a NEW destination
-
-~~~bash
 python production.py preflight --before-init
 python production.py init --apply
 python production.py preflight
-~~~
+```
 
-DBA must install pgvector first. Preflight is read-only. Initialization creates
-the configured existing table families (OCR queue only when authorized).
-Already initialized? Skip init; use preflight. Never truncate tables to retry.
+DBA must install pgvector. Init creates configured table families; with
+translation disabled it additionally initializes pending translation tables.
+For existing initialized destinations skip init unless explicitly adding
+required staging/indexes; DBA review any index build on a large populated table.
+Use a new bounded, disjoint inventory or source folder and fresh dedicated
+evidence root for automatic cleanup. A capped directory scan revisits the
+same prefix; it is not an advancing queue.
 
-## 3. Run ingestion
+## 4. Start text ingestion with inline translation (recommended next bounded pilot)
 
-Use the following **only after release and provider approval**.
+Keep source/receipt/evidence roots disjoint. Confirm approval for temporary
+evidence cleanup after text completion, before vectors.
 
-Native capture only (no cloud inference):
+```ini
+[PIPELINE]
+enable_translation = true
+enable_embeddings = false
 
-~~~bash
-python -u production.py capture --apply
-~~~
+[DEPLOYMENT]
+authorized_translation = true
+overlap_embeddings = false
+```
 
-This produces a receipt path in the final JSON. Save that exact path.
-Resume capture with the same command and unchanged capture settings.
+```bash
+# Set this to your actual authorized operator/change reference; no invented policy ID.
+: "${DISPOSAL_REF:?Set authorized temporary evidence disposal reference}"
+set -o pipefail
+/usr/bin/time -p python -u production.py run --apply \
+  --dispose-after-text --disposal-policy-reference "$DISPOSAL_REF" \
+  2>&1 | tee ingestion_execution.log
+```
 
-Complete a successful capture without extracting the PDFs again:
+The disposal path runs at batch end, not during active extraction. It verifies
+all owners of each capture; a failed independent capture does not block other
+verified groups. No original source removal. Save the exact receipt path.
+Failure or incomplete capture can retain evidence; approved TTL and escalation
+remain mandatory. See [retention](docs/SOURCE_EVIDENCE_RETENTION.md).
 
-~~~bash
-python -u production.py finish --receipt "PATH_FROM_CAPTURE_OUTPUT.jsonl" --apply
-~~~
+## 5. Extract now, translate later (PDF-only deferred mode)
 
-Replace the placeholder with the actual receipt path inside the configured
-receipt directory. For one document, add `--doc-id FULL_64_CHARACTER_ID`.
-Successful OCR and visual results can be reused; an interrupted provider
-response not yet committed can require a repeated call. Required OCR,
-translation and selected visual LLM processing must be authorized.
-For translation throughput, [DEPLOYMENT] translation_workers defaults to 1;
-increase within the approved per-coordinator translation_rpm and character
-quota. All workers share request pacing; allocate quota across servers. In the
-current release, a selected visual failure blocks that document's publication.
-Native evidence and earlier publications remain intact.
+On the extraction host:
 
-New input, one command (capture + finish):
+```ini
+[PIPELINE]
+enable_translation = false
+enable_embeddings = false
 
-~~~bash
+[DEPLOYMENT]
+authorized_translation = false
+overlap_embeddings = false
+```
+
+```bash
+python production.py init --apply  # required once for deferred staging
+python production.py preflight
 python -u production.py run --apply
-~~~
+python production.py status
+```
 
-Use this only after the staged path is qualified. Keep automatic embeddings
-off until retrieval quality is accepted. The optional future metadata/summary
-backfill is not part of this command yet.
+Stores source-bound prepared native/OCR text in `<chunk_table>_trans_rows`
+with a companion `<chunk_table>_trans_docs` pending manifest. Model observations
+use model_text, not native_text. The final English chunk table remains unchanged.
+Do not use --dispose-after-text or --dispose-evidence in this mode. Only admit
+as much temporary evidence as can be translated and cleaned up before expiry.
 
-## 4. Monitor and recover
+On the translation host, with the same retrieval profile and source identity:
 
-~~~bash
+```ini
+[PIPELINE]
+enable_translation = true
+enable_embeddings = false
+
+[DEPLOYMENT]
+authorized_translation = true
+overlap_embeddings = false
+```
+
+```bash
+python -u production.py translate --apply
+python production.py status
+# After investigating terminal failures only:
+python -u production.py translate --apply --retry-failed
+```
+
+Bounded by materialize_max_docs, with finish_materialize_workers concurrent
+documents sharing translation_workers network threads and quotas. Successful
+promotion writes the final English document and removes pending rows atomically.
+Failures retain pending text. No PDF rendering or OCR is repeated. Finite run,
+repeat for new pending work; no auto-polling translator yet.
+
+After English promotion, stop readers on the extraction host and use the
+original complete capture receipt for cleanup (see section 7). The extraction
+host may retain enable_translation=false for this standalone disposal command.
+
+## 6. Independent fast embeddings
+
+On the embedding host, target the same final retrieval table/profile.
+
+```ini
+[PIPELINE]
+enable_translation = true
+enable_embeddings = true
+
+[DEPLOYMENT]
+authorized_embedding = true
+overlap_embeddings = false
+embedding_workers = 12
+embedding_max_chunks = 0
+```
+
+```bash
+python production.py embed-preview
+python -u production.py embed --apply --watch 15
+```
+
+Watch polls committed NULL vectors every 15 seconds between discovery passes;
+workers keep running when temporarily idle. One watch coordinator per job;
+shared provider quota and bounded worker count. It never sees staged native
+text. A signal stops the watch; its exit is not full coverage certification.
+For a finite run, or after stopping watch and fixing a terminal failure:
+
+```bash
+python -u production.py embed --apply --rescan-source
+python -u production.py embed --apply --retry-failed --rescan-source
+```
+
+Do not run finite/rescan/retry against the same job while watch is active.
+See [fast embedding operations](docs/FAST_EMBEDDINGS.md).
+
+## 7. Recovery and temporary evidence disposal
+
+Do not rerun bench02 or regenerate its English proof. Recover only the failed
+document from its original receipt and retained evidence while still authorized.
+Use full document ID (not the log prefix) and unchanged capture settings.
+Enable translation for scoped finish; disable inline embeddings if desired.
+
+```bash
+# Set RECEIPT to the exact original JSONL and DOC_ID to its full verified ID.
+python production.py visual-probe --doc-id "$DOC_ID" --page 2529 --targeted-recovery
+python production.py visual-probe --doc-id "$DOC_ID" --page 2529 --targeted-recovery --apply
+python -u production.py finish --receipt "$RECEIPT" --doc-id "$DOC_ID" --apply
+```
+
+First command is read-only; second makes at most one provider attempt.
+Successful cache entries are reusable; an empty/invalid observation remains
+a failure. Private page 2529 has not been live-qualified.
+
+After complete receipt reconciliation, with all evidence readers stopped,
+approved text-completion disposal can be run separately for an isolated root:
+
+```bash
+: "${DISPOSAL_REF:?Set authorized temporary evidence disposal reference}"
+python production.py dispose-text --apply --receipt "$RECEIPT" \
+  --confirm-no-active-readers --disposal-policy-reference "$DISPOSAL_REF"
+```
+
+Partial outcomes retain unresolved groups; repeat with the same receipt,
+root and reference after resolving failures. Never use broad rm -rf.
+For an interrupted original vector-gated disposal use `dispose-resume`
+with the same flags/reference and original receipt, not dispose-text.
+For vector-aware per-document reconciliation use
+`python production.py completion-audit --receipt "$RECEIPT" --doc-id "$DOC_ID"`.
+Neither mechanical audit nor unlink establishes upstream purge eligibility,
+semantic accuracy or secure erasure across backups.
+
+## 8. Monitoring and release gates
+
+```bash
 python production.py status
 python production.py ocr-status
-~~~
+grep -E 'finish doc=.*stage=.*code=|visual_metrics=|translation doc=|stage_gate=' ingestion_execution.log
+```
 
-`status` reports native/retrieval manifest counts and OCR statuses for the
-configured current native/OCR versions. A null section means its manifest or
-queue has not been initialized. Retrieval counts are stored publication counts,
-not a guarantee of current source freshness or full visual coverage.
-If `profile_matches` is false, stop: the configured retrieval profile differs
-from existing rows. Do not overwrite the table or blindly change the YAML.
+Use final exit code, wall time, distinct expected documents, chunk/source
+reconciliation, failures, pending translation counts, current vector coverage,
+disk high-water mark and disposal receipts. Counts alone are not quality
+certification. Preserve source/native text, scientific numbers, tables,
+OCR and visual observations. No lowering quality to meet throughput.
 
-Use the failed document ID from the log for a targeted retry:
+Remaining gates: private page2529 recovery, visual numeric corrective-call
+amplification, cold-start translation cost/accuracy, failed evidence expiry,
+all persistence/backup routes, independent sustained server throughput.
+Full 656k/1.3M rollout is not qualified. No original PDF deletion by this tool.
 
-~~~bash
-python -u production.py finish --receipt "PATH_FROM_CAPTURE_OUTPUT.jsonl" --doc-id FULL_64_CHARACTER_ID --apply
-~~~
+## Reference documentation
 
-For the specific retained-page boundary error, preview then explicitly requeue
-only locally verified crops (no cloud requests):
-
-~~~bash
-python production.py ocr-recover-crops --doc-id FULL_64_CHARACTER_ID
-python production.py ocr-recover-crops --doc-id FULL_64_CHARACTER_ID --apply
-~~~
-
-If any crop cannot be verified, none in that selected batch are requeued.
-After review and provider approval, normal scoped ocr-run processes the
-requeued jobs. Fix other failure causes before retrying. Do not reset
-successful jobs or retry terminal failures indiscriminately. Logs are named after the configured chunk table:
-`logs/<chunk_table>.log`, JSONL and per-process worker files.
-
-For visual model diagnostics, use the existing selected-page inventory and
-a single-page probe. Neither command re-extracts PDFs or publishes chunks.
-
-~~~bash
-python production.py visual-plan
-python production.py visual-probe --doc-id FULL_64_CHARACTER_ID
-python production.py visual-probe --doc-id FULL_64_CHARACTER_ID --apply
-~~~
-
-The first two are read-only. The third requires approved Azure configuration,
-makes at most one provider attempt and saves a reusable normal visual cache
-result if validated. Add --page N to choose a specific selected physical page.
-A successful probe is not semantic certification. Do not run full finish
-until its failure reason and release gates are resolved.
-
-Linux background execution (only on a qualified release):
-
-~~~bash
-RUN_DIR="logs/run-$(date -u +%Y%m%dT%H%M%S)-$"
-mkdir -m 700 "$RUN_DIR"
-nohup bash -c '
-  start=$(date +%s)
-  .venv/bin/python -u production.py run --apply
-  rc=$?
-  printf "exit_code=%s\nelapsed_seconds=%s\n" "$rc" "$(($(date +%s)-start))" > "$1/result.txt"
-  exit "$rc"
-' _ "$RUN_DIR" > "$RUN_DIR/console.log" 2>&1 </dev/null &
-echo $! > "$RUN_DIR/pid"
-echo "$RUN_DIR"
-tail -f "$RUN_DIR/console.log"
-~~~
-
-Monitor the above timed background run (restore RUN_DIR to the actual printed path after reconnecting):
-
-~~~bash
-ps -p "$(cat "$RUN_DIR/pid")" -o pid,etime,stat,cmd
-tail -f "$RUN_DIR/console.log"
-watch -n 60 '.venv/bin/python production.py status'
-watch -n 10 'free -h; df -h evidence; uptime'
-grep -E 'admission_limit|CPU_PRESSURE|MEMORY_PRESSURE|RECOVERED|HEALTHY' "$RUN_DIR/console.log"
-cat "$RUN_DIR/result.txt"   # after normal command return
-~~~
-
-For an existing simple /usr/bin/time -p background run launched previously
-with logs/full_pilot_run.log and logs/full_pilot_run.pid, do NOT launch another job:
-
-~~~bash
-ps -p "$(cat logs/full_pilot_run.pid)" -o pid,etime,stat,cmd
-tail -n 100 logs/full_pilot_run.log
-grep -E '^(real|user|sys) ' logs/full_pilot_run.log
-python production.py status
-df -h evidence
-free -h
-~~~
-
-The real value is command wall seconds, not native-only elapsed_seconds.
-The older wrapper does not persist exit status. Check final retrieval and
-embedding coverage, errors and process outcome. Status is cumulative:
-record pre-run baseline; new native/materialized/fully embedded docs per
-minute = (current respective count - baseline) * 60 / elapsed seconds.
-New pages/sec = (current native pages - baseline pages) / elapsed seconds.
-Fully embedded documents require per-document vector reconciliation; chunk
-counts alone are insufficient. ETA is only a projection. Avoid frequent
-full payload scans on large tables. Ctrl-C on tail/watch stops the viewer.
-
-Adaptive Linux profile: CPU >=92% reduces native admission, memory <=5 GiB
-available or cgroup >=20 GiB pauses; recovery needs CPU <=80%, available RAM
->=8 GiB and detected cgroup <=17 GiB for 30 seconds. Polls during admission
-every 5 seconds; 600 seconds continuous pause aborts further admissions.
-Active work drains; this is not hard memory enforcement. Disk floor is
-preflight-only; no automatic OOM/reboot restart. Check actual profile.
-Do not remove evidence during active work. If staging is unapproved or
-storage approaches floor, arrange controlled stop with operator.
-
-Use only one active coordinator per server and never change its configuration while running. A missing result.txt is not proof of completion. Use status for stored counts, and the final embedding coverage result for vector completion. See the [server runbook](docs/SERVER_PILOT_RUNBOOK.md) for monitoring and shard gates. See [production reference](docs/PRODUCTION_REFERENCE.md)
-for OS resource protection and advanced diagnostics.
-
-## Real-corpus qualification (public test PDFs only)
-
-~~~bash
-python tests/online_public_regulatory_benchmark.py --documents 100 --min-pages 100 --max-pages 0 --workers 4 --process-pool --production-tables --batch-size 16 --report public_corpus_report.json
-~~~
-
-Full distinct originals, no cloud inference or PostgreSQL writes. The report
-separates download time from extraction wall time, successful native
-pages/sec, complete documents/min, latency percentiles, memory and table
-coverage indicators. It fails if fewer than 100 originals are available or
-any document is incomplete or has a page error. This is native-only,
-not a 10-day SLA or semantic-accuracy certification. The same command runs
-in the public benchmark GitHub workflow; source download failures are
-reported, not replaced by duplicate copies or sampled pages.
-
-## Native table detection acceleration (opt-in qualification)
-
-The complete 100-PDF A/B benchmark processed 80,312 pages in both modes,
-with exact native page/TOC output parity: 26.046 vs 94.172 pages/sec.
-These are native parser rates only. The default remains the existing parser.
-
-For a **new isolated validation destination** (not an existing captured
-corpus), merge this setting into your existing config.ini:
-
-~~~ini
-[DEPLOYMENT]
-native_table_prepass = true
-~~~
-
-The fast path is qualified for pdfplumber 0.11.10 / pdfminer.six 20260107.
-Other versions, positive table detections and prepass exceptions use the
-original detector. Check `python production.py plan` for requested mode,
-qualified runtime and native fingerprint. Capture receipts report
-`native_table_prepass_counts` for newly processed pages. This option
-changes the native extraction fingerprint deliberately; switching it on
-against an existing destination can invalidate checkpoints and recapture
-documents. Keep it false for existing captured data; do not toggle it
-mid-run. No change to retrieval policy identity from the INI switch.
-The known complex-table reconstruction issue remains open.
-
-## Partially bordered table body preservation (opt-in qualification)
-
-For NEW isolated validation destinations only, merge [DEPLOYMENT]
-`native_open_grid_body = true`. This changes native extraction identity;
-keep it false on existing captured data. The recovery requires a single
-valid shallow header and continuous original vertical column rules; it
-preserves source-aligned physical cells and geometric boundaries separately
-in the existing page element JSON. The original header grid and native
-text are unchanged. Physical lines are NOT logical records and are not
-used for logical table continuation, row counts or automatic summaries.
-Ambiguous candidates remain in the original extraction output. This
-option is a fidelity qualification step, not a complete HTS table fix.
-
-To make recovered bodies searchable, use a **new isolated retrieval policy**
-with `chunking.physical_table_body_mode: lines` (default none), alongside
-`boundary_mode: semantic_v2` and `table_row_mode: rows`. This is a separate
-retrieval profile identity. Physical-layout chunks have an explicit logical
-row warning, source page/element, body and header hashes, column boundaries
-and physical line indices in existing chunk_metadata. They do not participate
-in logical-table linking, table summaries, short-chunk packing or overlap.
-The original page text and grids stay unchanged. Do not treat the resulting
-physical lines as verified tariff records. Existing retrieval policies remain
-unchanged.
-
-## Real retained-capture qualification (CI only)
-
-The dedicated `real-capture-db.yml` workflow tests eight whole public PDFs
-(6,353 pages) with actual 300-DPI retained evidence and disposable PostgreSQL,
-then read-only OCR discovery and native-only source-language chunk publication.
-It is intentionally not a production English retrieval or embedding test.
-Reports separate download/capture/materialization wall time and worker-stage
-totals, disk/DB bytes and verified page/chunk coverage. No user database or
-paid provider is used. Do not run this CI-only harness against production.
-
-## Worker tuning
-
-Use independent limits by feature, not one worker count for everything.
-
-| Stage | Existing setting |
-| --- | --- |
-| Native text + tables | Batch JSON: workers |
-| Concurrent documents during finish | INI DEPLOYMENT: finish_workers (1..8, default 1) |
-| OCR network | YAML deferred_ocr.workers |
-| OCR retained-page readers | INI DEPLOYMENT: ocr_read_workers |
-| Visual network and readers | Visual execution JSON: workers, read_workers |
-| Translation | INI DEPLOYMENT: translation_workers, translation_rpm |
-| Standalone materialization | INI DEPLOYMENT: materialize_workers |
-| Finish-stage materialization | INI DEPLOYMENT: finish_materialize_workers (default 1) |
-| Share visual executor across finish documents | INI DEPLOYMENT: shared_visual_runtime (default false) |
-| Embeddings | INI DEPLOYMENT: embedding_workers |
-| Optional LLM enrichment | One-document pilot; no independent worker pool yet |
-
-Different documents can overlap OCR, visual interpretation and publication.
-The optional shared_visual_runtime=true uses one global visual reader pool,
-network pool and quota across admitted documents. The optional
-finish_materialize_workers=2 overlaps full-document materialization; the
-shared translator's request slots and RPM remain aggregate. Both options
-default to the prior conservative scheduling; qualification is pending.
-Native overlap reserves both reader process budgets when finish_workers > 1.
-With the PostgreSQL pool enabled, parallel finish requires at least
-OCR workers + 2 * finish_materialize_workers + 1 connections in the
-coordinator process. This is not a fleet budget. Concurrent materialization
-holds more full-document state; measure memory before increasing.
-Do not increase configured provider RPM/TPM without an approved allocation.
-Operational settings do not alter source/retrieval/cache identities.
-
-For measured contention, inspect the new timing logs after deployment:
-
-~~~bash
-grep -E 'stage_gate=|visual_metrics=|materialize doc=|translation doc=' logs/full_pilot_run.log
-~~~
-
-The existing receipts already record native and retained-evidence timing
-components. See the [runbook's completed-run timing audit](docs/SERVER_PILOT_RUNBOOK.md).
-Worker-second sums are not wall time. No new workload is needed to audit
-the completed pilot. Automatic cleanup and selective rendering remain
-mandatory source-contract gates; no unrestricted bulk rollout.
-
-## 5. Optional enrichment — independent pilot
-
-For an already-published PDF, merge [ENRICHMENT] from config.ini.example.
-Enable metadata and/or table_summaries explicitly. Use an approved Azure
-structured-response deployment and exclusive quota allocation.
-
-~~~bash
-python production.py enrich-preview --doc-id FULL_64_CHARACTER_ID
-python production.py enrich --doc-id FULL_64_CHARACTER_ID --apply
-~~~
-
-Preview is read-only. Apply performs bounded paid requests after qualification.
-Exact-quote title candidates and qualitative table descriptions go into
-chunk_metadata.optional_enrichment, labeled REVIEW_REQUIRED. Source text,
-canonical metadata, row counts and vectors are unchanged. Mixed/oversized
-groups are deferred. Identical committed requests skip on replay.
-Do not run concurrently with another visual coordinator on the same quota.
-Chart backfill, full introduction and corpus scheduling are still pending.
-JSONB descriptions are not automatically embedded.
-
-## 6. Embeddings — separate and optional
-
-After retrieval quality and provider quotas are approved:
-
-~~~bash
-python production.py embed-preview
-python -u production.py embed --apply --rescan-source
-~~~
-
-`embed-preview` is read-only. Set the actual embedding dimensions and limits
-before running; `embedding_max_chunks=0` means the full configured target.
-Do not change shared quota settings while workers run. Reuse existing vectors.
-See [embedding operations](docs/FAST_EMBEDDINGS.md) for legacy/distributed details.
-
-## Visual retrieval quality and evidence audit
-
-Images without readable text, micrographs, diagrams and charts still require
-useful source-linked textual descriptions. V3 constrained recovery is not
-a complete visual quality guarantee. Native/OCR numeric labels must remain
-distinct from unverified interpretation; do not invent plot measurements.
-See [visual quality and read-only persistence audit](docs/VISUAL_QUALITY_AND_TEXT_ONLY_AUDIT.md)
-for the bounded pilot audit, source-quality gates and lifecycle work.
-No cleanup command exists yet; database JSONB may conditionally contain
-vector preview PNGs, so deleting filesystem evidence alone is insufficient.
-
-## What is configurable?
-
-| Feature | Where / status |
-| --- | --- |
-| Document metadata rules | YAML `metadata.document`; per-field enabled/required, scope and regex |
-| Table continuity | YAML `chunking.table_continuation`; conservative, source rows retained |
-| Table summaries | YAML `chunking.table_summary_mode`; none/structural/extractive; not narrative |
-| OCR / translation / visual LLM / embedding | INI DEPLOYMENT authorization flags and existing provider profiles |
-| Optional LLM title / table summaries | Experimental INI ENRICHMENT; one-document preview/apply |
-| Chart backfill and complete introduction | Pending |
-
-Changing metadata or chunking policy can change the retrieval profile identity.
-Preserve the policy used by existing tables until an approved migration/backfill
-exists. Never treat model observations or a successful OCR request as proof of
-correct source facts. Keep permitted text and approved derived search/audit data. Images, source copies and other non-text evidence are temporary only, subject to approved TTL and verified disposal; do not retain them as an archive or postpone cleanup until bulk ingestion. Do not purge originals based on local capture alone. The tested release does not implement automatic cleanup. See [source handshake](docs/SOURCE_EVIDENCE_RETENTION.md).
-
-[Release status and handoff](docs/PIPELINE_PROJECT_STATE.md) ·
-[Full production reference](docs/PRODUCTION_REFERENCE.md) ·
-[SmartHub / metadata](docs/LINUX_FLEET_SMARTHUB.md) ·
-[Legacy README](README_LEGACY.md)
+- [Current engineering checkpoint / benchmark history](docs/PIPELINE_PROJECT_STATE.md)
+- [Server runbook](docs/SERVER_PILOT_RUNBOOK.md)
+- [Source evidence retention](docs/SOURCE_EVIDENCE_RETENTION.md)
+- [Visual quality / text-only persistence audit](docs/VISUAL_QUALITY_AND_TEXT_ONLY_AUDIT.md)
+- [Full production reference](docs/PRODUCTION_REFERENCE.md)
+- [Native extraction and semantic architecture](docs/native_throughput_semantic_v2.md)
+- [Fast embeddings](docs/FAST_EMBEDDINGS.md)
+- [Earlier detailed README (historical)](https://github.com/dhanumjayasaggurthi/chunk_vectors/blob/9012ca9e4a90808e3ad9acca5b7c8307ca021d31/README.md) — advanced public qualification and native table tuning
+- [Legacy README](README_LEGACY.md) — not current production commands

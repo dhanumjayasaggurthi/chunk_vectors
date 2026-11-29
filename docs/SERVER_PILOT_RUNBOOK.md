@@ -1,8 +1,37 @@
 # Server pilot and rollout runbook
 
-> **Current milestone:** Six documents / 98 pages / 304 valid 1536-dimension vectors reconciled. Do not repeat setup or those six documents. [Text-only source handshake](SOURCE_EVIDENCE_RETENTION.md) is mandatory; existing image evidence is temporary staging only and automatic disposal is NOT implemented. Current next task is lifecycle qualification before expanding real-source workload.
+## Current operational entry point (2026-11-29)
 
-Application baseline: tested commit `a86ec54e012b640544e7abb39f56dadcf7f2e00c` (internal SCM imports may have different commit IDs). This runbook and templates do not change that application. Check [living state](PIPELINE_PROJECT_STATE.md) first for the latest results and release blockers. The server is not accessible from the assistant; the operator executes commands and shares sanitized aggregate output.
+Use the [current README](../README.md) for configuration, initialization,
+deferred translation, independent embedding watch, targeted recovery and
+disposal commands. [Current project state](PIPELINE_PROJECT_STATE.md)
+is authoritative for actual benchmark and CI results.
+
+Bench02: 13/13 verified captures, 12/13 English publications, 49,052/49,052
+vectors, 46m12s wall. Page2529 remains failed; evidence retained. Do not rerun
+the full batch or initialize new tables for recovery. Use its original receipt.
+Deferred PDF translation integration passed at 9012ca9; finite backfill only.
+Text disposal and embedding watch are implemented; automatic failed-job expiry,
+cold-start routing and full-fleet qualification remain open.
+
+### Long-running processes
+
+Use a separate checkout/config per coordinator and approved service manager.
+For a bounded foreground run use the exact README command. For background
+execution use the wrapper in the historical section below, replacing the
+inner command with the selected qualified mode (including disposal flags
+if approved). Preserve exit code, wall seconds, receipt and logs. Stop watch
+before finite embedding retries. No concurrent readers during disposal.
+
+---
+
+## Historical pilot detail (not current deployment instructions)
+
+The following preserves prior diagnostics, setup and measurements. Older
+claims about missing automatic disposal, worker defaults, six-document
+milestones, sequential embedding and next-shard order are superseded by the
+README/current project state. Do not execute historical commands without
+checking the current mode and retention requirements.
 
 ## 1. New server setup
 
