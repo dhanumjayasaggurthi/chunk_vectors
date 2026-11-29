@@ -162,14 +162,19 @@ def resolve_configuration(path="config.ini"):
         vision=(model,execution)
     translation=None
     if dep.getboolean("authorized_translation",fallback=False):
-        from translation_stage import production_settings
+        from translation_stage import production_settings,load_english_proof,translation_fingerprint
+        proof=dep.get("translation_english_proof","").strip()
         translation=production_settings({
             "model":dep.get("translation_model","nmt"),
             "rpm":dep.getint("translation_rpm",30),
             "workers":dep.getint("translation_workers",1),
             "max_chars":dep.getint("translation_max_chars",5000),
             "timeout_seconds":dep.getint("translation_timeout_seconds",60),
-            "attempts":dep.getint("translation_attempts",3)})
+            "attempts":dep.getint("translation_attempts",3),
+            **({"english_proof":str(Path(proof).resolve(strict=True))} if proof else {})})
+        if proof:
+            load_english_proof(translation["english_proof"],translation_fingerprint(
+                provider="google-translate-v2",model=translation["model"],glossary_version="en-auto-source-v1"))
     from optional_enrichment import settings as optional_settings
     optional=optional_settings(cfg["ENRICHMENT"] if cfg.has_section("ENRICHMENT") else cfg["DEFAULT"])
     overlap=dep.getboolean("overlap_enrichment",fallback=False)
@@ -209,7 +214,14 @@ def plan(d):
             "finish_materialize_workers":d["limits"].get("finish_materialize_workers",1),
             "shared_visual_runtime":d["limits"].get("shared_visual_runtime",False),
             "shared_ocr_runtime":d["limits"].get("shared_ocr_runtime",False),
-            "overlap_embeddings":d["limits"].get("overlap_embeddings",False),"writes":False,
+            "overlap_embeddings":d["limits"].get("overlap_embeddings",False),
+            "translation_rpm":d["translation"]["rpm"] if d.get("translation") else None,
+            "translation_workers":d["translation"]["workers"] if d.get("translation") else None,
+            "translation_english_proof_enabled":bool(d.get("translation",{} ) and d["translation"].get("english_proof")),
+            "visual_rpm":d["visual_llm"][1]["rpm"] if d.get("visual_llm") else None,
+            "visual_tpm":d["visual_llm"][1]["tpm"] if d.get("visual_llm") else None,
+            "visual_workers":d["visual_llm"][1]["workers"] if d.get("visual_llm") else None,
+            "writes":False,
             "cloud_calls":False}
 
 
