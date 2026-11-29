@@ -74,6 +74,8 @@ translation_workers = 1
 translation_max_chars = 30000
 translation_timeout_seconds = 60
 translation_attempts = 3
+; Optional approved hash-only manifest from translation_audit.py; leave empty for cold qualification.
+translation_english_proof =
 
 [RETENTION]
 root = /approved/evidence
