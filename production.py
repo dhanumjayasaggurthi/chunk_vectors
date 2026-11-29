@@ -786,27 +786,39 @@ def embedding_completion(d, result):
     from db import get_conn
     from reuse_materialize import identifiers
     q=d["retrieval"]
-    table=identifiers(q)["table"]
+    names=identifiers(q)
     conn=get_conn()
     try:
         with conn.cursor() as cur:
             cur.execute("SET TRANSACTION READ ONLY")
-            cur.execute(f"""SELECT count(*),
-                    count(*) FILTER (WHERE chunk_vector IS NULL),
-                    count(*) FILTER (WHERE profile_hash IS DISTINCT FROM %s)
-                    FROM {table}""",(q["_fingerprint"],))
-            total,missing,foreign=cur.fetchone()
+            # One statement/snapshot reconciles actual per-document rows
+            # against the atomic publication manifest, as well as vectors.
+            cur.execute(f"""WITH per_doc AS (
+                    SELECT doc_id,count(*) AS total,
+                        count(*) FILTER (WHERE chunk_vector IS NULL) AS missing,
+                        count(*) FILTER (WHERE profile_hash IS DISTINCT FROM %s) AS foreign_count
+                    FROM {names['table']} GROUP BY doc_id
+                )
+                SELECT COALESCE(sum(p.total),0),COALESCE(sum(p.missing),0),
+                    COALESCE(sum(p.foreign_count),0),count(p.doc_id),
+                    count(*) FILTER (WHERE p.doc_id IS NULL OR s.doc_id IS NULL
+                         OR p.total IS DISTINCT FROM s.chunk_count
+                         OR s.profile_hash IS DISTINCT FROM %s)
+                FROM per_doc p FULL OUTER JOIN {names['status']} s USING (doc_id)""",
+                (q["_fingerprint"],q["_fingerprint"]))
+            total,missing,foreign,documents,mismatch=map(int,cur.fetchone())
     finally:
         conn.rollback()
         conn.close()
-    complete=(total>0 and missing==0 and foreign==0
+    complete=(total>0 and missing==0 and foreign==0 and mismatch==0
               and result.get("publication_streaming",{}).get("final_scan",True) is True
               and result.get("discovery_done") is True
               and not any(n for state,n in result["states"].items()
                           if state not in ("SUCCESS","SKIPPED")))
     return {"scope":"configured_retrieval_table","chunks":total,
             "embedded_chunks":total-missing,"missing_vectors":missing,
-            "foreign_profile_chunks":foreign,"complete":complete}
+            "foreign_profile_chunks":foreign,"documents":documents,
+            "publication_mismatch_documents":mismatch,"complete":complete}
 
 
 def run_embeddings(d, *, dry_run=False, retry_failed=False, rescan_source=False,publication_feed=None):
