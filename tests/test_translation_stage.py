@@ -166,6 +166,37 @@ class TestTranslationUnit(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"provider identity"):
                 GoogleTranslation("unused",{**cfg,"english_proof":str(path)},session=session)
 
+    def test_document_dedup_preserves_all_rows_and_exact_inputs(self):
+        import json
+        from unittest.mock import Mock
+        from translation_stage import GoogleTranslation
+        cfg={"model":"nmt","rpm":10000,"max_chars":100,"timeout_seconds":60,"attempts":1}
+        session=Mock()
+        seen=[]
+        def post(url,*,json,timeout):
+            values=json["q"]
+            seen.extend(values)
+            self.assertLessEqual(sum(map(len,values)),100)
+            self.assertLessEqual(len(values),64)
+            response=Mock(status_code=200)
+            response.json.return_value={"data":{"translations":[
+                {"detectedSourceLanguage":"en","translatedText":v} for v in values]}}
+            return response
+        session.post.side_effect=post
+        translator=GoogleTranslation("unused",{**cfg,"document_dedup":True},session=session)
+        self.assertNotEqual(translator.identity,GoogleTranslation("unused",cfg).identity)
+        inputs=["A"*60,"B"*50,"A"*60,"A"*59+"b"]+["same"]*130
+        rows=[("id"+str(i),"doc","profile",i,"source","file.pdf",value,value,1,1,"","[]","{}","{}","[]","{}")
+              for i,value in enumerate(inputs)]
+        profile={"output":{"text_contract":"english_v1"},"chunking":{"tokenizer":"cl100k_base"},
+                 "embedding":{"input_fields":["chunk_text"]}}
+        result=translator.apply_rows(rows,profile,{})
+        self.assertEqual(seen,list(dict.fromkeys(inputs)))
+        self.assertEqual([r[:13] for r in result],[r[:13] for r in rows])
+        self.assertEqual([json.loads(r[13])["translation"]["source_text_sha256"] for r in result],
+                         [hashlib.sha256(v.encode()).hexdigest() for v in inputs])
+        self.assertEqual([r[3] for r in result],list(range(len(rows))))
+
     def test_translation_batches_deduplicate_exact_inputs_and_preserve_occurrences(self):
         from translation_stage import GoogleTranslation
         cfg={"model":"nmt","rpm":10000,"max_chars":100,"timeout_seconds":60,"attempts":1}
