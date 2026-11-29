@@ -44,8 +44,9 @@ class TestEmbeddingRecovery(TestCase):
         with mock.patch.object(runtime,"discover_document",side_effect=scoped), \
              mock.patch.object(runtime,"discover") as sweep, \
              mock.patch.object(runtime,"txn") as txn:
+            drained=threading.Event()
             worker=threading.Thread(target=runtime.discover_publications,
-                                    args=({"job":"test"},stop,feed))
+                                    args=({"job":"test","scoped_discovery_drained":drained},stop,feed))
             worker.start()
             try:
                 feed.notify("first")
@@ -58,7 +59,8 @@ class TestEmbeddingRecovery(TestCase):
             self.assertFalse(worker.is_alive())
         self.assertEqual(seen,["first","second"])
         sweep.assert_not_called()
-        self.assertIn("discovery_done=true",txn.call_args.args[0])
+        self.assertTrue(drained.is_set())
+        txn.assert_not_called()
 
     def test_one_poison_row_does_not_block_neighbors(self):
         cfg={"attempts":2,"quota":"test"}
