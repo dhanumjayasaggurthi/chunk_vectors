@@ -16,6 +16,50 @@ runtime=importlib.import_module("fast_embedding_runtime")
 
 
 class TestEmbeddingRecovery(TestCase):
+    def test_publication_feed_is_bounded_and_final_scan_recovers_missed_hints(self):
+        feed=runtime.PublicationFeed(capacity=1)
+        feed.notify("first")
+        feed.notify("overflow")
+        feed.finish(final_scan=True)
+        with mock.patch.object(runtime,"discover_document") as scoped, \
+             mock.patch.object(runtime,"discover") as sweep, \
+             mock.patch.object(runtime,"txn") as txn:
+            stop=threading.Event()
+            runtime.discover_publications({"job":"test"},stop,feed)
+        scoped.assert_called_once_with({"job":"test"},stop,"first")
+        sweep.assert_called_once_with({"job":"test"},stop,None)
+        txn.assert_not_called()
+        self.assertEqual((feed.notified,feed.deferred),(1,1))
+        with self.assertRaises(RuntimeError):
+            feed.notify("too-late")
+
+    def test_publication_discovery_waits_for_more_documents_and_drains_incomplete_run(self):
+        feed=runtime.PublicationFeed(capacity=2)
+        first=threading.Event()
+        seen=[]
+        def scoped(c,stop,doc):
+            seen.append(doc)
+            first.set()
+        stop=threading.Event()
+        with mock.patch.object(runtime,"discover_document",side_effect=scoped), \
+             mock.patch.object(runtime,"discover") as sweep, \
+             mock.patch.object(runtime,"txn") as txn:
+            worker=threading.Thread(target=runtime.discover_publications,
+                                    args=({"job":"test"},stop,feed))
+            worker.start()
+            try:
+                feed.notify("first")
+                self.assertTrue(first.wait(3))
+                self.assertTrue(worker.is_alive())
+                feed.notify("second")
+            finally:
+                feed.finish(final_scan=False)
+                worker.join(3)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(seen,["first","second"])
+        sweep.assert_not_called()
+        self.assertIn("discovery_done=true",txn.call_args.args[0])
+
     def test_one_poison_row_does_not_block_neighbors(self):
         cfg={"attempts":2,"quota":"test"}
         items=[("ok1","hello","digest",2),("bad","bad text","digest",2),
