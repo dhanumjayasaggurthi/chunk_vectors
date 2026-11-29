@@ -458,6 +458,53 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual(finalize_run_embeddings({"enable_embeddings":True},result),1)
             self.assertFalse(result["embedding_after_partial_publication"])
 
+    def test_streaming_embeddings_start_before_intake_finishes_and_do_not_restart(self):
+        import threading
+        from production import run_with_streaming_embeddings,finalize_run_embeddings
+        started=threading.Event()
+        observed=threading.Event()
+        d={"enable_embeddings":True,"overlap_enrichment":True}
+        def embed(d,*,rescan_source,publication_feed):
+            self.assertTrue(rescan_source)
+            started.set()
+            self.assertEqual(publication_feed.queue.get(timeout=3),"committed")
+            self.assertFalse(publication_feed.closed.is_set())
+            observed.set()
+            self.assertTrue(publication_feed.closed.wait(3))
+            self.assertTrue(publication_feed.final_scan)
+            return {"coverage":{"complete":True}}
+        def intake(d,receipt,*,overlap,finish,published):
+            self.assertTrue(started.wait(3))
+            published("committed")
+            self.assertTrue(observed.wait(3))
+            return {"retrieval":{"SUCCESS":1},"all_local_capture_verified":True,
+                    "outcomes":{"LOCAL_CAPTURE_VERIFIED":1}}
+        with patch("production.run_embeddings",side_effect=embed) as runner, \
+             patch("production.run_capture_and_finish",side_effect=intake):
+            result=run_with_streaming_embeddings(d,"unused")
+            self.assertEqual(finalize_run_embeddings(d,result),0)
+            runner.assert_called_once()
+
+    def test_streaming_embeddings_cannot_certify_incomplete_intake_or_provider_error(self):
+        from production import run_with_streaming_embeddings,finalize_run_embeddings
+        d={"enable_embeddings":True,"overlap_enrichment":False}
+        for complete in (False,True):
+            with self.subTest(complete=complete):
+                def embed(d,*,rescan_source,publication_feed):
+                    self.assertTrue(publication_feed.closed.wait(3))
+                    self.assertEqual(publication_feed.final_scan,complete)
+                    if complete:
+                        raise RuntimeError("mock provider error")
+                    return {"coverage":{"complete":False}}
+                report={"retrieval":{"SUCCESS":1},"all_local_capture_verified":complete,
+                        "outcomes":{"LOCAL_CAPTURE_VERIFIED":1}}
+                with patch("production.run_embeddings",side_effect=embed) as runner, \
+                     patch("production.run_capture_and_finish",return_value=report):
+                    result=run_with_streaming_embeddings(d,"unused")
+                    self.assertEqual(finalize_run_embeddings(d,result),1)
+                    self.assertFalse(result["embedding"]["coverage"]["complete"])
+                    runner.assert_called_once()
+
     def test_embedding_switch_is_independent(self):
         with tempfile.TemporaryDirectory() as tmp:
             path,c=fixture(Path(tmp))
@@ -468,7 +515,18 @@ class DeploymentTests(unittest.TestCase):
                 resolve_configuration(path)
             c["DEPLOYMENT"]["authorized_embedding"]="true"
             save(path,c)
-            self.assertTrue(resolve_configuration(path)["enable_embeddings"])
+            baseline=resolve_configuration(path)
+            self.assertTrue(baseline["enable_embeddings"])
+            c["DEPLOYMENT"]["embedding_max_chunks"]="0"
+            c["DEPLOYMENT"]["overlap_embeddings"]="true"
+            save(path,c)
+            streaming=resolve_configuration(path)
+            self.assertTrue(streaming["limits"]["overlap_embeddings"])
+            self.assertEqual(streaming["retrieval"]["_fingerprint"],baseline["retrieval"]["_fingerprint"])
+            c["DEPLOYMENT"]["embedding_max_chunks"]="10"
+            save(path,c)
+            with self.assertRaisesRegex(ValueError,"overlap_embeddings"):
+                resolve_configuration(path)
 
     def test_preflight_read_only_storage_and_authorization(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -710,6 +768,41 @@ class DeploymentPostgresTests(unittest.TestCase):
                         replay=run_embeddings(d,rescan_source=True)
                         self.assertTrue(replay["coverage"]["complete"],replay)
                         self.assertEqual(embed.call_count,calls)
+                        # Real DB ledger: a committed document is admitted while
+                        # intake is open. Another eligible document is deliberately
+                        # not notified and must be caught by the final sweep.
+                        import concurrent.futures
+                        import threading
+                        feed=engine.PublicationFeed(capacity=1)
+                        started=threading.Event()
+                        def make_eligible(doc):
+                            cn=get_conn()
+                            try:
+                                with cn:
+                                    with cn.cursor() as cur:
+                                        cur.execute(f"UPDATE {n['table']} SET chunk_vector=NULL WHERE doc_id=%s",(doc,))
+                                        self.assertGreater(cur.rowcount,0)
+                            finally:
+                                cn.close()
+                        def streaming_reply(_cfg,_session,texts):
+                            started.set()
+                            return [[1.0,0.0,0.0] for _ in texts]
+                        embed.side_effect=streaming_reply
+                        make_eligible(doc_id)
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                            future=pool.submit(run_embeddings,d,rescan_source=True,publication_feed=feed)
+                            try:
+                                feed.notify(doc_id)
+                                self.assertTrue(started.wait(15),"No embedding while intake was open")
+                                self.assertFalse(future.done())
+                                make_eligible(scanned["doc_id"])
+                            finally:
+                                feed.finish(final_scan=True)
+                            streamed=future.result(timeout=60)
+                        self.assertTrue(streamed["coverage"]["complete"],streamed)
+                        self.assertEqual(streamed["coverage"]["missing_vectors"],0)
+                        self.assertTrue(streamed["publication_streaming"]["final_scan"])
+                        self.assertEqual(streamed["publication_streaming"]["notified"],1)
                 finally:
                     conn=get_conn()
                     try:
