@@ -14,6 +14,35 @@ The [public rich suite](https://github.com/dhanumjayasaggurthi/chunk_vectors/act
 failed on intermittent FDA HTTP 404 acquisition; prior successful FDA results
 do not waive the latest failure. No full-fleet release or semantic certification.
 
+## Unified Linux launcher
+
+Use [start.sh](start.sh) from the checkout containing the configured local INI.
+Each mode validates its own prerequisites and writes a unique
+`logs/<mode>-*/console.log` and `result.txt` with its exit code.
+
+| Command | Behavior |
+| --- | --- |
+| `DISPOSAL_REF="$DISPOSAL_REF" bash start.sh` | Fresh 10-PDF pilot, inline translation, authorized text disposal, no embeddings |
+| `bash start.sh --ingest` | Same pilot; when enable_translation=false stages native text instead, retaining evidence |
+| `bash start.sh --translate` | Finite translation backfill from pending PostgreSQL text |
+| `bash start.sh --translate --retry-failed` | Include failed pending translations after investigation |
+| `bash start.sh --embed` | Preview, then continuous fast embedding watch (15s discovery interval) |
+| `bash start.sh --embed --once` | Preview, then finite fast embedding rescan |
+
+Use the mode-specific INI settings below. The launcher does not modify INI,
+semantic profiles or provider quotas. For ingestion set enable_embeddings=false
+and overlap_embeddings=false; for translation enable_translation=true and
+authorized_translation=true; for embedding enable_translation=true,
+enable_embeddings=true, authorized_embedding=true, overlap_embeddings=false,
+embedding_max_chunks=0 and reuse_existing=true. Use matching destination and
+profiles across hosts. The ten-PDF census and empty-table/empty-evidence checks
+apply only to ingestion; translate/embed operate on existing tables and do
+not read PDFs. The application still requires valid local configuration.
+Deferred translation remains finite and requires separate evidence disposal
+after English publication. Do not run the legacy ingestion launcher and
+start.sh ingestion concurrently. Local mode-dispatch tests are mocked, not
+live DB/provider qualification.
+
 ## 1. Choose the execution mode
 
 | Mode | `[PIPELINE] enable_translation` | `enable_embeddings` | Command |
