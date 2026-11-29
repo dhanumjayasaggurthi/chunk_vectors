@@ -319,6 +319,35 @@ class VisualEnrichmentTests(unittest.TestCase):
                 list(run_pages(retained,[(cid,1)],visual_settings=vs,config=cfg,
                                execution={**exec_cfg,"authorized_result_storage":False}))
 
+    def test_exact_request_locks_do_not_serialize_colliding_ids(self):
+        from visual_enrichment import _RequestLocks
+        import concurrent.futures
+        import threading
+        locks=_RequestLocks()
+        entered=threading.Event()
+        release=threading.Event()
+        def first():
+            with locks.hold("00000000"+"a"*56):
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError("test release missing")
+        def second(key):
+            with locks.hold(key):
+                return True
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            initial=pool.submit(first)
+            try:
+                self.assertTrue(entered.wait(2))
+                duplicate=pool.submit(second,"00000000"+"a"*56)
+                independent=pool.submit(second,"00000000"+"b"*56)
+                self.assertTrue(independent.result(timeout=2))
+                self.assertFalse(duplicate.done())
+            finally:
+                release.set()
+            initial.result(timeout=2)
+            self.assertTrue(duplicate.result(timeout=2))
+        self.assertEqual(locks._entries,{})
+
     def test_shared_visual_runtime_bounds_and_reuses_sessions(self):
         import concurrent.futures
         import threading

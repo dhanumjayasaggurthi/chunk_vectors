@@ -377,22 +377,24 @@ class GoogleTranslation:
         """Rolling character budget, shared by all workers of this coordinator."""
         if self._character_limit and chars>self._character_limit:
             raise ValueError("Translation request exceeds character quota")
-        with self._rate_lock:
-            while True:
+        while True:
+            with self._rate_lock:
                 now=time.monotonic()
                 while self._character_window and now-self._character_window[0][0]>=60:
                     self._window_characters-=self._character_window.popleft()[1]
                 delay=max(0,self.next_request-now)
                 if self._character_limit and self._window_characters+chars>self._character_limit:
                     delay=max(delay,60-(now-self._character_window[0][0]))
-                if delay>0:
-                    time.sleep(delay)
-                    continue
-                self.next_request=now+60/self.cfg["rpm"]
-                if self._character_limit:
-                    self._character_window.append((now,chars))
-                    self._window_characters+=chars
-                return
+                if delay<=0:
+                    self.next_request=now+60/self.cfg["rpm"]
+                    if self._character_limit:
+                        self._character_window.append((now,chars))
+                        self._window_characters+=chars
+                    return
+            # Never sleep with the shared mutex held. An independent small
+            # request may fit the remaining character quota, and a 429 must
+            # be able to immediately update the common cooldown.
+            time.sleep(min(delay,1.0))
 
     def _value_bytes(self,value):
         if len(value)>self._batch_characters:

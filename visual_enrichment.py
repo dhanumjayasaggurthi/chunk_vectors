@@ -545,9 +545,33 @@ def _read_cached(path,prepared,config):
     return result
 
 
+class _RequestLocks:
+    """Only identical live request IDs contend; no unrelated hash collisions."""
+    def __init__(self):
+        self._guard=threading.Lock()
+        self._entries={}
+
+    @contextlib.contextmanager
+    def hold(self,key):
+        with self._guard:
+            entry=self._entries.get(key)
+            if entry is None:
+                entry=[threading.Lock(),0]
+                self._entries[key]=entry
+            entry[1]+=1
+        try:
+            with entry[0]:
+                yield
+        finally:
+            with self._guard:
+                entry[1]-=1
+                if not entry[1]:
+                    del self._entries[key]
+
+
 def _execute_page(root,prepared,config,cfg,quota,locks,*,session=None,metrics=None):
     rid=prepared["request_id"]
-    lock=locks[int(rid[:8],16)%len(locks)]
+    lock=locks.hold(rid) if isinstance(locks,_RequestLocks) else locks[int(rid[:8],16)%len(locks)]
     path=_cache_path(root,prepared)
     tick=time.monotonic()
     with lock:
@@ -709,9 +733,8 @@ def visual_runtime(root,*,visual_settings,config,execution,quota=None,stopped=No
     if not cfg_model["authorized_provider"]:
         raise PermissionError("Explicit provider transmission authorization required")
     quota=quota if quota is not None else LocalQuota(cfg)
-    # Separate request-key lock striping from the network worker count.
-    # Duplicate IDs still serialize; unrelated requests collide much less often.
-    locks=[threading.Lock() for _ in range(256)]
+    # Exact-key exclusion only, with entries reclaimed when all users leave.
+    locks=_RequestLocks()
     slots=threading.BoundedSemaphore(cfg["workers"])
     local=threading.local()
     sessions=[]

@@ -231,6 +231,22 @@ class TestTranslationUnit(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"byte budget"):
                 list(translator._input_batches([(None,)*6+("😀"*9000,)+(None,)*6+("{}",)],True))
 
+    def test_quota_sleep_does_not_hold_mutex(self):
+        from unittest.mock import patch
+        from translation_stage import GoogleTranslation
+        cfg={"model":"nmt","rpm":60,"max_chars":100,"timeout_seconds":60,
+             "attempts":1,"characters_per_minute":100}
+        clock=[100.0]
+        tr=GoogleTranslation("unused",cfg)
+        def sleep(delay):
+            self.assertTrue(tr._rate_lock.acquire(blocking=False))
+            tr._rate_lock.release()
+            clock[0]+=delay
+        with patch("translation_stage.time.monotonic",side_effect=lambda:clock[0]),patch("translation_stage.time.sleep",side_effect=sleep):
+            tr._reserve_request(100)
+            tr._reserve_request(100)
+        self.assertEqual(clock[0],160.0)
+
     def test_rolling_character_quota(self):
         from unittest.mock import patch
         from translation_stage import GoogleTranslation
