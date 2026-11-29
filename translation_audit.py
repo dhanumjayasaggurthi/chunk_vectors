@@ -9,6 +9,7 @@ from collections import Counter
 import hashlib
 import json
 import os
+import re
 
 from translation_stage import LANGUAGE, translation_fingerprint
 
@@ -18,6 +19,7 @@ def audit_rows(rows, identity):
     languages=Counter()
     eligible=Counter()
     conflicts=set()
+    eligible_chars={}
     for native, english, trans, kind in rows:
         counts["rows"]+=1
         trans=trans if isinstance(trans,dict) else {}
@@ -32,6 +34,12 @@ def audit_rows(rows, identity):
             continue
         digest=hashlib.sha256(native.encode()).hexdigest()
         counts["native_or_ocr_characters"]+=len(native)
+        if language=="en" and native!=english:
+            counts["english_changed_native_rows"]+=1
+        if language!="en":
+            counts["non_english_native_rows"]+=1
+            if native!=english:
+                counts["non_english_changed_native_rows"]+=1
         if (trans.get("provider")=="google-translate-v2"
                 and trans.get("fingerprint")==identity
                 and trans.get("source_text_sha256")==digest
@@ -40,6 +48,7 @@ def audit_rows(rows, identity):
                 and language=="en" and native==english
                 and not trans.get("route")):
             eligible[digest]+=1
+            eligible_chars[digest]=len(native)
             counts["prior_unchanged_english_rows"]+=1
         else:
             conflicts.add(digest)
@@ -47,23 +56,41 @@ def audit_rows(rows, identity):
     hashes=sorted(set(eligible)-conflicts)
     counts["exact_english_reusable_rows"]=sum(eligible[h] for h in hashes)
     counts["exact_english_unique_inputs"]=len(hashes)
+    counts["exact_english_reusable_characters"]=sum(eligible[h]*eligible_chars[h] for h in hashes)
     counts["conflicting_english_digests"]=len(set(eligible)&conflicts)
     return {"counts":dict(counts),"reported_source_languages":dict(languages)},hashes
+
+
+def audit_destination(profile,source_table=None,source_profile_hash=None):
+    """Explicit same-schema source override, never changes runtime destinations."""
+    from reuse_materialize import identifiers
+    from profile_store import _safe_identifier
+    names=identifiers(profile)
+    if (source_table is None)!=(source_profile_hash is None):
+        raise ValueError("Supply both source table and source profile hash")
+    if source_table is None:
+        return names,profile["_fingerprint"]
+    if len(source_table)>48 or not re.fullmatch(r"[0-9a-f]{64}",source_profile_hash):
+        raise ValueError("Invalid audit source table or profile hash")
+    names={**names,"table":names["schema"]+"."+_safe_identifier(source_table),
+           "status":names["schema"]+"."+_safe_identifier(source_table+"_status")}
+    return names,source_profile_hash
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write-proof",help="New approved hash-only manifest path; never overwrite")
+    parser.add_argument("--source-table",help="Existing retrieval table in configured retrieval schema")
+    parser.add_argument("--source-profile-hash",help="Expected source table profile fingerprint")
     args=parser.parse_args()
     from production import resolve_configuration
-    from reuse_materialize import identifiers
     from db import get_conn
     d=resolve_configuration()
     if not d["translation"]:
         raise ValueError("Translation configuration required for audit")
     identity=translation_fingerprint(provider="google-translate-v2",
             model=d["translation"]["model"],glossary_version="en-auto-source-v1")
-    names=identifiers(d["retrieval"])
+    names,source_profile_hash=audit_destination(d["retrieval"],args.source_table,args.source_profile_hash)
     conn=get_conn()
     try:
         with conn.cursor() as cur:
@@ -76,10 +103,10 @@ def main():
                      OR a.n IS DISTINCT FROM s.chunk_count OR a.foreign_count<>0
                      OR s.profile_hash IS DISTINCT FROM %s),count(a.doc_id)
                 FROM actual a FULL OUTER JOIN {names['status']} s USING(doc_id)""",
-                (d["retrieval"]["_fingerprint"],d["retrieval"]["_fingerprint"]))
+                (source_profile_hash,source_profile_hash))
             mismatch,documents=cur.fetchone()
-        if mismatch:
-            raise ValueError("Publication mismatch; refusing proof audit")
+        if mismatch or not documents:
+            raise ValueError("Empty or mismatched publication; refusing proof audit")
         with conn.cursor(name="translation_audit_read") as cur:
             cur.itersize=256
             cur.execute(f"""SELECT native_text,chunk_text,
@@ -90,6 +117,7 @@ def main():
         conn.rollback()
         conn.close()
     report.update(documents=documents,provider_fingerprint=identity,
+                  source_table=names["table"],source_profile_hash=source_profile_hash,
                   scope="published rows only; not corpus coverage or independent language certification",
                   cloud_calls=False,database_writes=False)
     if args.write_proof:
