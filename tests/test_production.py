@@ -163,7 +163,10 @@ class DeploymentTests(unittest.TestCase):
         from metadata_extractor import _extract
         from processing_profile import load_profile
         for filename in ("deployment_policy.pilot.yml","deployment_policy.example.yml"):
-            rules=load_profile(str(REPO/"profiles"/filename))["metadata"]
+            rules=load_profile(str(REPO/"profiles"/filename),[
+                'extraction.schema="intake_ci"','extraction.table="metadata_pages"',
+                'extracted_content.schema="intake_ci"','extracted_content.table="metadata_pages"',
+                'output.schema="intake_ci"','output.table="metadata_chunks"'])["metadata"]
             r=rules["document"]["protocol_number"]
             for value in ("Protocol Number and title","Protocol Number: and","Protocol Number: NA",
                           "See protocol number: ABC-123", "Protocol Number: ABC-123 and title",
@@ -906,8 +909,9 @@ class DeploymentPostgresTests(unittest.TestCase):
             c["POSTGRES"].update(native_table="native_"+suffix,chunk_table="chunks_"+suffix)
             c["PIPELINE"].pop("text_contract")
             c["PIPELINE"].update(enable_translation="false",enable_embeddings="false")
-            c["AZURE_OPENAI_EMBEDDING"]["dimensions"]="3"
-            c["DEPLOYMENT"].update(overlap_embeddings="false",authorized_translation="false")
+            c["AZURE_OPENAI_EMBEDDING"].update(dimensions="3",api_base="https://ci-"+suffix+".invalid",
+                api_key="ci-only",api_version="ci-only",deployment="ci-only",model="ci-only")
+            c["DEPLOYMENT"].update(overlap_embeddings="false",authorized_translation="false",authorized_embedding="true")
             save(path,c)
             d=resolve_configuration(path)
             p,q=d["capture"],d["retrieval"]
@@ -940,10 +944,20 @@ class DeploymentPostgresTests(unittest.TestCase):
                         original=cur.fetchall()
                         self.assertTrue(original)
                         self.assertTrue(all(r[1]==r[2] and r[3] is None and r[4]=="ABC-2026-001" and r[5]=="123456" for r in original))
-                        cur.execute(f"UPDATE {output['table']} SET chunk_vector='[1,0,0]'::vector")
-                    conn.commit()
+                    conn.rollback()
                 finally:
                     conn.close()
+                import fast_embedding_runtime as engine
+                from types import SimpleNamespace
+                from production import run_embeddings
+                d["limits"].update(embedding_workers=2,embedding_max_chunks=0)
+                with (patch.object(engine,"configparser",SimpleNamespace(ConfigParser=lambda:c)),
+                      patch.object(c,"read",return_value=["config.ini"]),
+                      patch.object(engine,"call",side_effect=lambda _cfg,_session,texts:[[1.,0.,0.] for _ in texts]) as embed):
+                    first=run_embeddings(d,rescan_source=True)
+                    self.assertTrue(first["coverage"]["complete"],first)
+                    sent=[text for call in embed.call_args_list for text in call.args[2]]
+                    self.assertEqual(sent,[row[2] for row in original])
                 self.assertTrue(source_completion_audit(d,member,text_only=True)["mechanical_proof_current"])
                 # Temporary image disposal must not depend on translation/vector state.
                 if __import__("os").name=="posix":
@@ -984,6 +998,13 @@ class DeploymentPostgresTests(unittest.TestCase):
                         self.assertTrue(all(r[2]==r[3]=="Translated clinical document" and r[4] is None and r[5]=="ABC-2026-001" for r in actual))
                 finally:
                     conn.close()
+                with (patch.object(engine,"configparser",SimpleNamespace(ConfigParser=lambda:c)),
+                      patch.object(c,"read",return_value=["config.ini"]),
+                      patch.object(engine,"call",side_effect=lambda _cfg,_session,texts:[[0.,1.,0.] for _ in texts]) as embed):
+                    second=run_embeddings(d,rescan_source=True)
+                    self.assertTrue(second["coverage"]["complete"],second)
+                    sent=[text for call in embed.call_args_list for text in call.args[2]]
+                    self.assertEqual(sent,["Translated clinical document"]*len(actual))
             finally:
                 conn=get_conn()
                 try:

@@ -1,5 +1,13 @@
 # Source-team handshake — text-only retention and irreversible source deletion
 
+**Native-first correction (2026-11-29):** text completion no longer requires
+English translation or vectors. The default launcher cleans isolated verified
+capture groups after final searchable text publication using an internal
+configured capture-policy audit identifier; no manual ticket. Source files,
+unresolved evidence and audit receipts are preserved. Legacy English-first
+milestones below apply only to older contracts. See [README](../README.md).
+
+
 **Authoritative decision as of 2026-11-28. P0 production release gate.**
 The user reconfirmed the source-team understanding: original documents will eventually be deleted and the ingestion system must not retain images, copies of documents, pages or other non-text substitutes. Keep this requirement for the initial approximately 656,000 PDFs and the overall 1.3M-document objective. It supersedes the earlier derivative-only proposal that contemplated durable page/figure evidence and all archive-based rollout instructions. It is not permissible to postpone compliance until 600k documents have been ingested.
 

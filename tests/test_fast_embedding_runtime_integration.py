@@ -61,6 +61,13 @@ class TestRealDatabase(TestCase):
         self.assertEqual(set(new_ids),{"0","9"})
         self.assertEqual(engine.discover_watch_pass(self.cfg,stop),0)
         self.assertFalse(engine.txn("SELECT discovery_done FROM embedding_runtime.runs WHERE job_key=%s",(self.job,),True)[0][0])
+        # A changed input is safe to rediscover; unrelated terminal provider
+        # failures must not be retried automatically.
+        engine.txn("UPDATE public.embedding_integration_rows SET input_text='translated',embedding=NULL WHERE id=1")
+        engine.txn("UPDATE embedding_runtime.tasks SET status='FAILED',error_code='SOURCE_CHANGED' WHERE job_key=%s AND row_id='1'",(self.job,))
+        self.assertEqual(engine.discover_watch_pass(self.cfg,stop),1)
+        _,changed=engine.claim(self.cfg,"watch")
+        self.assertEqual(changed,["1"])
 
     def test_vector_commit_persists_matching_text_and_vector_hashes(self):
         engine.discover(self.cfg,threading.Event(),None)

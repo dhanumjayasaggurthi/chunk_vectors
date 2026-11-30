@@ -1031,14 +1031,14 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                 digest=hashlib.sha256((digest+"\x00enriched-v1\x00"+_safe_json(enrichment)).encode()).hexdigest()
             if translator is not None:
                 digest=hashlib.sha256((digest+"\x00"+translator.identity).encode()).hexdigest()
-            elif not defer_translation:
-                _reject_translation_loss(doc_id,names)
             if source_binding is not None:
                 digest=hashlib.sha256((digest+"|source-binding-v1|"+_safe_json(source_binding)).encode()).hexdigest()
             if not defer_translation and _current(str(doc_id),digest,profile,names,source_binding=source_binding):
                 if read_version()!=native_version:
                     raise ValueError("Native publication version changed during replay")
                 return {"doc_id":str(doc_id),"status":"SKIPPED"}
+            if translator is None and not defer_translation:
+                _reject_translation_loss(doc_id,names)
             tick=time.monotonic()
             try:
                 rows=prepare_document(struct,profile)

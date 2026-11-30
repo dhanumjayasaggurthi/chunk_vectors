@@ -431,6 +431,10 @@ def status(d):
                     "configured_profile_hash":retrieval_hash,
                     "profile_matches":all(v["profile_hash"]==retrieval_hash for v in versions),
                     "versions":versions}
+                if d["retrieval"]["output"].get("text_contract")=="multilingual_v1":
+                    cur.execute(f"""SELECT translation_state,count(*),coalesce(sum(chunk_count),0)
+                        FROM {retrieval['status']} WHERE profile_hash=%s GROUP BY translation_state""",(retrieval_hash,))
+                    report["translation"]={s:{"documents":n,"chunks":c} for s,n,c in cur.fetchall()}
             if report["native"] is not None and exists(ocr):
                 cur.execute(f"""SELECT j.status,COUNT(*) FROM {ocr} j
                     JOIN {native['docs']} n ON n.doc_id=j.doc_id
@@ -1155,9 +1159,8 @@ def main(argv=None):
         if not multilingual or args.command=="dispose-resume":
             parser.error("Legacy disposal requires the original reference")
         # Stable audit identifier only; no external ticket or extra prompt.
-        policy=d["capture"]["extraction"]["retained_evidence"]["policy_id"]
-        import hashlib
-        args.disposal_policy_reference="configured-capture-"+hashlib.sha256(policy.encode()).hexdigest()[:24]
+        from evidence_lifecycle import configured_reference
+        args.disposal_policy_reference=configured_reference(d)
     if args.dispose_after_text and not multilingual and not d["enable_translation"]:
         parser.error("Legacy deferred translation retains evidence until English publication")
     if args.dispose_after_text and not multilingual and d["enable_embeddings"]:
@@ -1234,19 +1237,22 @@ def _execute_command(parser,args,d):
         result["receipt"]=str(receipt)
         code=int(not result["all_local_capture_verified"])
         if cmd=="run":
-            code=finalize_run_embeddings(d,result)
-            if q["output"]["text_contract"]=="english_v1" and not d.get("enable_translation",True):
-                result["translation_pending"]=result.pop("retrieval")
-                result["retrieval"]={"status":"NOT_PUBLISHED_PENDING_TRANSLATION"}
+            disposal_code=0
             if args.dispose_after_text:
                 if not result["all_local_capture_verified"]:
                     result["disposal"]={"status":"BLOCKED_UNRECONCILED_CAPTURE","purge_safe":False}
-                    code=1
+                    disposal_code=1
                 else:
                     from evidence_lifecycle import dispose_text_groups
                     result["disposal"]=dispose_text_groups(d,receipt,args.disposal_policy_reference,
                         audit=lambda d,row:source_completion_audit(d,row,text_only=True))
-                    code=int(bool(code or result["disposal"]["retained_captures"]))
+                    disposal_code=int(bool(result["disposal"]["retained_captures"]))
+            # Native-first text disposal is independent of the optional vector
+            # phase; overlap mode may already have completed its vector work.
+            code=int(bool(finalize_run_embeddings(d,result) or disposal_code))
+            if q["output"]["text_contract"]=="english_v1" and not d.get("enable_translation",True):
+                result["translation_pending"]=result.pop("retrieval")
+                result["retrieval"]={"status":"NOT_PUBLISHED_PENDING_TRANSLATION"}
             if args.dispose_evidence:
                 if code or not result.get("embedding",{}).get("coverage",{}).get("complete"):
                     result["disposal"]={"status":"BLOCKED_INCOMPLETE_BATCH","purge_safe":False}

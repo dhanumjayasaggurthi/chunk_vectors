@@ -672,6 +672,8 @@ class GoogleTranslation:
                     model=meta.get("source_kind") in ("visual_model","table_summary")
                     if model:
                         meta["translation"]["status"]=("MODEL_ENGLISH_UNVERIFIED" if meta.get("source_kind")=="visual_model" else "DERIVED_ENGLISH_UNVERIFIED")
+                        if profile.get("output",{}).get("text_contract")=="multilingual_v1":
+                            meta["source_derived_text"]=row[6]
                         native=None
                     else:
                         native=row[6]

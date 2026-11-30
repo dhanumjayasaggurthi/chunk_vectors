@@ -1,5 +1,12 @@
 # Server pilot and rollout runbook
 
+**Current native-first contract:** use [README](../README.md). Translation
+and embedding are independent optional stages; ingestion always publishes
+final searchable chunks. Automatic scoped text disposal does not require a
+manual external policy ticket. Older English-first staging instructions below
+are historical and not applicable to new ingestion.
+
+
 ## Current operational entry point (2026-11-29)
 
 Use the [current README](../README.md) for configuration, initialization,

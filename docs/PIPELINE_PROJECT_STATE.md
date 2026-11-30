@@ -6,7 +6,36 @@
 
 **Canonical new-chat handoff.** Read this file from the live branch, [source handshake](SOURCE_EVIDENCE_RETENTION.md), [visual quality audit](VISUAL_QUALITY_AND_TEXT_ONLY_AUDIT.md), [server runbook](SERVER_PILOT_RUNBOOK.md), [architecture](native_throughput_semantic_v2.md) and README. The following checkpoint supersedes historical run instructions. Review code and official sources before implementation; do not rely on a previous chat's assertions. Update this file after each substantive change and record commits, actual tests, limitations, operator actions and exact configuration differences.
 
-## CURRENT P0 — authoritative continuation checkpoint (2026-11-29)
+## CURRENT P0 — native-first retrieval correction (2026-11-29)
+
+User rejected translation-gated retrieval and manual disposal policy references.
+Bench03 screenshot: 13/13 captures and staged documents, 2412.98s wall,
+1331.845s capture, no memory pauses, two largest docs 999 visual pages/1997
+calls; final table not published under previous contract. Metadata screenshot
+showed false protocol 'and' and mostly NULL fields. Do not regard those
+values as valid. Current default multilingual_v1 always publishes final
+chunks, optional independent English translation and vectors; no staging
+tables for new contract. Named generated metadata fields, native_text and
+nullable english_text, chunk_text always retrieval-ready. Translation updates
+published chunks atomically and invalidates changed vectors, no PDF reads.
+Table summaries appended as separate extractive source-linked chunks, not
+GPT prose, preserve cells. Strict labeled digit-bearing protocol/study
+identifiers, paired application matching. No interactive disposal ticket;
+scoped cleanup after verified text, preserves original PDFs and failed evidence.
+Existing bench03: preserve native pages, old staging tables, original
+evidence/receipt; use new final destination and corrected active YAML,
+init then finish original receipt, status, dispose-text. See README.
+No rerender via finish, but missing caches may need provider recovery.
+Public tests at 3a35621: FDA SCR-016, 78 pages, 280 chunks, 91 summaries;
+SCR-012, 85 pages, 352 chunks, 98 summaries, exact expected protocol numbers.
+Job 141560037386 passed. Native-first real PostgreSQL test passed within
+initial suite (job 141560037360); one metadata fixture setup error corrected
+in follow-up, latest CI pending. Provider responses mocked; private source
+metadata accuracy not yet proven. Full fleet SLA not qualified; visual
+corrective amplification remains. All earlier English-first/staging-only
+instructions below are historical and superseded for new ingestion.
+
+## Historical P0 — prior continuation checkpoint (2026-11-29)
 
 ### Intent and non-negotiable requirements
 

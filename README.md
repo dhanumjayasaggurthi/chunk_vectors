@@ -1,42 +1,10 @@
-# chunk_vectors — regulatory document ingestion
+# chunk_vectors — multilingual regulatory document ingestion
 
-One entry point: `production.py`. One local `config.ini` per execution host.
-PostgreSQL + pgvector; no additional message broker or orchestration framework.
+One final retrieval table. Optional translation. Optional embeddings.
+One local `config.ini` and a single launcher. PostgreSQL + pgvector; no extra
+queue, service or translation staging table for new ingestion.
 
-**Current release:** bounded qualification only. Bench02 captured 13/13 PDFs
-and published/embedded 12/13 (49,052 chunks) in 46m12s, versus bench01's
-103m13s split execution. The failed document's page 2529 still needs recovery.
-Exact English reuse made this a reuse benchmark, not a cold-start result.
-Deferred PDF translation passed real PostgreSQL integration at application
-revision `9012ca9` (provider responses mocked). [Main CI](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46300821778)
-and [embedding CI](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46300821712) passed.
-The [public rich suite](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46300821744)
-failed on intermittent FDA HTTP 404 acquisition; prior successful FDA results
-do not waive the latest failure. No full-fleet release or semantic certification.
-
-CLI override application revision `963c596`: [main/PG tests](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46309107930) and [embedding tests](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46309107938) passed, including standalone and combined dispatch regressions. Local launcher syntax and 12 mocked dispatch/locking cases passed. [Rich CI](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46309107983) had an FDA download HTTP404; other public jobs were still running at verification. Bounded pilot only.
-
-## Unified Linux launcher
-
-Use [start.sh](start.sh) from the checkout containing the configured local INI.
-Each mode validates its own prerequisites and writes a unique
-`logs/<mode>-*/console.log` and `result.txt` with its exit code.
-
-| Command | Behavior |
-| --- | --- |
-| `DISPOSAL_REF="$DISPOSAL_REF" bash start.sh` | Fresh configured PDF shard, translation follows INI; authorized text disposal only with inline translation; no embeddings |
-| `bash start.sh --ingest` | Same pilot; when enable_translation=false stages native text instead, retaining evidence |
-| `bash start.sh --translate` | Finite translation backfill from pending PostgreSQL text |
-| `bash start.sh --translate --retry-failed` | Include failed pending translations after investigation |
-| `bash start.sh --embed` | Preview, then continuous fast embedding watch (EMBED_WATCH_SECONDS, default 15s) |
-| `bash start.sh --embed --once` | Preview, then finite fast embedding rescan |
-| `./start.sh --translate --embed` | Translate pending text, then finite fast embedding rescan; no embedding writes if translation fails |
-
-### CLI precedence — no configuration edits between stages
-
-`[PIPELINE]` flags set inline ingestion defaults. Explicit standalone stage
-commands enable only their corresponding stage for that invocation; unselected
-stages never execute, even if enabled in the INI. No file is rewritten.
+## Start
 
 ```ini
 [PIPELINE]
@@ -44,396 +12,206 @@ enable_translation = false
 enable_embeddings = false
 ```
 
-With that configuration, these commands work without changing execution flags,
-provided the selected stages are authorized and initialized:
-
 ```bash
-./start.sh --translate                 # finite translation backfill only
-./start.sh --embed                     # continuous embeddings only
-./start.sh --embed --once              # finite embeddings only
-./start.sh --translate --embed         # translation then finite embeddings
-python production.py --translate --apply
-python production.py --embed --apply --watch 15
-python production.py --embed --apply   # finite rescan
-python production.py --translate --embed --apply
+./start.sh                      # ingest assigned PDF shard, publish final chunks
+./start.sh --translate          # optional translation from existing final chunks
+./start.sh --embed              # independent continuous fast embedding workers
+./start.sh --embed --once       # finite fast embedding backfill
+./start.sh --translate --embed  # translation, then finite embedding backfill
 ```
 
-Existing positional `translate --apply` and `embed --apply` also override
-their own execution switch; positional embed retains its existing cursor
-behavior unless --rescan-source is supplied. The Python entry point owns
-precedence and stage ordering; the shell supplies --apply, watch defaults,
-local locks and logging. Both orders of stage flags select translation first.
-Combined runs stop if translation returns failure/busy; one bounded
-translation batch is processed, not an unlimited drain. Explicit embedding
-flags retain uncapped reuse-existing mode and read-only preview; translation
-flags retain qualified provider routing. Provider authorizations, credentials,
-DB/schema/profile validation, quotas, and initialized staging are still
-required. Inline-only overlap and translation/embedding dependencies do not
-apply to standalone commands. Matching destination and profiles across hosts
-remain mandatory. Ingestion still requires embeddings disabled in its bounded
-launcher. The PDF census and empty-table/evidence checks only apply to
-ingestion. Deferred evidence requires separate disposal after English
-publication. Do not run legacy and current launchers concurrently.
+No configuration edits between standalone stages. CLI overrides only its own
+execution flag; provider authorizations and credentials are not overridden.
+Translation failure leaves existing native retrieval intact. No extra disposal
+approval prompt or external policy ticket. The launcher automatically removes
+verified temporary evidence after text publication, using the configured
+capture policy's internal audit identifier. Originals are never deleted.
+Unresolved capture evidence is retained for scoped recovery; do not delete it
+blindly.
 
-## 1. Choose the execution mode
+All four inline flag combinations are supported:
 
-| Mode | `[PIPELINE] enable_translation` | `enable_embeddings` | Command |
+| Translation | Embeddings | Final chunks | Vector input |
 | --- | --- | --- | --- |
-| Native capture only (temporary evidence) | Either valid configuration | false | `capture --apply` |
-| Extract + OCR + visuals; defer translation (PDF only) | false | false | `run --apply` |
-| Extract + inline English translation | true | false | `run --apply --dispose-after-text --disposal-policy-reference <authorized-reference>` |
-| Translate previously staged PDF text | Either (CLI override) | Either | `translate --apply` |
-| Independent continuous embeddings | Either | Either (CLI override) | `embed --apply --watch 15` |
-| Full pipeline with vector-gated cleanup | true | true | `run --apply --dispose-evidence --disposal-policy-reference <authorized-reference>` |
+| false | false | Native/derived text | Not generated |
+| false | true | Native/derived text | Native/derived text |
+| true | false | Native + English-target text | Not generated |
+| true | true | Native + English-target text | English-target text |
 
-All commands above are arguments to `python -u production.py`. Apply commands
-require authorization for their actual operations. Translation off is not a
-foreign-language bypass into the final retrieval table. The separate translation
-backfill is finite; **no translation watch mode yet**. Do not enable automatic
-disposal with deferred translation until English publication has completed.
+## Final retrieval schema (multilingual_v1)
 
-```text
-PDF -> native extraction + OCR + visual observations
-    -> pending text tables (optional, translation off)
-    -> English translation / exact English reuse
-    -> atomic final chunks (native_text + chunk_text)
-    -> independent fast embedding engine -> chunk_vector
-```
-
-Model-generated observations are identified separately; they are not native
-source transcription. Native text is source-language text as extracted.
-English-target output is not independent proof of scientific accuracy.
-
-## 2. Configuration files — edit these, not application code
-
-Copy an example only for a NEW installation. Existing servers merge settings
-into the local INI and active profiles; preserve credentials and fingerprints.
-Never commit config.ini, private inventories, receipts, logs, source text or keys.
-
-| File | What it controls |
+| Column | Meaning |
 | --- | --- |
-| [config.ini.example](config.ini.example) | General INI template, conservative defaults |
-| [config.pilot.ini.example](config.pilot.ini.example) | 8 CPU / 30 GiB candidate template; approvals remain false |
-| [profiles/deployment_policy.pilot.yml](profiles/deployment_policy.pilot.yml) | Native extraction, metadata, table/chunk policy, OCR and embedding batch/quota |
-| [profiles/deployment_policy.example.yml](profiles/deployment_policy.example.yml) | General processing policy |
-| [profiles/retention_batch_pilot.json](profiles/retention_batch_pilot.json) | Native process budget, document cap, resource guard, runtime disk reserve |
-| [profiles/retention_batch_linux_8core_30gb.example.json](profiles/retention_batch_linux_8core_30gb.example.json) | General adaptive Linux resource profile |
-| [profiles/visual_evidence_native.example.json](profiles/visual_evidence_native.example.json) | Capture selection, DPI, image settings |
-| [profiles/visual_enrichment_pilot.json](profiles/visual_enrichment_pilot.json) | Visual model identity and prompt |
-| [profiles/visual_enrichment_execution_pilot.json](profiles/visual_enrichment_execution_pilot.json) | Visual readers, workers, RPM/TPM |
-| [profiles/docx_evidence_example.json](profiles/docx_evidence_example.json) | DOCX capture policy (inline translation path) |
+| native_text | Original source-language extracted or OCR-transcribed text; NULL for derived/model descriptions |
+| english_text | Nullable generated column exposing English-target output only after translation; never populated with unclassified foreign text |
+| chunk_text | Nonempty retrieval text: native/derived initially, English-target when translated |
+| chunk_vector | Optional embedding of current chunk_text |
+| protocol_number, application_type, application_number, indication_code, document_title, report_date, study_identifier | Named generated columns from authoritative JSONB metadata |
+| document_metadata, chunk_metadata, metadata_evidence | Configured metadata, structural links, source provenance, translation state |
+| doc_id, chunk_id, chunk_index, file_name, page_start, page_end, section_title, headers | Stable IDs and locators |
 
-Actual files are selected by INI paths, not necessarily the example names.
-Use [current project state](docs/PIPELINE_PROJECT_STATE.md) for deployed bench02
-settings and [source retention contract](docs/SOURCE_EVIDENCE_RETENTION.md)
-for mandatory limits and authorization.
+BM25, lexical search and vectorless RAG can use chunk_text immediately. Native
+language search can use native_text. An English-only consumer must filter on
+english_text IS NOT NULL. The language of untranslated source text is not
+guessed. A provider English-target response is not an independent scientific
+accuracy certification. Stored generated columns make metadata easily visible;
+translated English text is duplicated as a stored projection (storage tradeoff).
 
-### INI ownership
+Translation backfill reads the final table, preserves native text, IDs and
+metadata, and updates a document atomically. Vectors remain valid when text is
+unchanged; changed input clears the vector so the fast embedding runtime can
+rediscover it. The companion existing _status table tracks translation_state
+(PENDING, COMPLETE, FAILED). No new staging rows or queue for the new contract.
+Translation backfill is finite (materialize_max_docs); use --retry-failed
+explicitly after investigating provider failures. Combined mode stops on a
+failed translation. Independent embedding remains available even if translation
+never runs.
 
-| Section | Settings |
+### Metadata and tables
+
+Edit metadata rules in the active YAML selected by DEPLOYMENT.policy. Explicit
+protocol/study identifiers must contain a digit and match a label boundary;
+prose such as "Protocol Number and title" cannot become an identifier.
+Conflicting document identifiers are omitted, not guessed. Missing optional
+values are NULL; alphabetic-only identifiers and unsupported labels may require
+a source-specific rule. Application type/number use paired matches; indication
+codes use explicit allowed labels. Source-language metadata is preserved, not
+invented from file names. Metadata evidence records page/offset where available.
+
+The original main branch appends optional GPT table prose. This branch instead
+appends source-linked **extractive table summary chunks** from the existing
+table-continuity logic (chunking.table_summary_mode: extractive); original
+table cells and raw chunks are unchanged. Summaries include bounded source
+row samples and structural facts, not inferred trends or clinical conclusions.
+They are searchable in chunk_text, with native_text NULL and explicit
+source_kind=table_summary. No extra LLM call is required. Unstructured
+physical tables are not asserted to have a verified logical grid.
+
+## Configuration files
+
+Merge settings into your existing local config, never overwrite credentials.
+No fixed PDF count in the launcher. The active batch JSON max_documents covers
+the assigned folder or inventory; oversized shards are rejected rather than
+silently truncated. Do not use a huge limit to bypass real disk/memory budgets.
+
+| File | Settings |
 | --- | --- |
-| POSTGRES | host, database, schema, native_table, chunk_table, optional chunk_schema, connection pool |
-| DEPLOYMENT | source_root, inventory, receipt_dir, policy, batch_profile, docx_profile, worker limits, provider authorizations and visual profiles |
-| RETENTION | root (dedicated temporary staging), policy_id, renderer, visual_profile, temporary storage permissions |
-| GCP / AZURE_OPENAI_CHAT / AZURE_OPENAI_EMBEDDING | Local credentials and exact approved deployment/model/dimensions |
-| PIPELINE | enable_translation, enable_embeddings |
-| ENRICHMENT | Optional independent metadata/table review (off by default) |
+| [config.ini.example](config.ini.example), [config.pilot.ini.example](config.pilot.ini.example) | PostgreSQL tables, paths, execution switches, provider credentials/authorizations, translation quota, stage workers |
+| [profiles/deployment_policy.pilot.yml](profiles/deployment_policy.pilot.yml) | Native parser/chunking, metadata, extractive summaries, OCR and embedding limits |
+| [profiles/deployment_policy.example.yml](profiles/deployment_policy.example.yml) | General processing defaults |
+| Active batch_profile JSON (e.g. [profiles/retention_batch_pilot.json](profiles/retention_batch_pilot.json)) | workers, max_documents, staging_min_free_gib, resource guard |
+| Active visual evidence JSON | 300 DPI, lossless PNG and selection settings |
+| Active visual enrichment execution JSON | Visual workers, RPM, TPM |
+| Active visual model JSON | Model/prompt identity; preserve qualified settings |
 
-Server A (extraction) and Server B (embedding) must agree on DB, table names,
-semantic policy fingerprint and embedding deployment. Translation backfill may
-run on either host or a separate host. Each host needs valid local config and
-referenced profiles; the current resolver still expects full configuration
-even for independent commands. Only ingestion/disposal requires access to
-retained evidence. Never edit a running coordinator's config.
+Keep current bench03 worker and quota settings. The benchmark used native
+budget 8, finish4/materialize2, shared OCR/visual, visual12/120 RPM/1.2M TPM,
+translation8/120 RPM, embeddings12 and 10 GiB storage reserve. Actual provider
+allocations must match deployment. Set translation_english_proof empty for
+cold-start comparison; approved exact-match proof reuse remains supported.
+Do not turn on experimental local language routing to accelerate cold sets.
+Enable configured OCR/visual permissions and translation/embedding provider
+permissions for stages you will use. No changes to credentials by launcher.
 
-### Bench02 measured performance settings (candidate for bounded new pilot)
+All hosts must use the same native and retrieval table names, semantic policy
+and embedding model. Use separate local checkouts/configs. Local shell locks
+protect against duplicate launchers in a checkout; do not run competing
+ingestion writers against the same assigned source or evidence root.
 
-Merge only into existing [DEPLOYMENT]; do not duplicate sections.
-
-```ini
-[DEPLOYMENT]
-finish_workers = 4
-finish_materialize_workers = 2
-materialize_workers = 4
-shared_ocr_runtime = true
-shared_visual_runtime = true
-overlap_enrichment = true
-overlap_embeddings = false
-translation_workers = 8
-translation_rpm = 120
-translation_document_dedup = true
-translation_language_routing = provider
-embedding_workers = 12
-embedding_max_chunks = 0
-```
-
-Set `translation_characters_per_minute` to the approved allocation; 0 disables
-the application character ceiling. 4,000,000/min was a suggested candidate,
-not a verified entitlement. Set `translation_english_proof` to an approved
-local manifest (bench02 used `translation_proofs/bench01_english.json`).
-Leave it empty for true cold-start qualification. Exact matching only; never
-enable experimental local detection based on these reuse results.
-
-| Active file / section | Bench02 reference values |
-| --- | --- |
-| Batch JSON | workers=8; staging_min_free_gib=10; bounded shard and adaptive resource guard |
-| Visual evidence JSON | 300 DPI, rgb_filter0_zlib1 lossless PNG; all pages |
-| Visual execution JSON | workers=12, read_workers=1, rpm=120, tpm=1200000 |
-| Deployment YAML deferred_ocr | workers=8, approved 1500 RPM/IPM candidate |
-| Deployment YAML embedding | batch128, token cap24000, approved 30 RPM / 750000 TPM candidate |
-| INI POSTGRES | pool16 candidate; measure shared DB capacity |
-| INI DEPLOYMENT | ocr_read_workers=1; native_table_prepass=true and native_open_grid_body=true on new qualified destinations only |
-
-The actual native admission was at most six processes because two reader
-processes are reserved. Shared pools and quota pacing do not mean unlimited
-concurrency. Allocate provider quotas across hosts. Preserve exact renderer
-version (bench02 used PyMuPDF 1.28.2). Changes to extraction settings, visual
-prompt or semantic YAML may invalidate existing identities/caches.
-
-## 3. Installation and one-time initialization
-
-From the repository root, with the local approved virtual environment:
+## Installation and startup
 
 ```bash
 python -m pip install -r requirements.txt
 python -m pip check
-python -c "import pymupdf; print(pymupdf.VersionBind)"
+./start.sh
+```
+
+The launcher performs a full assigned PDF census, evidence isolation, disk
+reserve and DB preflight; initializes/verifies configured tables and runs
+ingestion. It accepts populated compatible new-contract tables for additional
+assigned shards. New shards must have stable source assignments and an empty
+temporary evidence root; successful text disposal removes empty capture
+prefixes and internal visual lock, allowing reuse. If failed evidence remains,
+recover it using the original receipt before starting another shard on that
+root. The legacy start_ingestion.sh delegates to the same launcher and lock.
+All results in logs/ingest-*/console.log and result.txt.
+
+Optional manual commands:
+
+```bash
 python production.py plan
-python production.py census
+python production.py status
 python production.py preflight --before-init
 python production.py init --apply
-python production.py preflight
+python production.py run --apply --dispose-after-text
+python production.py --translate --apply
+python production.py --embed --apply --watch 15
+python production.py --embed --apply
+python production.py --translate --embed --apply
 ```
 
-DBA must install pgvector. Init creates configured table families; with
-translation disabled it additionally initializes pending translation tables.
-For existing initialized destinations skip init unless explicitly adding
-required staging/indexes; DBA review any index build on a large populated table.
-Use a new bounded, disjoint inventory or source folder and fresh dedicated
-evidence root for automatic cleanup. A capped directory scan revisits the
-same prefix; it is not an advancing queue.
+Set EMBED_WATCH_SECONDS if needed for continuous shell mode (default 15).
+Translation/embedding do not scan PDFs. Use ./start.sh --translate --retry-failed
+to retry failed translations. Stop continuous embedding watch before finite
+rescan/retry of the same job.
 
-## 4. Start text ingestion with inline translation (recommended next bounded pilot)
+## Existing bench03: recover without rerendering the PDFs
 
-Keep source/receipt/evidence roots disjoint. Confirm approval for temporary
-evidence cleanup after text completion, before vectors.
+The previous benchmark staged 13 documents in old _trans_rows/_trans_docs
+tables. That data is not lost but belongs to the obsolete English-first
+contract. Do NOT point the new schema at populated old retrieval tables or
+drop the staged data. Changed metadata/summary semantics require a new final
+destination table. Keep the existing native bench03 table, same source
+and capture settings, same retained evidence root and original receipt.
 
-```ini
-[PIPELINE]
-enable_translation = true
-enable_embeddings = false
-
-[DEPLOYMENT]
-authorized_translation = true
-overlap_embeddings = false
-```
+Change only the final chunk table name to a new unused name, merge the updated
+metadata rules into the active YAML, and use the default multilingual_v1
+contract (remove any explicit legacy text_contract override).
+Set translation/embedding false for native-only recovery.
 
 ```bash
-# Set this to your actual authorized operator/change reference; no invented policy ID.
-: "${DISPOSAL_REF:?Set authorized temporary evidence disposal reference}"
-set -o pipefail
-/usr/bin/time -p python -u production.py run --apply \
-  --dispose-after-text --disposal-policy-reference "$DISPOSAL_REF" \
-  2>&1 | tee ingestion_execution.log
-```
-
-The disposal path runs at batch end, not during active extraction. It verifies
-all owners of each capture; a failed independent capture does not block other
-verified groups. No original source removal. Save the exact receipt path.
-Failure or incomplete capture can retain evidence; approved TTL and escalation
-remain mandatory. See [retention](docs/SOURCE_EVIDENCE_RETENTION.md).
-
-### Single-command PDF shard ingestion (Linux)
-
-Use [start.sh](start.sh) (or the compatibility [start_ingestion.sh](start_ingestion.sh))
-instead of manually running census, preflight, init and run. Configure a dedicated
-new/empty destination, a source folder or explicit inventory, and an existing
-empty authorized evidence root in config.ini. The document count is discovered
-automatically: no fixed count, no EXPECTED_PDFS variable, and no launcher-specific
-100-document ceiling. The only workload count limit is max_documents in the
-active JSON selected by [DEPLOYMENT] batch_profile. Set that limit to cover
-the assigned shard and retain a positive staging_min_free_gib. Oversized shards
-are rejected, not truncated. Use a stable source assignment during startup
-and execution. Preserve existing bench02 data.
-
-For a cold-set benchmark clear translation_english_proof; keep dedup and provider
-routing. For a representative reuse benchmark retain the proof and report match
-counts. With the required provider authorizations configured:
-
-```bash
-# When inline translation is enabled, use an actual authorized disposal reference.
-DISPOSAL_REF="$DISPOSAL_REF" ./start.sh
-# When translation is deferred, no disposal reference is needed for ingestion.
-./start.sh
-# Embedding polling interval is optional; Python validates it (5..3600 seconds).
-EMBED_WATCH_SECONDS=30 ./start.sh --embed
-```
-
-The launcher checks every assigned PDF, evidence isolation, resource reserve,
-DB preflight and empty destination; invokes idempotent init --apply, then run
-with text disposal if translation is inline, or without disposal if deferred.
-Run performs its own post-init preflight. This is a fresh-shard launcher, not
-an incremental append or recovery command for populated tables. It does not
-rewrite configs, copy/delete original PDFs or start embeddings. No concurrent
-writers to the same destination; compatibility entry point shares the same lock.
-All output goes to unique logs/ingest-*/console.log with exit_code in result.txt.
-Use scoped recovery for failures. Local control-flow tests use mocked
-application components; live server qualification remains separate.
-
-## 5. Extract now, translate later (PDF-only deferred mode)
-
-On the extraction host:
-
-```ini
-[PIPELINE]
-enable_translation = false
-enable_embeddings = false
-
-[DEPLOYMENT]
-authorized_translation = false
-overlap_embeddings = false
-```
-
-```bash
-python production.py init --apply  # required once for deferred staging
-python production.py preflight
-python -u production.py run --apply
+python production.py init --apply
+python -u production.py finish --apply --receipt "$RECEIPT"
 python production.py status
+python production.py dispose-text --apply --receipt "$RECEIPT" --confirm-no-active-readers
 ```
 
-Stores source-bound prepared native/OCR text in `<chunk_table>_trans_rows`
-with a companion `<chunk_table>_trans_docs` pending manifest. Model observations
-use model_text, not native_text. The final English chunk table remains unchanged.
-Do not use --dispose-after-text or --dispose-evidence in this mode. Only admit
-as much temporary evidence as can be translated and cleaned up before expiry.
+Use the exact original bench03 capture receipt. Finish reuses native pages and
+valid OCR/visual caches, rematerializes chunks/metadata only; missing/invalid
+caches may require provider recovery. No rerendering/recapture in finish.
+Keep the original old tables until the new result is verified. Do not use
+./start.sh on the nonempty bench03 evidence root. Legacy english_v1 is retained
+only for historical compatibility and requires its original profile and
+original cleanup reference. For new sources configure a new empty root and
+compatible native-first target, then simply ./start.sh.
 
-On the translation host, with the same retrieval profile and source identity. Execution switches below are optional defaults; the explicit translation command overrides its own switch.
+## Verification
 
-```ini
-[PIPELINE]
-enable_translation = true
-enable_embeddings = false
-
-[DEPLOYMENT]
-authorized_translation = true
-overlap_embeddings = false
+```sql
+SELECT DISTINCT doc_id, file_name, protocol_number, application_type,
+       application_number, indication_code, document_title, report_date
+FROM multilingual.regulatory_chunks_bench04;
 ```
 
-```bash
-python -u production.py translate --apply
-python production.py status
-# After investigating terminal failures only:
-python -u production.py translate --apply --retry-failed
-```
+Use your actual table name. A NULL value means not found under configured
+rules, not proof that the source lacks it. Query chunk_text for retrieval and
+check source_kind when distinguishing derived observations from transcription.
 
-Bounded by materialize_max_docs, with finish_materialize_workers concurrent
-documents sharing translation_workers network threads and quotas. Successful
-promotion writes the final English document and removes pending rows atomically.
-Failures retain pending text. No PDF rendering or OCR is repeated. Finite run,
-repeat for new pending work; no auto-polling translator yet.
+Bench03 server reported 13/13 captured and staged, 2412.98s wall, but old
+contract did not publish final retrieval without translation. Do not call
+that an end-to-end benchmark. Native-first application tests use disposable
+PostgreSQL and mocked provider responses. Public regulatory PDF validation
+at 3a35621: FDA SCR-016 (78 physical pages, 280 chunks, 91 summary chunks),
+FDA SCR-012 (85 pages, 352 chunks, 98 summary chunks), both correct protocol
+numbers. [Public test log](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46330845239/job/141560037386).
+No private metadata values or live-provider semantic accuracy independently
+verified. Visual numeric corrective-call amplification remains outstanding;
+do not claim performance SLA or full-fleet qualification from public tests.
+See [current checkpoint](docs/PIPELINE_PROJECT_STATE.md).
 
-After English promotion, stop readers on the extraction host and use the
-original complete capture receipt for cleanup (see section 7). The extraction
-host may retain enable_translation=false for this standalone disposal command.
+## Further reference
 
-## 6. Independent fast embeddings
-
-On the embedding host, target the same final retrieval table/profile. Execution switches below are optional defaults for standalone commands; embedding does not enable translation.
-
-```ini
-[PIPELINE]
-enable_translation = true
-enable_embeddings = true
-
-[DEPLOYMENT]
-authorized_embedding = true
-overlap_embeddings = false
-embedding_workers = 12
-embedding_max_chunks = 0
-```
-
-```bash
-python production.py embed-preview
-python -u production.py embed --apply --watch 15
-```
-
-Watch polls committed NULL vectors every 15 seconds between discovery passes;
-workers keep running when temporarily idle. One watch coordinator per job;
-shared provider quota and bounded worker count. It never sees staged native
-text. A signal stops the watch; its exit is not full coverage certification.
-For a finite run, or after stopping watch and fixing a terminal failure:
-
-```bash
-python -u production.py embed --apply --rescan-source
-python -u production.py embed --apply --retry-failed --rescan-source
-```
-
-Do not run finite/rescan/retry against the same job while watch is active.
-See [fast embedding operations](docs/FAST_EMBEDDINGS.md).
-
-## 7. Recovery and temporary evidence disposal
-
-Do not rerun bench02 or regenerate its English proof. Recover only the failed
-document from its original receipt and retained evidence while still authorized.
-Use full document ID (not the log prefix) and unchanged capture settings.
-Enable translation for scoped finish; disable inline embeddings if desired.
-
-```bash
-# Set RECEIPT to the exact original JSONL and DOC_ID to its full verified ID.
-python production.py visual-probe --doc-id "$DOC_ID" --page 2529 --targeted-recovery
-python production.py visual-probe --doc-id "$DOC_ID" --page 2529 --targeted-recovery --apply
-python -u production.py finish --receipt "$RECEIPT" --doc-id "$DOC_ID" --apply
-```
-
-First command is read-only; second makes at most one provider attempt.
-Successful cache entries are reusable; an empty/invalid observation remains
-a failure. Private page 2529 has not been live-qualified.
-
-After complete receipt reconciliation, with all evidence readers stopped,
-approved text-completion disposal can be run separately for an isolated root:
-
-```bash
-: "${DISPOSAL_REF:?Set authorized temporary evidence disposal reference}"
-python production.py dispose-text --apply --receipt "$RECEIPT" \
-  --confirm-no-active-readers --disposal-policy-reference "$DISPOSAL_REF"
-```
-
-Partial outcomes retain unresolved groups; repeat with the same receipt,
-root and reference after resolving failures. Never use broad rm -rf.
-For an interrupted original vector-gated disposal use `dispose-resume`
-with the same flags/reference and original receipt, not dispose-text.
-For vector-aware per-document reconciliation use
-`python production.py completion-audit --receipt "$RECEIPT" --doc-id "$DOC_ID"`.
-Neither mechanical audit nor unlink establishes upstream purge eligibility,
-semantic accuracy or secure erasure across backups.
-
-## 8. Monitoring and release gates
-
-```bash
-python production.py status
-python production.py ocr-status
-grep -E 'finish doc=.*stage=.*code=|visual_metrics=|translation doc=|stage_gate=' ingestion_execution.log
-```
-
-Use final exit code, wall time, distinct expected documents, chunk/source
-reconciliation, failures, pending translation counts, current vector coverage,
-disk high-water mark and disposal receipts. Counts alone are not quality
-certification. Preserve source/native text, scientific numbers, tables,
-OCR and visual observations. No lowering quality to meet throughput.
-
-Remaining gates: private page2529 recovery, visual numeric corrective-call
-amplification, cold-start translation cost/accuracy, failed evidence expiry,
-all persistence/backup routes, independent sustained server throughput.
-Full 656k/1.3M rollout is not qualified. No original PDF deletion by this tool.
-
-## Reference documentation
-
-- [Current engineering checkpoint / benchmark history](docs/PIPELINE_PROJECT_STATE.md)
-- [Server runbook](docs/SERVER_PILOT_RUNBOOK.md)
-- [Source evidence retention](docs/SOURCE_EVIDENCE_RETENTION.md)
-- [Visual quality / text-only persistence audit](docs/VISUAL_QUALITY_AND_TEXT_ONLY_AUDIT.md)
-- [Full production reference](docs/PRODUCTION_REFERENCE.md)
-- [Native extraction and semantic architecture](docs/native_throughput_semantic_v2.md)
+- [Evidence retention](docs/SOURCE_EVIDENCE_RETENTION.md)
 - [Fast embeddings](docs/FAST_EMBEDDINGS.md)
-- [Earlier detailed README (historical)](https://github.com/dhanumjayasaggurthi/chunk_vectors/blob/9012ca9e4a90808e3ad9acca5b7c8307ca021d31/README.md) — advanced public qualification and native table tuning
-- [Legacy README](README_LEGACY.md) — not current production commands
+- [Server runbook](docs/SERVER_PILOT_RUNBOOK.md)
+- [Prior detailed README (historical)](https://github.com/dhanumjayasaggurthi/chunk_vectors/blob/94756ac47f620859cbd426402f36ca2d7814fa9b/README.md)
