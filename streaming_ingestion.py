@@ -434,10 +434,13 @@ def run(d,receipt,*,policy,published=None):
         with contextlib.ExitStack() as stack:
             if remote:
                 spool=stack.enter_context(DownloadSpool(source_config,floor=floor,excluded=(d["evidence"],d["receipts"])))
-                from s3_crawler import _thread_client
-                client=_thread_client()
+                from s3_crawler import make_source_client
+                client=make_source_client(source_config)
+                stack.callback(client.close)
+            else:
+                client=None
             source_rows=iter_inventory(stack.enter_context(d["inventory"].open("rb")),cfg) if d["inventory"] else (
-                iter_source_rows(source_config,root=root,on_error=discovery_error))
+                iter_source_rows(source_config,root=root,on_error=discovery_error,client=client))
             if hasattr(source_rows,"close"):
                 stack.callback(source_rows.close)
             fin=stack.enter_context(futures.ThreadPoolExecutor(max_workers=1))
@@ -463,7 +466,7 @@ def run(d,receipt,*,policy,published=None):
                     with condition:
                         condition.wait(.2)
 
-            try:
+            def checked_entries():
                 for entry in source_rows:
                     fmt=entry.get("format") or Path(entry["path"]).suffix.lower()[1:]
                     with condition:
@@ -480,60 +483,133 @@ def run(d,receipt,*,policy,published=None):
                     if fmt=="docx" and not cfg["authorized_docx_derivatives"]:
                         account(entry,_receipt(entry,"NOT_ADMITTED_DOCX_POLICY"),"FAILED")
                         continue
-                    row=entry
-                    current=None
-                    folder=None
+                    yield entry
+
+            def local_rows():
+                for entry in checked_entries():
                     try:
-                        if remote:
-                            while entry["doc_id"] in active_docs or len(active)>=capacity:
-                                progress()
-                            entry=inspect_remote(entry,client)
-                            current=_checkpoint(d,entry,checkpoint)
-                            if current is not None:
-                                row=current[0]
-                            else:
-                                # Do not download until a native processing slot
-                                # and storage reservation are available.
-                                paused=time.monotonic()
-                                while True:
-                                    limit=guard.poll() if guard else cfg["workers"]
-                                    if len(pending)<limit and not (sequential and not pending and active):
-                                        try:
-                                            check_staging_space(d["evidence"],floor)
-                                            check_staging_space(receipt.parent,floor)
-                                            folder=spool.reserve(entry["source_version"]["size"])
-                                        except StagingSpaceLow:
-                                            folder=None
-                                        if folder is not None:
-                                            break
-                                    if time.monotonic()-paused>(cfg.get("resource_guard") or {}).get("max_pause_seconds",600):
-                                        raise SourceError("SOURCE_ADMISSION_TIMEOUT",systemic=True)
-                                    progress()
-                                row=spool.download(entry,folder,client)
-                                row={**row,**identity(d,row)}
-                        else:
-                            row={**entry,**identity(d,entry)}
-                    except SourceError as exc:
-                        if folder is not None:
-                            spool.release({"download_dir":str(folder)})
-                        account(entry,_receipt(entry,exc.code),"FAILED")
-                        if exc.systemic:
-                            raise
-                        continue
-                    except Exception as exc:
-                        if folder is not None:
-                            spool.release({"download_dir":str(folder)})
+                        row={**entry,**identity(d,entry)}
+                    except (OSError,ValueError) as exc:
                         account(entry,_receipt(entry,"FAILED",error_type=type(exc).__name__),"FAILED")
-                        from psycopg2 import OperationalError,InterfaceError
-                        if isinstance(exc,(OperationalError,InterfaceError,TimeoutError)):
-                            raise
                         continue
+                    yield row,None
+
+            def remote_rows(executor):
+                """One lookahead descriptor, reserved download slots, no corpus queue.
+                Native/finish ownership stays in the existing coordinator.
+                """
+                nonlocal peak
+                entries=iter(checked_entries())
+                transfers={}
+                transferring_docs=set()
+                waiting=None
+                exhausted=False
+                paused=None
+
+                def fetch(entry,folder):
+                    row=spool.download(entry,folder,client)
+                    return {**row,**identity(d,row)}
+
+                def failure(entry,exc,folder=None):
+                    if folder is not None:
+                        spool.release({"download_dir":str(folder)})
+                    code=exc.code if isinstance(exc,SourceError) else type(exc).__name__
+                    account(entry,_receipt(entry,code),"FAILED")
+                    from psycopg2 import OperationalError,InterfaceError
+                    if (isinstance(exc,SourceError) and exc.systemic) or isinstance(exc,(OperationalError,InterfaceError,TimeoutError)):
+                        raise exc
+
+                try:
+                    while transfers or waiting is not None or not exhausted:
+                        # Fill available native reservations first, up to the
+                        # configured network pool. A download occupies a native
+                        # slot and a pipeline slot until handed to capture.
+                        if waiting is None and not exhausted and len(transfers)<source_config["download_workers"]:
+                            try:
+                                waiting=next(entries)
+                                paused=None
+                            except StopIteration:
+                                exhausted=True
+                        if waiting is not None:
+                            with condition:
+                                blocked=waiting["doc_id"] in active_docs or waiting["doc_id"] in transferring_docs
+                                admitted=len(active)+len(transfers)
+                            limit=guard.poll() if guard else cfg["workers"]
+                            if (not blocked and admitted<capacity and len(transfers)<source_config["download_workers"]
+                                    and len(pending)+len(transfers)<limit
+                                    and not (sequential and not pending and active)):
+                                entry=waiting
+                                folder=None
+                                try:
+                                    entry=inspect_remote(entry,client)
+                                    waiting=entry
+                                    current=_checkpoint(d,entry,checkpoint)
+                                    if current is not None:
+                                        waiting=None
+                                        yield current[0],current
+                                        continue
+                                    try:
+                                        check_staging_space(d["evidence"],floor)
+                                        check_staging_space(receipt.parent,floor)
+                                        folder=spool.reserve(entry["source_version"]["size"])
+                                    except StagingSpaceLow:
+                                        folder=None
+                                    if folder is not None:
+                                        transfers[executor.submit(fetch,entry,folder)]=(entry,folder)
+                                        transferring_docs.add(entry["doc_id"])
+                                        with condition:
+                                            peak=max(peak,len(active)+len(transfers))
+                                        waiting=None
+                                        continue
+                                except Exception as exc:
+                                    waiting=None
+                                    failure(entry,exc,folder)
+                                    continue
+                        done=[f for f in transfers if f.done()]
+                        if done:
+                            for future in done:
+                                entry,folder=transfers.pop(future)
+                                transferring_docs.remove(entry["doc_id"])
+                                try:
+                                    row=future.result()
+                                except Exception as exc:
+                                    failure(entry,exc,folder)
+                                    continue
+                                yield row,None
+                            paused=None
+                            continue
+                        if waiting is not None:
+                            paused=paused or time.monotonic()
+                            if time.monotonic()-paused>source_config["admission_timeout_seconds"] and not transfers and not pending:
+                                entry,waiting=waiting,None
+                                failure(entry,SourceError("SOURCE_ADMISSION_TIMEOUT",systemic=True))
+                        if transfers or pending or waiting is not None:
+                            progress()
+                finally:
+                    # Cancel queued network work, drain active GETs before
+                    # releasing their leases. Account every admitted input.
+                    for future,(entry,folder) in transfers.items():
+                        future.cancel()
+                        try:
+                            future.result()
+                        except Exception:
+                            pass
+                        spool.release({"download_dir":str(folder)})
+                        account(entry,_receipt(entry,"NOT_ADMITTED_INTERRUPTED"),"FAILED")
+                    if waiting is not None:
+                        account(waiting,_receipt(waiting,"NOT_ADMITTED_INTERRUPTED"),"FAILED")
+
+            prepared=remote_rows(stack.enter_context(futures.ThreadPoolExecutor(
+                max_workers=source_config["download_workers"],thread_name_prefix="source-get"))) if remote else local_rows()
+            try:
+                for row,current in prepared:
+                    fmt=row["format"]
                     key=(fmt,row["capture_id"])
                     # Same-byte files may share capture paths; serialize
                     # their admission through publication and cleanup.
                     while key in active or len(active)>=capacity:
                         progress()
-                    if current is None:
+                    if current is None and not remote:
                         current=_checkpoint(d,row,checkpoint)
                     if current is not None:
                         candidate,state=current
@@ -612,6 +688,7 @@ def run(d,receipt,*,policy,published=None):
             finally:
                 # All accepted capture workers are drained before the sentinel.
                 try:
+                    prepared.close()
                     while pending and not finished.done():
                         collect(.2)
                 finally:

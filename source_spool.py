@@ -109,6 +109,10 @@ class DownloadSpool:
         _safe_dir(self.root, parent)
         self.limit = settings["temp_max_bytes"]
         self.chunk = settings["download_chunk_bytes"]
+        self.attempts=settings.get("download_attempts",3)
+        self.backoff=settings.get("download_backoff_seconds",1)
+        self.running=0
+        self.peak_running=0
         self.floor = floor
         self.guard = threading.RLock()
         self.reservations = {}
@@ -220,10 +224,13 @@ class DownloadSpool:
             params["VersionId"] = version["version_id"]
         started = time.monotonic()
         fd = _lock(folder / ".lease", shared=True, blocking=True)
+        with self.guard:
+            self.running+=1
+            self.peak_running=max(self.peak_running,self.running)
         try:
             # SDK retries handle request errors. A broken streaming body must
             # restart the entire conditional GET; never append uncertain bytes.
-            for attempt in range(3):
+            for attempt in range(self.attempts):
                 count = 0
                 digest = hashlib.sha256()
                 try:
@@ -260,10 +267,12 @@ class DownloadSpool:
                     if isinstance(exc,OSError) and exc.errno in (errno.ENOSPC,errno.EDQUOT):
                         raise SourceError("SOURCE_TEMP_STORAGE_PRESSURE") from exc
                     error = exc if isinstance(exc, SourceError) else classify_s3_error(exc)
-                    if error.code != "SOURCE_TRANSIENT" or attempt == 2:
+                    if error.code != "SOURCE_TRANSIENT" or attempt+1 == self.attempts:
                         raise error from exc
-                    time.sleep(2 ** attempt)
+                    time.sleep(min(60,self.backoff*2 ** attempt))
         finally:
+            with self.guard:
+                self.running-=1
             os.close(fd)
 
     def report(self):
@@ -276,5 +285,6 @@ class DownloadSpool:
                     "reserved_bytes": sum(self.reservations.values()),
                     "orphan_active_bytes": self.orphan_bytes,
                     "peak_reserved_bytes": self.peak,
+                    "peak_concurrent_downloads":self.peak_running,
                     "temp_max_bytes": self.limit,
                     "free_bytes": shutil.disk_usage(self.root).free}

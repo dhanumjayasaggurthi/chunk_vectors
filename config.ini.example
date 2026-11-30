@@ -152,6 +152,16 @@ session_token =
 temp_dir = /approved/downloads
 temp_max_bytes = 21474836480
 download_chunk_bytes = 1048576
+; Remote GET threads share native admission and byte reservations.
+download_workers = 4
+list_page_size = 1000
+connect_timeout_seconds = 10
+read_timeout_seconds = 120
+request_attempts = 10
+retry_mode = adaptive
+download_attempts = 3
+download_backoff_seconds = 1
+admission_timeout_seconds = 600
 
 [POSTGRES_SOURCE]
 schema = source_schema

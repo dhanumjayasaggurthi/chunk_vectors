@@ -95,8 +95,23 @@ def source_settings(cfg):
     out["temp_dir"] = str(Path(raw))
     out["temp_max_bytes"] = s3.getint("temp_max_bytes", fallback=20*1024**3)
     out["download_chunk_bytes"] = s3.getint("download_chunk_bytes", fallback=1024**2)
-    if not (0 < out["temp_max_bytes"] and 65536 <= out["download_chunk_bytes"] <= 16*1024**2
-            ):
+    # Operating limits, not document-count limits. Defaults preserve old INIs.
+    for key,default,lo,hi in (
+        ("download_workers",4,1,64),("connect_timeout_seconds",10,1,600),
+        ("read_timeout_seconds",120,1,3600),("request_attempts",10,1,100),
+        ("download_attempts",3,1,20),("download_backoff_seconds",1,1,60),
+        ("admission_timeout_seconds",600,1,7200),("list_page_size",1000,1,1000)):
+        value=s3.getint(key,fallback=default)
+        if not lo<=value<=hi:
+            raise ValueError("Invalid S3."+key)
+        out[key]=value
+    out["aws"]={key:s3.get(key,fallback=default) for key,default in (
+        ("region","us-east-1"),("profile",""),("endpoint_url",""),
+        ("access_key_id",""),("secret_access_key",""),("session_token",""))}
+    out["retry_mode"]=s3.get("retry_mode","adaptive").strip()
+    if out["retry_mode"] not in ("standard","adaptive","legacy"):
+        raise ValueError("Invalid S3.retry_mode")
+    if not (0 < out["temp_max_bytes"] and 65536 <= out["download_chunk_bytes"] <= 16*1024**2):
         raise ValueError("Invalid S3 storage/download budget")
     if mode == "postgres":
         section = cfg["POSTGRES_SOURCE"]
@@ -144,7 +159,8 @@ def iter_s3(settings, client=None):
     # Same paginated ListObjectsV2 approach as legacy crawler. Do not
     # run its legacy DB evaluation or issue a redundant bucket probe.
     paginator = client.get_paginator("list_objects_v2")
-    for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+    for page in paginator.paginate(Bucket=bucket, Prefix=prefix,
+                                   PaginationConfig={"PageSize":settings.get("list_page_size",1000)}):
         for obj in page.get("Contents", ()):
             key = obj["Key"]
             uri = "s3://" + bucket + "/" + key
@@ -226,12 +242,12 @@ def iter_nas(root, on_error=None):
         yield {"path": str(path), "file_name": path.name, "format": fmt, **metadata}
 
 
-def iter_source_rows(settings, *, root=None, on_error=None):
+def iter_source_rows(settings, *, root=None, on_error=None, client=None):
     mode = settings["type"]
     if mode == "nas":
         yield from iter_nas(root, on_error)
     elif mode == "s3":
-        yield from iter_s3(settings)
+        yield from iter_s3(settings,client=client)
     elif mode == "postgres":
         yield from iter_postgres(settings)
     else:
