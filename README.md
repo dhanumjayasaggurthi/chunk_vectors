@@ -228,6 +228,19 @@ only for historical compatibility and requires its original profile and
 original cleanup reference. For new sources use the compatible native-first target and a dedicated evidence
 root; the streaming launcher can resume with its own retained evidence.
 
+## Streaming regression validation
+
+Application revision `587965e`: [PostgreSQL integration and Linux/Windows unit tests](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46341556732) passed (37 production tests).
+The actual PostgreSQL streaming test processed nested mixed-case PDF/DOCX
+files, isolated a corrupt PDF, skipped three completed documents on replay,
+then added a file and replaced a changed source without duplicating rows.
+A separate census regression traversed 123 eligible files across 20 nested
+directories with the obsolete cap set to 1. Durable shared-owner cleanup
+and unknown-evidence retention were tested. [Embedding regression](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46341314804)
+passed on the same application code. No live enterprise-corpus throughput
+or abrupt-kill stress certification is claimed. Existing rows predating the
+stream checkpoint may require one-time reconciliation.
+
 ## Verification
 
 ```sql

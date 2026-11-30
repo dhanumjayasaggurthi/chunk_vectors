@@ -6,7 +6,53 @@
 
 **Canonical new-chat handoff.** Read this file from the live branch, [source handshake](SOURCE_EVIDENCE_RETENTION.md), [visual quality audit](VISUAL_QUALITY_AND_TEXT_ONLY_AUDIT.md), [server runbook](SERVER_PILOT_RUNBOOK.md), [architecture](native_throughput_semantic_v2.md) and README. The following checkpoint supersedes historical run instructions. Review code and official sources before implementation; do not rely on a previous chat's assertions. Update this file after each substantive change and record commits, actual tests, limitations, operator actions and exact configuration differences.
 
-## CURRENT P0 — native-first retrieval correction (2026-11-29)
+## CURRENT P0 — uncapped streaming production intake (2026-11-29)
+
+Supersedes bounded pilot launcher instructions. The operator encountered an
+obsolete max_documents rejection. Application revision 587965e removes
+the ingestion/discovery/census cap, ignores deprecated max_documents in
+existing batch JSON, samples startup instead of a mandatory full census,
+and streams recursive regular PDF/DOCX paths in filesystem order without
+following symlinks. No inventory required. Existing process capture and
+finishing runtime, resource guard, quota and embedding feed are reused.
+Live admission is bounded by the capture/finish worker budgets; non-overlap
+uses bounded waves. Publication checkpoints bind source SHA-256, semantic
+identity and current page/chunk coverage. Already-current files skip capture;
+new/changed files publish to the same destination. Source-relative paths in
+document_metadata and actual file_path are recorded. Changed bytes invalidate
+old translation/vectors on atomic replacement. No automatic deletion of
+original files or old publications after moves/renames.
+
+Incremental cleanup uses a per-capture local ownership journal under the
+receipt directory, protected by the existing exclusive evidence-root lease.
+Only registered, verified completed owners release their temporary evidence;
+unresolved, unknown older or unsafe evidence remains. Keep receipt and
+evidence roots paired. No manual external disposal ticket, no fresh-root
+requirement for streaming resume. PDF/DOCX counts, failure receipts and
+discovery errors are reconciled. Existing DOCX image/chart/review limitations
+are explicit REVIEW_REQUIRED outcomes with retained evidence; logical text
+may be published. Legacy English-only capture/finish commands remain
+historical recovery paths. Standalone translation retains its own backfill
+budget; no document-count ceiling applies to new production ingestion.
+
+Validation: application 587965e PostgreSQL job 141594177967 in run
+46341556732 passed all 37 production tests, including actual spawned capture
+workers, nested mixed-case PDF and DOCX, identical-byte PDFs at distinct
+paths, corrupt PDF isolation, repeated runs, new/changed files, incremental
+cleanup, path metadata and durable ownership tests. First test run caught
+an undersized integration fixture pool; corrected without weakening guard.
+All four Linux/Windows main unit jobs passed; embedding unit run 46341314804
+passed on same application code fca4bbf. The earlier public metadata, DOCX,
+language and visual-case regression jobs passed at fca4bbf; broader public
+visual fixture matrix not used as a streaming throughput certificate.
+No live 656k-document benchmark, abrupt process-kill stress qualification,
+or rich DOCX visual interpretation qualification claimed. Existing
+pre-stream publications without checkpoint metadata may need reconciliation.
+Use ./start.sh after merging current code, keep existing quota and resource
+settings and set authorized_docx_derivatives for DOCX when permitted.
+See README.
+
+## Historical P0 — native-first retrieval correction (2026-11-29)
 
 User rejected translation-gated retrieval and manual disposal policy references.
 Bench03 screenshot: 13/13 captures and staged documents, 2412.98s wall,
