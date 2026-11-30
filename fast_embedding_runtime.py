@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import math
+import queue
 import random
 import signal
 import socket
@@ -48,6 +49,9 @@ CREATE TABLE IF NOT EXISTS embedding_runtime.tasks(
  attempts int NOT NULL DEFAULT 0, error_code text, error_message text,
  processing_comment text, updated_at timestamptz DEFAULT now(),
  PRIMARY KEY(job_key,row_id));
+-- Only successful fenced vector writes may populate these proof fields.
+ALTER TABLE embedding_runtime.tasks ADD COLUMN IF NOT EXISTS committed_input_sha256 text;
+ALTER TABLE embedding_runtime.tasks ADD COLUMN IF NOT EXISTS committed_vector_sha256 text;
 CREATE INDEX IF NOT EXISTS embed_claim_idx ON embedding_runtime.tasks
  (job_key,status,lease_until,row_id);
 CREATE TABLE IF NOT EXISTS embedding_runtime.failure_events(
@@ -186,6 +190,104 @@ def initialize(job, quota_key, rpm, tpm, batch_tokens, metadata=None):
     finally:
         release(conn)
 
+class PublicationFeed:
+    """Bounded, process-local hints; the database remains the source of truth.
+
+    Dropped hints are safe: a successful intake always ends in a full sweep.
+    No source text, image data or chunk payload is retained in this queue.
+    """
+    def __init__(self, capacity=64):
+        if type(capacity) is not int or not 1<=capacity<=1024:
+            raise ValueError("Invalid publication feed capacity")
+        self.queue=queue.Queue(maxsize=capacity)
+        self.closed=threading.Event()
+        self.final_scan=False
+        self._lock=threading.Lock()
+        self.notified=0
+        self.deferred=0
+
+    def notify(self,doc_id):
+        with self._lock:
+            if self.closed.is_set():
+                raise RuntimeError("Publication feed already closed")
+            try:
+                self.queue.put_nowait(doc_id)
+                self.notified+=1
+            except queue.Full:
+                self.deferred+=1
+
+    def finish(self,*,final_scan):
+        with self._lock:
+            self.final_scan=bool(final_scan)
+            self.closed.set()
+
+
+def _enqueue_ids(cur,job,ids):
+    psycopg2.extras.execute_values(cur,"""INSERT INTO embedding_runtime.tasks(job_key,row_id)
+       VALUES %s ON CONFLICT (job_key,row_id) DO UPDATE
+       SET status='PENDING',owner=NULL,claim_token=NULL,lease_until=NULL,
+           committed_input_sha256=NULL,committed_vector_sha256=NULL,
+           processing_comment='Source was requeued after rediscovery',updated_at=now()
+       WHERE embedding_runtime.tasks.status IN ('SUCCESS','SKIPPED')
+          OR (embedding_runtime.tasks.status='FAILED' AND embedding_runtime.tasks.error_code='SOURCE_CHANGED')""",
+       [(job,r) for r in ids],page_size=500)
+
+
+def discover_document(c,stop,doc_id):
+    """Discover committed NULL vectors through the indexed document ID.
+
+    Read bounded keyset windows; final full scan catches rows published or
+    replaced behind this cursor. Existing terminal failures are not retried.
+    """
+    cursor=None
+    while not stop.is_set():
+        conn=db()
+        try:
+            with conn.cursor() as cur:
+                where=f"doc_id=%s AND profile_hash=%s AND {c['vec']} IS NULL"
+                args=[doc_id,c["profile_hash"]]
+                if cursor is not None:
+                    where+=f" AND {c['id']}>%s::{c['idtype']}"
+                    args.append(cursor)
+                cur.execute(f"SELECT {c['id']}::text FROM {c['table']} WHERE {where} "
+                            f"ORDER BY {c['id']} LIMIT 2000",args)
+                ids=[r[0] for r in cur.fetchall()]
+                if ids:
+                    _enqueue_ids(cur,c["job"],ids)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            release(conn)
+        if not ids:
+            return
+        cursor=ids[-1]
+
+
+def discover_publications(c,stop,feed):
+    """Keep workers alive during idle intake; finish with an authoritative scan."""
+    while not stop.is_set():
+        try:
+            doc_id=feed.queue.get(timeout=.2)
+        except queue.Empty:
+            if feed.closed.is_set() and feed.queue.empty():
+                break
+            continue
+        discover_document(c,stop,doc_id)
+    if stop.is_set():
+        return
+    if feed.final_scan:
+        # No concurrent publication remains; cursor starts at NULL from run
+        # initialization. This sweep also recovers dropped notifications.
+        discover(c,stop,None)
+    else:
+        # Incomplete intake: drain admitted work locally without ever
+        # setting durable discovery_done. A crash cannot leave a falsely
+        # completed discovery marker behind.
+        c["scoped_discovery_drained"].set()
+
+
 def discover(c, stop, max_chunks):
     job=c["job"]
     while not stop.is_set():
@@ -219,13 +321,7 @@ def discover(c, stop, max_chunks):
                             (*args,limit))
                 ids=[r[0] for r in cur.fetchall()]
                 if ids:
-                    psycopg2.extras.execute_values(cur,"""INSERT INTO embedding_runtime.tasks(job_key,row_id)
-                       VALUES %s ON CONFLICT (job_key,row_id) DO UPDATE
-                       SET status='PENDING',owner=NULL,claim_token=NULL,lease_until=NULL,
-                           processing_comment='Source was requeued after rediscovery',
-                           updated_at=now()
-                       WHERE embedding_runtime.tasks.status IN ('SUCCESS','SKIPPED')""",
-                       [(job,r) for r in ids],page_size=500)
+                    _enqueue_ids(cur,job,ids)
                     cur.execute("UPDATE embedding_runtime.runs SET cursor_id=%s WHERE job_key=%s",(ids[-1],job))
                 else:
                     cur.execute("UPDATE embedding_runtime.runs SET discovery_done=true WHERE job_key=%s",(job,))
@@ -237,6 +333,53 @@ def discover(c, stop, max_chunks):
             raise
         finally:
             release(conn)
+
+def discover_watch_pass(c,stop):
+    """Discover committed NULL vectors without a permanent high-water cursor."""
+    cursor=None
+    admitted=0
+    while not stop.is_set():
+        conn=db()
+        try:
+            with conn.cursor() as cur:
+                where=f"s.{c['vec']} IS NULL"
+                args=[]
+                if c.get("profile_hash"):
+                    where+=" AND s.profile_hash=%s"
+                    args.append(c["profile_hash"])
+                if cursor is not None:
+                    where+=f" AND s.{c['id']}>%s::{c['idtype']}"
+                    args.append(cursor)
+                cur.execute(f"""SELECT s.{c['id']}::text FROM {c['table']} s
+                    WHERE {where} AND NOT EXISTS (
+                        SELECT 1 FROM embedding_runtime.tasks t
+                        WHERE t.job_key=%s AND t.row_id=s.{c['id']}::text
+                        AND (t.status IN ('PENDING','RUNNING') OR (t.status='FAILED' AND t.error_code IS DISTINCT FROM 'SOURCE_CHANGED')))
+                    ORDER BY s.{c['id']} LIMIT 2000""",(*args,c["job"]))
+                ids=[r[0] for r in cur.fetchall()]
+                if ids:
+                    _enqueue_ids(cur,c["job"],ids)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            release(conn)
+        if not ids:
+            break
+        admitted+=len(ids)
+        cursor=ids[-1]
+    return admitted
+
+
+def discover_watch(c,stop,interval):
+    # discovery_done stays false even when the queue is temporarily empty.
+    while not stop.is_set():
+        admitted=discover_watch_pass(c,stop)
+        if admitted:
+            LOG.info("embedding_watch_admitted job_key=%s rows=%s",c["job"],admitted)
+        stop.wait(interval)
+
 
 def claim(c, owner):
     token=str(uuid.uuid4())
@@ -313,15 +456,22 @@ def commit_vectors(c, token, rows):
                 f"""UPDATE {c['table']} t SET {c['vec']}=v.embedding{clear}
                 FROM (VALUES %s) v(row_id,embedding,source_md5)
                 WHERE t.{c['id']}=v.row_id AND md5(t.{c['text']})=v.source_md5
-                  {guard} RETURNING t.{c['id']}::text""",
+                  {guard} RETURNING t.{c['id']}::text,
+                    encode(sha256(convert_to(t.{c['text']},'UTF8')),'hex'),
+                    encode(sha256(convert_to(t.{c['vec']}::text,'UTF8')),'hex')""",
                 values,template=f"(%s::{c['idtype']},%s::vector,%s)",fetch=True,page_size=250)
             done={r[0] for r in changed}
             if done:
-                cur.execute("""UPDATE embedding_runtime.tasks SET status='SUCCESS',
+                cur.execute("""UPDATE embedding_runtime.tasks t SET status='SUCCESS',
                   owner=NULL,claim_token=NULL,lease_until=NULL,updated_at=now(),
+                  committed_input_sha256=v.input_sha,committed_vector_sha256=v.vector_sha,
                   error_code=NULL,error_message=NULL,processing_comment='Vector committed'
-                  WHERE job_key=%s AND claim_token=%s AND row_id=ANY(%s)""",
-                  (c["job"],token,list(done)))
+                  FROM unnest(%s::text[],%s::text[],%s::text[]) AS v(row_id,input_sha,vector_sha)
+                  WHERE t.job_key=%s AND t.claim_token=%s AND t.row_id=v.row_id""",
+                  ([r[0] for r in changed],[r[1] for r in changed],
+                   [r[2] for r in changed],c["job"],token))
+                if cur.rowcount!=len(done):
+                    raise RuntimeError("Embedding proof commit reconciliation failed")
         conn.commit()
         return done
     except Exception:
@@ -604,8 +754,10 @@ def worker(c,owner,stop):
                 continue
             # Completion probe must use indexes, not aggregate COUNT(*) across
             # millions of historical task rows from every idle worker.
-            completed=txn("SELECT discovery_done FROM embedding_runtime.runs WHERE job_key=%s",
-                          (c["job"],),True)[0][0]
+            scoped_done=c.get("scoped_discovery_drained")
+            completed=(scoped_done is not None and scoped_done.is_set()) or txn(
+                "SELECT discovery_done FROM embedding_runtime.runs WHERE job_key=%s",
+                (c["job"],),True)[0][0]
             if completed:
                 remaining=txn("""SELECT EXISTS(SELECT 1 FROM embedding_runtime.tasks
                    WHERE job_key=%s AND status='PENDING' LIMIT 1),
@@ -619,12 +771,21 @@ def worker(c,owner,stop):
         session.close()
 
 def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
-                   retry_failed=False,rescan_source=False):
+                   retry_failed=False,rescan_source=False,publication_feed=None,watch_interval=None):
     """Run many workers/hosts. Per-row failures remain queryable and do not abort the run."""
     global POOL
     if not profile["embedding"]["enabled"]:raise ValueError("Embeddings disabled")
     if not 1<=workers<=128:raise ValueError("workers must be 1..128")
     if max_chunks is not None and max_chunks<1:raise ValueError("max_chunks must be positive")
+    if watch_interval is not None and (type(watch_interval) is not int or not 5<=watch_interval<=3600
+            or dry_run or max_chunks is not None or retry_failed or rescan_source
+            or publication_feed is not None or not profile["embedding"]["reuse_existing"]
+            or not profile.get("_fingerprint")):
+        raise ValueError("Watch requires uncapped reuse-existing current-profile embedding mode")
+    if publication_feed is not None and (dry_run or max_chunks is not None
+            or retry_failed or not rescan_source or not profile["embedding"]["reuse_existing"]
+            or not profile.get("_fingerprint")):
+        raise ValueError("Publication streaming requires an uncapped reuse-existing rescan and current profile")
     azure_cfg=configparser.ConfigParser()
     if not azure_cfg.read("config.ini"):raise ValueError("config.ini missing")
     azure=azure_cfg["AZURE_OPENAI_EMBEDDING"]
@@ -643,6 +804,7 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
     # UUID keeps distinct processes on the same host isolated.
     owner=f"{socket.gethostname()}:{uuid.uuid4()}"
     handlers={}
+    lock_conn=None
     try:
         c=validate(profile,azure,max_chunks)
         c.update(job=job,quota=quota,base=azure["api_base"].rstrip("/"),
@@ -663,6 +825,22 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
             where=f"WHERE {c['vec']} IS NULL" if c["reuse"] else ""
             n=txn(f"SELECT count(*) FROM {c['table']} {where}",fetch=True)[0][0]
             return dict(dry_run=True,eligible=min(n,max_chunks) if max_chunks else n)
+        # Shared lock allows ordinary distributed backfills. Streaming must
+        # own discovery exclusively so another upgraded process cannot mark
+        # discovery_done before all source publications are admitted.
+        lock_conn=db()
+        with lock_conn.cursor() as cur:
+            lock_fn=("pg_try_advisory_lock" if publication_feed is not None or watch_interval is not None
+                     else "pg_try_advisory_lock_shared")
+            cur.execute(f"SELECT {lock_fn}(hashtextextended(%s,0))",
+                        ("embedding-discovery:"+c["table"],))
+            if not cur.fetchone()[0]:
+                raise RuntimeError("Embedding discovery already active in an incompatible mode")
+        lock_conn.commit()
+        if publication_feed is not None or watch_interval is not None:
+            c["profile_hash"]=profile["_fingerprint"]
+        if publication_feed is not None:
+            c["scoped_discovery_drained"]=threading.Event()
         initialize(job,quota,rpm,tpm,c['batch_tokens'],{
             "source_schema": profile["existing_chunks"]["schema"],
             "source_table": profile["existing_chunks"]["table"],
@@ -674,7 +852,7 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
             txn("""UPDATE embedding_runtime.tasks SET status='PENDING',updated_at=now(),
                processing_comment='Explicitly requeued; prior failure reason retained'
                WHERE job_key=%s AND status='FAILED'""",(job,))
-        if rescan_source:
+        if rescan_source or watch_interval is not None:
             txn("UPDATE embedding_runtime.runs SET cursor_id=NULL,discovery_done=false WHERE job_key=%s",(job,))
         if threading.current_thread() is threading.main_thread():
             for sig in (signal.SIGINT,signal.SIGTERM):
@@ -688,7 +866,13 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
         )
         errors=[]
         def producer():
-            try:discover(c,stop,max_chunks)
+            try:
+                if watch_interval is not None:
+                    discover_watch(c,stop,watch_interval)
+                elif publication_feed is None:
+                    discover(c,stop,max_chunks)
+                else:
+                    discover_publications(c,stop,publication_feed)
             except Exception as ex:
                 errors.append(ex)
                 stop.set()
@@ -708,9 +892,20 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
                         raise
             if errors:raise errors[0]
             states,done=status(c)
+            if publication_feed is not None and not publication_feed.final_scan:
+                # The local drain flag never changes the durable cursor.
+                done=False
             LOG.info("embedding_finished job_key=%s states=%s discovery_done=%s",
                      job, states, done)
-            return dict(job_key=job,states=states,discovery_done=done)
+            result=dict(job_key=job,states=states,discovery_done=done)
+            if watch_interval is not None:
+                result["watch_stopped"]=stop.is_set()
+                result["watch_interval_seconds"]=watch_interval
+            if publication_feed is not None:
+                result["publication_streaming"]={"notified":publication_feed.notified,
+                    "deferred_to_final_scan":publication_feed.deferred,
+                    "final_scan":publication_feed.final_scan and done and not stop.is_set()}
+            return result
         finally:
             stop.set()
             discovery.join(timeout=5)
@@ -721,5 +916,8 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
                 WHERE job_key=%s AND owner=%s AND status='RUNNING'""",(job,owner))
     finally:
         for sig,handler in handlers.items():signal.signal(sig,handler)
+        # Closing the session releases the discovery advisory lock.
+        if lock_conn is not None:
+            POOL.putconn(lock_conn,close=True)
         POOL.closeall()
         POOL=None

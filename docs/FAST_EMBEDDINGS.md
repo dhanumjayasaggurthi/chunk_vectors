@@ -1,5 +1,25 @@
 # Distributed existing-table embeddings: operations and rollout
 
+## Current production.py entry point
+
+For the multilingual pipeline use [README section 6](../README.md#6-independent-fast-embeddings).
+With matching retrieval profile/table/model, enable_translation=true,
+enable_embeddings=true, authorized_embedding=true, overlap_embeddings=false,
+embedding_max_chunks=0, run:
+
+~~~bash
+python production.py embed-preview
+python -u production.py embed --apply --watch 15
+~~~
+
+Watch uses one discovery coordinator per job, polling committed NULL vectors
+without requiring PDF or image access. It stays alive on an empty queue.
+Stop watch before finite --rescan-source / --retry-failed. Deferred native
+translation staging is a different table and is not an embedding input.
+The remainder of this document describes the original main.py entry point
+and historical branch details; use the production entry point above for this corpus.
+
+
 This workflow updates **existing PostgreSQL NULL vectors only** without
 re-running PDF, OCR or chunk extraction. The implementation is
 `fast_embedding_runtime.py`, invoked by `main.py --embed-existing`.

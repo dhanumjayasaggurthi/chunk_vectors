@@ -45,6 +45,47 @@ class TestRealDatabase(TestCase):
         engine.POOL.closeall()
         engine.POOL=None
 
+    def test_watch_discovers_late_rows_without_retrying_terminal_failures(self):
+        stop=threading.Event()
+        self.assertEqual(engine.discover_watch_pass(self.cfg,stop),8)
+        self.assertEqual(engine.discover_watch_pass(self.cfg,stop),0)
+        token,ids=engine.claim(self.cfg,"watch")
+        self.assertEqual(len(ids),8)
+        with mock.patch.object(engine,"call",return_value=[[1.0,0.0,0.0] for _ in ids]):
+            engine.process(self.cfg,None,token,ids,stop)
+        engine.txn("UPDATE public.embedding_integration_rows SET embedding=NULL WHERE id=5")
+        engine.txn("UPDATE embedding_runtime.tasks SET status='FAILED' WHERE job_key=%s AND row_id='5'",(self.job,))
+        engine.txn("INSERT INTO public.embedding_integration_rows(id,input_text) VALUES(0,'late low key'),(9,'late high key')")
+        self.assertEqual(engine.discover_watch_pass(self.cfg,stop),2)
+        _,new_ids=engine.claim(self.cfg,"watch")
+        self.assertEqual(set(new_ids),{"0","9"})
+        self.assertEqual(engine.discover_watch_pass(self.cfg,stop),0)
+        self.assertFalse(engine.txn("SELECT discovery_done FROM embedding_runtime.runs WHERE job_key=%s",(self.job,),True)[0][0])
+        # A changed input is safe to rediscover; unrelated terminal provider
+        # failures must not be retried automatically.
+        engine.txn("UPDATE public.embedding_integration_rows SET input_text='translated',embedding=NULL WHERE id=1")
+        engine.txn("UPDATE embedding_runtime.tasks SET status='FAILED',error_code='SOURCE_CHANGED' WHERE job_key=%s AND row_id='1'",(self.job,))
+        self.assertEqual(engine.discover_watch_pass(self.cfg,stop),1)
+        _,changed=engine.claim(self.cfg,"watch")
+        self.assertEqual(changed,["1"])
+
+    def test_vector_commit_persists_matching_text_and_vector_hashes(self):
+        engine.discover(self.cfg,threading.Event(),None)
+        token,ids=engine.claim(self.cfg,"proof-worker")
+        with mock.patch.object(engine,"call",return_value=[[1.0,0.0,0.0] for _ in ids]):
+            engine.process(self.cfg,None,token,ids,threading.Event())
+        def counts():
+            return engine.txn("""SELECT count(*),count(*) FILTER (WHERE
+                  t.committed_input_sha256=encode(sha256(convert_to(r.input_text,'UTF8')),'hex')
+                  AND t.committed_vector_sha256=encode(sha256(convert_to(r.embedding::text,'UTF8')),'hex'))
+                FROM embedding_runtime.tasks t JOIN public.embedding_integration_rows r
+                  ON t.row_id=r.id::text WHERE t.job_key=%s AND t.status='SUCCESS'""",
+                  (self.job,),True)[0]
+        self.assertEqual(counts(),(8,8))
+        engine.txn("UPDATE public.embedding_integration_rows SET input_text='changed' WHERE id=1")
+        engine.txn("UPDATE public.embedding_integration_rows SET embedding='[0,1,0]'::vector WHERE id=2")
+        self.assertEqual(counts(),(8,6))
+
     def test_heartbeat_skips_rows_locked_by_batch_commit(self):
         """Critical regression: heartbeat must never wait on a locked task row."""
         engine.discover(self.cfg,threading.Event(),None)
