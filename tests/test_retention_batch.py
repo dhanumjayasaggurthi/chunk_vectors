@@ -21,8 +21,8 @@ class RetentionBatchTests(unittest.TestCase):
             self.assertEqual(capture_one(row,{},None,{},cfg)["status"],"NOT_ADMITTED_DEADLINE")
             with self.assertRaisesRegex(ValueError,"strictly sorted"):
                 list(iter_inventory(io.BytesIO(raw+raw),cfg))
-            with self.assertRaisesRegex(ValueError,"limits"):
-                list(iter_inventory(io.BytesIO(raw+raw),{**cfg,"max_documents":1}))
+            plain=(json.dumps({"path":str(root/"source.pdf")})+"\n").encode()
+            self.assertEqual(len(list(iter_inventory(io.BytesIO(plain*150),settings({**cfg,"max_documents":1})))),150)
             invalid={**row,"purge_at_utc":"2026-11-24"}
             with self.assertRaisesRegex(ValueError,"UTC"):
                 list(iter_inventory(io.BytesIO(json.dumps(invalid).encode()),cfg))

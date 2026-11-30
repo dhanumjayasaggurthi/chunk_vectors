@@ -69,7 +69,7 @@ authorized_visual_llm = false
 visual_llm_profile = profiles/visual_enrichment_pilot.json
 visual_llm_execution = profiles/visual_enrichment_execution_pilot.json
 authorized_embedding = false
-; Required for inline English publication or translate --apply; false is valid for deferred PDF staging.
+; Required only when translation is selected; native retrieval works without it.
 authorized_translation = false
 translation_model = nmt
 translation_rpm = 30
@@ -95,6 +95,7 @@ renderer = 1.28.2
 visual_profile = profiles/visual_evidence_native.example.json
 authorized_page_derivatives = false
 authorized_receipt_storage = false
+; Enable for DOCX ingestion when derivative storage is permitted.
 authorized_docx_derivatives = false
 
 [GCP]
@@ -118,7 +119,7 @@ dimensions = 1536
 
 [PATHS]
 source_type = nas
-; Normal production source directory; DEPLOYMENT.source_root is an optional override.
+; Recursive PDF/DOCX production root; DEPLOYMENT.source_root is an optional override.
 docs_root = /approved/input/server01
 
 [PIPELINE]

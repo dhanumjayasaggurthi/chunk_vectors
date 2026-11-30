@@ -72,7 +72,9 @@ class EvidenceOwners:
     """
     def __init__(self,d):
         self.root=d["evidence"].resolve(strict=True)
-        self.journal=d["receipts"].resolve(strict=True)/".stream-owners"/_hash(str(self.root))
+        self.receipts=d["receipts"].resolve(strict=True)
+        root_state=self.root.stat()
+        self.journal=self.receipts/".stream-owners"/_hash([str(self.root),root_state.st_dev,root_state.st_ino])
         self.dataset=d["retrieval"]["_fingerprint"]
         self.lock=threading.RLock()
 
@@ -81,6 +83,8 @@ class EvidenceOwners:
         if len(cid)!=64 or any(c not in "0123456789abcdef" for c in cid):
             raise ValueError("Invalid capture ID")
         fmt=row["format"]
+        if fmt not in ("pdf","docx"):
+            raise ValueError("Invalid capture format")
         rel=Path(cid[:2],cid) if fmt=="pdf" else Path("docx",cid[:2],cid)
         folder=self.journal/fmt/cid
         owner=folder/(_hash([self.dataset,row["doc_id"]])+".json")
@@ -91,15 +95,32 @@ class EvidenceOwners:
         from evidence_lifecycle import _sync_dir
         _sync_dir(path)
 
+    @staticmethod
+    def _validate_path(path,root):
+        for parent in (path,*path.parents):
+            if parent==root:
+                break
+            if parent.is_symlink():
+                raise ValueError("Symlink in capture or ownership path")
+            if parent.exists() and (not parent.is_dir() or parent.stat().st_dev!=root.stat().st_dev):
+                raise ValueError("Unsafe directory or foreign filesystem")
+        else:
+            raise ValueError("Path outside managed root")
+
     def register(self,row):
         from visual_evidence import _write_once
         target,folder,owner=self.paths(row)
         with self.lock:
+            self._validate_path(target,self.root)
+            self._validate_path(folder,self.receipts)
             if not folder.exists():
                 # A preexisting untracked capture might belong to a previous
                 # workflow or dataset. It is reusable, but not ours to delete.
                 folder.mkdir(parents=True)
-                self._sync(folder.parent)
+                for parent in (folder,*folder.parents):
+                    if parent==self.receipts:
+                        break
+                    self._sync(parent.parent)
                 if not target.exists() and not target.is_symlink():
                     _write_once(folder/"managed",b"stream-created capture")
                     self._sync(folder)
@@ -113,6 +134,8 @@ class EvidenceOwners:
         """Only after source_completion_audit and durable publication."""
         target,folder,owner=self.paths(row)
         with self.lock:
+            self._validate_path(target,self.root)
+            self._validate_path(folder,self.receipts)
             if not folder.exists():
                 return "NOT_TRACKED"
             if folder.is_symlink() or owner.is_symlink():
@@ -225,7 +248,13 @@ def run(d,receipt,*,policy,published=None):
     validate_isolation(d,policy,fresh=False,text_only=True)
     # Always bound the handoff: even when legacy overlap_enrichment was off,
     # stream to finish rather than staging the entire corpus.
-    cfg,readers=_overlap_batch(d) if d["overlap_enrichment"] else (dict(d["batch"]),0)
+    if d["overlap_enrichment"]:
+        try:
+            cfg,readers=_overlap_batch(d)
+        except ValueError:
+            cfg,readers=dict(d["batch"]),0
+    else:
+        cfg,readers=dict(d["batch"]),0
     cfg["staging_min_free_gib"]=cfg.get("staging_min_free_gib") or d["limits"]["preflight_min_free_gib"]
     floor=cfg["staging_min_free_gib"]*1024**3
     n=require_initialized(d["capture"])
@@ -239,7 +268,7 @@ def run(d,receipt,*,policy,published=None):
     capacity=cfg["workers"]+d["limits"]["finish_workers"]
     active=set()
     pending={}
-    sequential=not d["overlap_enrichment"]
+    sequential=not bool(readers)
     capture_buffer=[]
     inbox=queue.Queue(maxsize=capacity)
     condition=threading.Condition()
@@ -272,6 +301,9 @@ def run(d,receipt,*,policy,published=None):
                 outcomes[capture_status or result["status"]]+=1
                 counts["processed"]+=1
                 by_format[fmt]["processed"]+=1
+                if counts["processed"]%cfg["receipt_flush_every"]==0:
+                    LOG.info("stream progress discovered=%s processed=%s successful=%s skipped=%s failed=%s active=%s",
+                             counts["discovered"],counts["processed"],counts["successful"],counts["skipped"],counts["failed"],len(active))
                 key="successful" if final=="SUCCESS" else ("skipped" if final=="SKIPPED" else "failed")
                 counts[key]+=1
                 by_format[fmt][key]+=1
@@ -454,6 +486,8 @@ def run(d,receipt,*,policy,published=None):
             "resource_guard":guard.report() if guard else None,
             "overlap":{"native_worker_max":cfg["workers"],"reserved_reader_processes":readers,
                        "enrichment_documents_in_flight":d["limits"]["finish_workers"]},
-            "all_local_capture_verified":not counts["failed"] and not counts["discovery_errors"],
+            "all_local_capture_verified":bool(counts["discovered"] and outcomes["LOCAL_CAPTURE_VERIFIED"]==counts["discovered"]),
+            "all_documents_accounted":not counts["discovery_errors"] and counts["processed"]==counts["discovered"],
+            "all_publications_current":not counts["failed"] and not counts["discovery_errors"],
             "disposal":{"status":"INCREMENTAL","outcomes":dict(disposal),"purge_safe":False},
             "purge_safe":False,"durable_storage_verified":False}

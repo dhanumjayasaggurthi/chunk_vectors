@@ -1,6 +1,5 @@
 {
   "workers": 8,
-  "max_documents": 16,
   "admission_margin_seconds": 60,
   "max_inventory_line_bytes": 16384,
   "receipt_flush_every": 32,

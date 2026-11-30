@@ -143,6 +143,58 @@ class EvidenceLifecycleTests(unittest.TestCase):
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_uncapped_recursive_discovery_and_census(self):
+        from retention_batch import iter_source_files,settings
+        from corpus_census import run
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            path,c=fixture(Path(tmp))
+            c["DEPLOYMENT"]["inventory"]=""
+            save(path,c)
+            d=resolve_configuration(path)
+            d["batch"]=settings({**d["batch"],"max_documents":1,"workers":1})
+            self.assertNotIn("max_documents",d["batch"])
+            folder=d["source"].joinpath(*["n"]*20)
+            folder.mkdir(parents=True)
+            for i in range(121):
+                shutil.copyfile(d["source"]/"doc.pdf",folder/(str(i)+".PDF"))
+            (folder/"study.DoCx").write_bytes(b"docx fixture")
+            (folder/"ignored.txt").write_text("not eligible")
+            self.assertEqual(len(list(iter_source_files(d["source"],1))),123)
+            report=run(d)
+            self.assertEqual((report["documents"],report["pdf_documents"],report["docx_documents"]),(123,122,1))
+            usage=type("Usage",(),{"free":20*1024**3})()
+            with patch("production.shutil.disk_usage",return_value=usage):
+                report=_storage_and_inventory(d)
+            self.assertIsNone(report["discovered_documents"])
+            self.assertLessEqual(report["sampled_documents"],d["limits"]["preflight_sample_files"])
+
+    @unittest.skipUnless(__import__("os").name=="posix" and __import__("shutil").rmtree.avoids_symlink_attacks,"POSIX evidence cleanup")
+    def test_stream_ownership_retains_failed_and_unknown_capture(self):
+        from streaming_ingestion import EvidenceOwners,identity
+        with tempfile.TemporaryDirectory() as tmp:
+            path,c=fixture(Path(tmp))
+            d=resolve_configuration(path)
+            a=identity(d,{"path":str(d["source"]/"doc.pdf")})
+            b={**a,"doc_id":"b"*64}
+            owners=EvidenceOwners(d)
+            owners.register(a)
+            owners.register(b)
+            target,_,_=owners.paths(a)
+            target.mkdir(parents=True)
+            (target/"page.png").write_bytes(b"test")
+            self.assertEqual(owners.release(a),"RETAINED_SHARED_OR_UNMANAGED")
+            self.assertTrue(target.exists())
+            owners=EvidenceOwners(d)
+            self.assertEqual(owners.release(b),"REMOVED")
+            self.assertFalse(target.exists())
+            target.mkdir(parents=True)
+            (target/"page.png").write_bytes(b"older unmanaged evidence")
+            owners.register(a)
+            self.assertEqual(owners.release(a),"RETAINED_SHARED_OR_UNMANAGED")
+            self.assertTrue(target.exists())
+
+
     def test_native_first_all_stage_switch_combinations(self):
         with tempfile.TemporaryDirectory() as tmp:
             path,c=fixture(Path(tmp))
@@ -889,6 +941,93 @@ class DeploymentTests(unittest.TestCase):
     and __import__("os").getenv("PGDATABASE")=="embedding_test",
     "Only disposable PostgreSQL integration")
 class DeploymentPostgresTests(unittest.TestCase):
+    def test_streaming_nested_pdf_docx_failures_resume_and_increment(self):
+        import shutil,uuid,zipfile
+        from production import status
+        from streaming_ingestion import run
+        from evidence_lifecycle import evidence_session,configured_reference
+        from page_stage import init
+        from reuse_materialize import init_output,verify_output
+        from deferred_ocr import init as init_ocr
+        from profile_store import _safe_identifier
+        from db import get_conn
+        from docx_evidence import W
+        from retention_batch import settings
+        import fitz
+        with tempfile.TemporaryDirectory() as tmp:
+            path,c=fixture(Path(tmp))
+            suffix=uuid.uuid4().hex[:10]
+            c["POSTGRES"].update(native_table="native_"+suffix,chunk_table="chunks_"+suffix)
+            c["PIPELINE"].pop("text_contract")
+            c["PIPELINE"].update(enable_translation="false",enable_embeddings="false")
+            c["DEPLOYMENT"].update(inventory="",overlap_enrichment="true",
+                                    authorized_translation="false",finish_workers="2")
+            c["RETENTION"]["authorized_docx_derivatives"]="true"
+            save(path,c)
+            d=resolve_configuration(path)
+            d["batch"]=settings({**d["batch"],"workers":3,"max_documents":1})
+            root=d["source"]
+            folder=root/"studies"/"2026"/"reports"
+            folder.mkdir(parents=True)
+            shutil.copyfile(root/"doc.pdf",folder/"duplicate.PDF")
+            with zipfile.ZipFile(folder/"study.DoCx","w",zipfile.ZIP_DEFLATED) as z:
+                z.writestr("[Content_Types].xml","<Types/>")
+                z.writestr("word/document.xml",f'<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>Clinical logical text.</w:t></w:r></w:p></w:body></w:document>')
+            (folder/"broken.pdf").write_bytes(b"invalid PDF")
+            p,q=d["capture"],d["retrieval"]
+            try:
+                init(p,apply=True)
+                init_output(q,apply=True)
+                init_ocr(p,apply=True)
+                output=verify_output(q)
+                def execute(name):
+                    with evidence_session(d["evidence"],exclusive=True):
+                        return run(d,d["receipts"]/(name+".jsonl"),policy=configured_reference(d))
+                first=execute("first")
+                self.assertEqual((first["discovered"],first["processed"],first["successful"],first["failed"]),(4,4,3,1),first)
+                self.assertEqual(first["by_format"]["docx"]["successful"],1)
+                self.assertLessEqual(first["max_in_flight_observed"],first["in_flight_capacity"])
+                self.assertEqual(first["disposal"]["outcomes"]["REMOVED"],3)
+                self.assertEqual(status(d)["retrieval"]["documents"],3)
+                self.assertEqual(list(d["evidence"].rglob("*.png")),[])
+                self.assertEqual(list(d["evidence"].rglob("manifest.json")),[])
+                def stored():
+                    conn=get_conn()
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute(f"""SELECT DISTINCT doc_id,document_metadata->>'source_relative_path',file_path
+                                FROM {output['table']} ORDER BY doc_id""")
+                            return cur.fetchall()
+                    finally:
+                        conn.close()
+                before=stored()
+                self.assertEqual({r[1] for r in before},{"doc.pdf","studies/2026/reports/duplicate.PDF","studies/2026/reports/study.DoCx"})
+                self.assertTrue(all(Path(r[2]).is_file() for r in before))
+                second=execute("second")
+                self.assertEqual((second["successful"],second["skipped"],second["failed"]),(0,3,1),second)
+                self.assertEqual(stored(),before)
+                (folder/"broken.pdf").unlink()
+                shutil.copyfile(root/"doc.pdf",folder/"new.pdf")
+                with fitz.open() as pdf:
+                    pdf.new_page().insert_text((20,40),"Title: Revised clinical document")
+                    pdf.save(root/"doc.pdf")
+                third=execute("third")
+                self.assertEqual((third["discovered"],third["successful"],third["skipped"],third["failed"]),(4,2,2,0),third)
+                self.assertEqual(status(d)["retrieval"]["documents"],4)
+                self.assertTrue(third["all_documents_accounted"])
+                fourth=execute("fourth")
+                self.assertEqual((fourth["skipped"],fourth["failed"]),(4,0),fourth)
+            finally:
+                conn=get_conn()
+                try:
+                    with conn:
+                        with conn.cursor() as cur:
+                            for schema,table in reversed(d["relations"]):
+                                cur.execute("DROP TABLE IF EXISTS "+_safe_identifier(schema)+"."+_safe_identifier(table))
+                finally:
+                    conn.close()
+
+
     def test_native_first_retrieval_translation_and_disposal(self):
         from production import finish_captured,source_completion_audit
         from page_stage import init

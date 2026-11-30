@@ -449,7 +449,7 @@ def run_docx(root,capture_id,profile,*,config,doc_id,file_name,allow_logical_loc
         if translator is not None:
             rows=translator.apply_rows(rows,profile,{"source_file_name":file_name,"source_format":"docx"})
         else:
-            _reject_translation_loss(doc_id,names)
+            _reject_translation_loss(doc_id,names,source_binding if _multilingual_contract(profile) else None)
             if _multilingual_contract(profile):
                 rows=native_publication_rows(rows)
         save_document(doc_id,digest,profile,names,rows,source_binding=source_binding)
@@ -965,11 +965,18 @@ def append_enrichment_rows(struct,profile,rows,parts):
     return rows
 
 
-def _reject_translation_loss(doc_id,names):
+def _reject_translation_loss(doc_id,names,source_binding=None):
     from db import get_conn
     conn=get_conn()
     try:
         with conn.cursor() as cur:
+            # Verified changed source bytes supersede the old translation.
+            if source_binding is not None and names.get("source_binding") is True:
+                cur.execute(f"SELECT source_binding FROM {names['status']} WHERE doc_id=%s",(doc_id,))
+                old=cur.fetchone()
+                if (old and isinstance(old[0],dict) and old[0].get("source_sha256")
+                        and old[0]["source_sha256"]!=source_binding["source_sha256"]):
+                    return
             cur.execute(f"""SELECT 1 FROM {names['table']} WHERE doc_id=%s
                           AND chunk_metadata ? 'translation' LIMIT 1""",(doc_id,))
             if cur.fetchone():
@@ -1042,7 +1049,7 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                     raise ValueError("Native publication version changed during replay")
                 return {"doc_id":str(doc_id),"status":"SKIPPED"}
             if translator is None and not defer_translation:
-                _reject_translation_loss(doc_id,names)
+                _reject_translation_loss(doc_id,names,source_binding if _multilingual_contract(profile) else None)
             tick=time.monotonic()
             try:
                 rows=prepare_document(struct,profile)
