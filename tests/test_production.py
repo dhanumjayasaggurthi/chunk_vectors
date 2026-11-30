@@ -16,6 +16,8 @@ def fixture(root):
     from visual_evidence import digest_file
     c=configparser.ConfigParser()
     c.read(REPO/"config.ini.example")
+    # Preserve regression coverage of the historical English-only mode.
+    c["PIPELINE"]["text_contract"]="english_v1"
     c["POSTGRES"].update(host="localhost",database="embedding_test",user="postgres",password="test",
                          schema="intake_ci",native_table="cv_deploy_pages",chunk_table="cv_deploy_chunks")
     dep=c["DEPLOYMENT"]
@@ -141,6 +143,64 @@ class EvidenceLifecycleTests(unittest.TestCase):
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_native_first_all_stage_switch_combinations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path,c=fixture(Path(tmp))
+            c["PIPELINE"].pop("text_contract")
+            c["DEPLOYMENT"].update(authorized_translation="true",authorized_embedding="true")
+            hashes=set()
+            for translation in (False,True):
+                for embedding in (False,True):
+                    c["PIPELINE"].update(enable_translation=str(translation),enable_embeddings=str(embedding))
+                    save(path,c)
+                    d=resolve_configuration(path)
+                    self.assertEqual(d["retrieval"]["output"]["text_contract"],"multilingual_v1")
+                    self.assertEqual((d["enable_translation"],d["enable_embeddings"]),(translation,embedding))
+                    hashes.add(d["retrieval"]["_fingerprint"])
+            self.assertEqual(len(hashes),1)
+
+    def test_strict_protocol_and_other_metadata_patterns(self):
+        from metadata_extractor import _extract
+        from processing_profile import load_profile
+        for filename in ("deployment_policy.pilot.yml","deployment_policy.example.yml"):
+            rules=load_profile(str(REPO/"profiles"/filename))["metadata"]
+            r=rules["document"]["protocol_number"]
+            for value in ("Protocol Number and title","Protocol Number: and","Protocol Number: NA",
+                          "See protocol number: ABC-123", "Protocol Number: ABC-123 and title",
+                          "Protocol Number: ABC-123\nProtocol Number: XYZ-456"):
+                self.assertIsNone(_extract(value,r),value)
+            for line,expected in (("Protocol Number: SCR-016","SCR-016"),
+                                  ("Protocol No. 5309/0024","5309/0024"),
+                                  ("Numéro de protocole : FR-002","FR-002"),
+                                  ("Protokollnummer: DE-23","DE-23"),
+                                  ("Protocol Number\nABC-2026-001","ABC-2026-001")):
+                self.assertEqual(_extract(line,r),expected,line)
+            for line,expected in (("NDA 123456","123456"),("Application: BLA No. 123456","123456")):
+                self.assertEqual(_extract(line,rules["document"]["application_number"]),expected)
+            self.assertIsNone(_extract("See NDA 123456 and other records",rules["document"]["application_number"]))
+            self.assertEqual(_extract("Study ID: S-001",rules["chunk"]["study_identifier"]),"S-001")
+            self.assertIsNone(_extract("Study ID: and",rules["chunk"]["study_identifier"]))
+            self.assertEqual(_extract("Report Date: 2026-11-29",rules["document"]["report_date"]),"2026-11-29")
+            self.assertEqual(_extract("Indication Code: gMG",rules["document"]["indication_code"]),"gMG")
+            self.assertEqual(_extract("Title: Clinical study",rules["document"]["document_title"]),"Clinical study")
+
+    def test_extractive_summary_is_searchable_not_native(self):
+        from reuse_materialize import append_table_summaries,native_publication_rows
+        summary={"table_id":"t","text":"Source table: 2 columns. Source row: [\"Dose\",\"10 mg\"].",
+                 "limitations":"Representative source rows only.","status":"EXTRACTIVE_SAMPLES_ONLY",
+                 "page_start":1,"page_end":2}
+        raw=("id","doc","f"*64,0,"path","file","Dose | 10 mg","Dose | 10 mg",1,2,"","[]",
+             "{}",json.dumps({"section_id":"s","table_summaries":[summary]}),'["table"]',"{}")
+        profile={"chunking":{"max_tokens":800}}
+        rows=append_table_summaries([raw],profile)
+        self.assertEqual(len(rows),2)
+        published=native_publication_rows(rows)
+        self.assertEqual(published[0][6:8],("Dose | 10 mg","Dose | 10 mg"))
+        self.assertIsNone(published[1][6])
+        self.assertIn("[TABLE SUMMARY",published[1][7])
+        self.assertIn("10 mg",published[1][7])
+        self.assertEqual(json.loads(published[1][13])["source_kind"],"table_summary")
+
     def test_standalone_stage_overrides_only_corresponding_switch(self):
         with tempfile.TemporaryDirectory() as tmp:
             path,c=fixture(Path(tmp))
@@ -826,6 +886,114 @@ class DeploymentTests(unittest.TestCase):
     and __import__("os").getenv("PGDATABASE")=="embedding_test",
     "Only disposable PostgreSQL integration")
 class DeploymentPostgresTests(unittest.TestCase):
+    def test_native_first_retrieval_translation_and_disposal(self):
+        from production import finish_captured,source_completion_audit
+        from page_stage import init
+        from reuse_materialize import init_output,verify_output
+        from deferred_ocr import init as init_ocr
+        from published_translation import translate_one
+        from retention_batch import run_batch
+        from db import get_conn
+        from profile_store import _safe_identifier
+        from translation_stage import GoogleTranslation
+        from unittest.mock import Mock
+        import uuid
+        import fitz
+        from visual_evidence import digest_file
+        with tempfile.TemporaryDirectory() as tmp:
+            path,c=fixture(Path(tmp))
+            suffix=uuid.uuid4().hex[:10]
+            c["POSTGRES"].update(native_table="native_"+suffix,chunk_table="chunks_"+suffix)
+            c["PIPELINE"].pop("text_contract")
+            c["PIPELINE"].update(enable_translation="false",enable_embeddings="false")
+            c["AZURE_OPENAI_EMBEDDING"]["dimensions"]="3"
+            c["DEPLOYMENT"].update(overlap_embeddings="false",authorized_translation="false")
+            save(path,c)
+            d=resolve_configuration(path)
+            p,q=d["capture"],d["retrieval"]
+            source=d["source"]/"doc.pdf"
+            with fitz.open() as pdf:
+                page=pdf.new_page()
+                page.insert_text((40,50),"Protocol Number: ABC-2026-001\nTitle: Clinical study\nNDA 123456\nReport Date: 2026-11-29\nIndication Code: gMG\nStudy ID: S-001\nLe traitement est efficace.")
+                pdf.save(source)
+            inventory=json.loads(d["inventory"].read_text())
+            inventory["source_sha256"]=digest_file(source)
+            d["inventory"].write_text(json.dumps(inventory)+"\n")
+            output=None
+            try:
+                init(p,apply=True)
+                init_output(q,apply=True)
+                init_ocr(p,apply=True)
+                output=verify_output(q)
+                receipt=d["receipts"]/"native-first.jsonl"
+                self.assertEqual(run_batch(d["inventory"],receipt,p,docx_config=d["docx"],config=d["batch"])["outcomes"],{"LOCAL_CAPTURE_VERIFIED":1})
+                member=json.loads(receipt.read_text())
+                doc=member["doc_id"]
+                with patch("translation_stage._google_session") as forbidden:
+                    self.assertEqual(finish_captured(d,receipt),{"SUCCESS":1})
+                    forbidden.assert_not_called()
+                conn=get_conn()
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute(f"""SELECT chunk_id,native_text,chunk_text,english_text,protocol_number,application_number
+                            FROM {output['table']} ORDER BY chunk_index""")
+                        original=cur.fetchall()
+                        self.assertTrue(original)
+                        self.assertTrue(all(r[1]==r[2] and r[3] is None and r[4]=="ABC-2026-001" and r[5]=="123456" for r in original))
+                        cur.execute(f"UPDATE {output['table']} SET chunk_vector='[1,0,0]'::vector")
+                    conn.commit()
+                finally:
+                    conn.close()
+                self.assertTrue(source_completion_audit(d,member,text_only=True)["mechanical_proof_current"])
+                # Temporary image disposal must not depend on translation/vector state.
+                if __import__("os").name=="posix":
+                    from evidence_lifecycle import evidence_session,dispose_text_groups,configured_reference
+                    with evidence_session(d["evidence"],exclusive=True):
+                        report=dispose_text_groups(d,receipt,configured_reference(d),
+                            audit=lambda d,row:source_completion_audit(d,row,text_only=True))
+                    self.assertEqual(report["retained_captures"],0)
+                    self.assertEqual(list(d["evidence"].iterdir()),[])
+                bad=Mock()
+                bad.apply_rows.side_effect=RuntimeError("Synthetic translation error")
+                self.assertEqual(translate_one(q,output,doc,bad),"FAILED")
+                conn=get_conn()
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute(f"SELECT count(*) FROM {output['table']} WHERE chunk_vector IS NOT NULL AND english_text IS NULL")
+                        self.assertEqual(cur.fetchone()[0],len(original))
+                finally:
+                    conn.close()
+                cfg={"model":"nmt","rpm":10000,"max_chars":30000,"timeout_seconds":60,"attempts":1}
+                session=Mock()
+                def reply(*args,**kwargs):
+                    response=Mock(status_code=200)
+                    response.json.return_value={"data":{"translations":[
+                        {"detectedSourceLanguage":"fr","translatedText":"Translated clinical document"}
+                        for _ in kwargs["json"]["q"]]}}
+                    return response
+                session.post.side_effect=reply
+                translator=GoogleTranslation("unused",cfg,session=session)
+                self.assertEqual(translate_one(q,output,doc,translator),"SUCCESS")
+                self.assertEqual(translate_one(q,output,doc,translator),"SKIPPED")
+                conn=get_conn()
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute(f"SELECT chunk_id,native_text,chunk_text,english_text,chunk_vector,protocol_number FROM {output['table']} ORDER BY chunk_index")
+                        actual=cur.fetchall()
+                        self.assertEqual([(r[0],r[1]) for r in actual],[(r[0],r[1]) for r in original])
+                        self.assertTrue(all(r[2]==r[3]=="Translated clinical document" and r[4] is None and r[5]=="ABC-2026-001" for r in actual))
+                finally:
+                    conn.close()
+            finally:
+                conn=get_conn()
+                try:
+                    with conn:
+                        with conn.cursor() as cur:
+                            for schema,table in reversed(d["relations"]):
+                                cur.execute("DROP TABLE IF EXISTS "+_safe_identifier(schema)+"."+_safe_identifier(table))
+                finally:
+                    conn.close()
+
     def test_deferred_pdf_translation_preserves_native_and_promotes_atomically(self):
         from production import finish_captured,status
         from page_stage import init

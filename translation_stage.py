@@ -579,7 +579,7 @@ class GoogleTranslation:
     def apply_rows(self,rows,profile,sources):
         from types import SimpleNamespace
         from reuse_materialize import compose_embedding_text
-        english_contract=profile.get("output",{}).get("text_contract")=="english_v1"
+        english_contract=profile.get("output",{}).get("text_contract") in ("english_v1","multilingual_v1")
         import tiktoken
         encoder=tiktoken.get_encoding(profile["chunking"].get("tokenizer","cl100k_base")) if english_contract else None
         result=list(rows)
@@ -593,7 +593,7 @@ class GoogleTranslation:
                 meta=json.loads(row[13])
                 # Generated descriptions have no retained native source text
                 # in the published contract. Do not infer their language.
-                if meta.get("source_kind")=="visual_model":
+                if meta.get("source_kind") in ("visual_model","table_summary"):
                     continue
                 native=row[6]
                 digest=hashlib.sha256(native.encode()).hexdigest()
@@ -621,7 +621,7 @@ class GoogleTranslation:
                 meta=json.loads(row[13])
                 # Keep model-generated descriptions on the existing path.
                 # Their uncertainty is distinct from language classification.
-                if meta.get("source_kind")=="visual_model":
+                if meta.get("source_kind") in ("visual_model","table_summary"):
                     continue
                 digest=hashlib.sha256(native.encode()).hexdigest()
                 if digest not in decisions:
@@ -669,14 +669,15 @@ class GoogleTranslation:
                     # No native filename, headers or metadata in English text.
                     if len(encoder.encode(english,disallowed_special=()))>profile["embedding"].get("input_max_tokens",6000):
                         raise ValueError("English translation exceeds configured embedding token budget")
-                    model=meta.get("source_kind")=="visual_model"
+                    model=meta.get("source_kind") in ("visual_model","table_summary")
                     if model:
-                        meta["translation"]["status"]="MODEL_ENGLISH_UNVERIFIED"
+                        meta["translation"]["status"]=("MODEL_ENGLISH_UNVERIFIED" if meta.get("source_kind")=="visual_model" else "DERIVED_ENGLISH_UNVERIFIED")
                         native=None
                     else:
                         native=row[6]
                         if language!="en" or english!=native:
                             meta["translation"]["status"]="MACHINE_TRANSLATION_UNVERIFIED"
+                    meta.pop("text_status",None)
                     result[i]=row[:6]+(native,english,)+row[8:13]+(json.dumps(meta,ensure_ascii=False,sort_keys=True),)+row[14:]
                     continue
                 if language!="en":

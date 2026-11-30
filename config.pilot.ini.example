@@ -125,7 +125,7 @@ docs_root = /approved/input/server01
 ; Translation false stages PDF text for later translate --apply; requires embeddings false.
 ; Translation true publishes English inline or permits standalone translate.
 ; Automatic embeddings are independent; see README for embed --watch 15.
-; Inline defaults only: standalone translate/embed CLI commands override their own switch.
+; Both stages are optional; native text is always published for retrieval.
 enable_translation = true
 enable_embeddings = false
 table_summaries_enabled = false

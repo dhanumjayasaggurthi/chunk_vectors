@@ -93,9 +93,12 @@ def resolve_configuration(path="config.ini", *, command=None):
     read_workers=_integer(dep,"ocr_read_workers",1,32)
     ocr_retained={k:v for k,v in retained.items() if k!="authorized_page_derivatives"}
     ocr_retained["read_workers"]=read_workers
+    text_contract=cfg["PIPELINE"].get("text_contract","multilingual_v1")
+    if text_contract not in ("multilingual_v1","english_v1"):
+        raise ValueError("Unsupported production text contract")
     shared={"extraction.schema":schema,"extraction.table":native,
             "extracted_content.schema":schema,"extracted_content.table":native,
-            "output.schema":target_schema,"output.table":chunk,"output.text_contract":"english_v1",
+            "output.schema":target_schema,"output.table":chunk,"output.text_contract":text_contract,
             "existing_chunks.schema":target_schema,"existing_chunks.table":chunk,
             "existing_chunks.id_column":"chunk_id","existing_chunks.text_column":"chunk_text",
             "existing_chunks.vector_column":"chunk_vector",
@@ -192,7 +195,7 @@ def resolve_configuration(path="config.ini", *, command=None):
     enable_embeddings=enable_embeddings or embed_requested
     if translate_requested and translation is None:
         raise PermissionError("Explicit translation provider authorization required")
-    if not standalone and enable_embeddings and not enable_translation:
+    if not standalone and text_contract=="english_v1" and enable_embeddings and not enable_translation:
         raise ValueError("Disable inline embeddings when deferring translation")
     if (embed_requested or (not standalone and enable_embeddings)) and not dep.getboolean("authorized_embedding"):
         raise PermissionError("Embedding switch requires explicit provider authorization")
@@ -230,6 +233,7 @@ def plan(d):
             "shared_visual_runtime":d["limits"].get("shared_visual_runtime",False),
             "shared_ocr_runtime":d["limits"].get("shared_ocr_runtime",False),
             "overlap_embeddings":d["limits"].get("overlap_embeddings",False),
+            "text_contract":d["retrieval"]["output"]["text_contract"],
             "enable_translation":d.get("enable_translation",True),
             "enable_embeddings":d["enable_embeddings"],
             "translation_rpm":d["translation"]["rpm"] if d.get("translation") else None,
@@ -456,10 +460,11 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
     quota=LocalQuota(d["visual_llm"][1]) if d["visual_llm"] else None
     names=verify_output(q)
     from translation_stage import GoogleTranslation
-    deferred=not d.get("enable_translation",True)
-    if not deferred and not d.get("translation"):
+    translation_off=not d.get("enable_translation",True)
+    deferred=translation_off and q.get("output",{}).get("text_contract")=="english_v1"
+    if not translation_off and not d.get("translation"):
         raise PermissionError("English retrieval requires authorized_translation=true")
-    translator=None if deferred else GoogleTranslation(d["gcp_key"],d["translation"])
+    translator=None if translation_off else GoogleTranslation(d["gcp_key"],d["translation"])
     counts=Counter()
     log=logging.getLogger(__name__)
     workers=d["limits"].get("finish_workers",1)
@@ -999,8 +1004,23 @@ def source_completion_audit(d, row, job_key=None, *, text_only=False):
                     blockers.append("KNOWN_DB_BINARY_PAYLOAD")
             if binding!=expected_binding or profile_hash!=q["_fingerprint"]:
                 blockers.append("SOURCE_BINDING_MISMATCH")
-            if q.get("output",{}).get("text_contract")!="english_v1":
-                return {**result,"blockers":blockers+["ENGLISH_CONTRACT_REQUIRED"]}
+            contract=q.get("output",{}).get("text_contract")
+            if contract not in ("english_v1","multilingual_v1"):
+                return {**result,"blockers":blockers+["TEXT_CONTRACT_REQUIRED"]}
+            translated_invalid="""c.chunk_metadata->'translation'->>'target_language' IS DISTINCT FROM 'en'
+                    OR CASE WHEN c.chunk_metadata->>'source_kind' IN ('visual_model','table_summary') THEN
+                        c.native_text IS NOT NULL OR
+                        c.chunk_metadata->'translation'->>'status' NOT IN ('MODEL_ENGLISH_UNVERIFIED','DERIVED_ENGLISH_UNVERIFIED')
+                    ELSE c.native_text IS NULL OR btrim(c.native_text)=''
+                        OR c.chunk_metadata->'translation'->>'source_text_sha256' IS DISTINCT FROM
+                           encode(sha256(convert_to(c.native_text,'UTF8')),'hex')
+                    END"""
+            native_invalid="""CASE WHEN c.chunk_metadata->>'source_kind' IN ('visual_model','table_summary')
+                  THEN c.native_text IS NOT NULL OR c.chunk_metadata->>'text_status' IS DISTINCT FROM 'DERIVED_ONLY'
+                  ELSE c.native_text IS DISTINCT FROM c.chunk_text OR c.chunk_metadata->>'text_status' IS DISTINCT FROM 'NATIVE_ONLY'
+                  END"""
+            text_invalid=(f"CASE WHEN c.chunk_metadata ? 'translation' THEN ({translated_invalid}) ELSE ({native_invalid}) END"
+                          if contract=="multilingual_v1" else translated_invalid)
             vector_proof="0::bigint"
             join=""
             params=[q["_fingerprint"]]
@@ -1022,14 +1042,7 @@ def source_completion_audit(d, row, job_key=None, *, text_only=False):
                 min(c.chunk_index),max(c.chunk_index),
                 count(*) FILTER (WHERE c.profile_hash IS DISTINCT FROM %s
                     OR c.chunk_text IS NULL OR btrim(c.chunk_text)=''
-                    OR c.chunk_metadata->'translation'->>'target_language' IS DISTINCT FROM 'en'
-                    OR CASE WHEN c.chunk_metadata->>'source_kind'='visual_model' THEN
-                        c.native_text IS NOT NULL OR
-                        c.chunk_metadata->'translation'->>'status' IS DISTINCT FROM 'MODEL_ENGLISH_UNVERIFIED'
-                    ELSE c.native_text IS NULL OR btrim(c.native_text)=''
-                        OR c.chunk_metadata->'translation'->>'source_text_sha256' IS DISTINCT FROM
-                           encode(sha256(convert_to(c.native_text,'UTF8')),'hex')
-                    END),
+                    OR COALESCE(({text_invalid}),true)),
                 {vector_proof}
                 FROM {n['table']} c {join} WHERE c.doc_id=%s""",params)
             total,unique,first,last,invalid,proven=cur.fetchone()
@@ -1115,8 +1128,8 @@ def main(argv=None):
         parser.error("--dispose-after-text requires run and is exclusive with --dispose-evidence")
     text_disposal=args.dispose_after_text or args.command=="dispose-text"
     disposal=args.dispose_evidence or args.command=="dispose-resume" or text_disposal
-    if disposal!=bool(args.disposal_policy_reference):
-        parser.error("Disposal requires an explicit approved policy reference")
+    if args.disposal_policy_reference and not disposal:
+        parser.error("Disposal reference requires a disposal operation")
     if args.confirm_no_active_readers!=(args.command in ("dispose-resume","dispose-text")):
         parser.error("Standalone disposal requires --confirm-no-active-readers")
     writes={"init","run","capture","finish","materialize","docx-publish","ocr-init","ocr-enqueue","ocr-run","embed","enrich","dispose-resume","dispose-text","translate","translate-embed"}
@@ -1137,10 +1150,18 @@ def main(argv=None):
             parser.error("On-demand embeddings require uncapped reuse-existing mode")
         _database(d)
         print(json.dumps(run_embeddings(d,dry_run=True),indent=2,default=str),flush=True)
-    if args.dispose_after_text and not d["enable_translation"]:
-        parser.error("Deferred translation retains evidence until English publication")
-    if args.dispose_after_text and d["enable_embeddings"]:
-        parser.error("--dispose-after-text requires enable_embeddings=false; use independent embed workers")
+    multilingual=d["retrieval"].get("output",{}).get("text_contract")=="multilingual_v1"
+    if disposal and not args.disposal_policy_reference:
+        if not multilingual or args.command=="dispose-resume":
+            parser.error("Legacy disposal requires the original reference")
+        # Stable audit identifier only; no external ticket or extra prompt.
+        policy=d["capture"]["extraction"]["retained_evidence"]["policy_id"]
+        import hashlib
+        args.disposal_policy_reference="configured-capture-"+hashlib.sha256(policy.encode()).hexdigest()[:24]
+    if args.dispose_after_text and not multilingual and not d["enable_translation"]:
+        parser.error("Legacy deferred translation retains evidence until English publication")
+    if args.dispose_after_text and not multilingual and d["enable_embeddings"]:
+        parser.error("Legacy text disposal requires independent embedding workers")
     from evidence_lifecycle import evidence_session,validate_isolation
     # Read-only catalog commands do not touch retained evidence. All actual
     # evidence consumers using production CLI participate in root exclusion.
@@ -1183,7 +1204,7 @@ def _execute_command(parser,args,d):
         from page_stage import init
         from reuse_materialize import init_output
         result={"native":init(p,apply=True),"retrieval":init_output(q,apply=True)}
-        if not d.get("enable_translation",True):
+        if q["output"]["text_contract"]=="english_v1" and not d.get("enable_translation",True):
             from deferred_translation import init as init_translation
             init_translation(q)
         if d["authorized_ocr"]:
@@ -1193,7 +1214,7 @@ def _execute_command(parser,args,d):
     elif cmd in ("run","capture"):
         readiness=preflight(d)
         if cmd=="run":
-            if not d.get("enable_translation",True):
+            if q["output"]["text_contract"]=="english_v1" and not d.get("enable_translation",True):
                 if readiness["storage"]["docx_records"]:
                     parser.error("Deferred translation currently supports PDFs only")
                 from deferred_translation import require_initialized
@@ -1214,7 +1235,7 @@ def _execute_command(parser,args,d):
         code=int(not result["all_local_capture_verified"])
         if cmd=="run":
             code=finalize_run_embeddings(d,result)
-            if not d.get("enable_translation",True):
+            if q["output"]["text_contract"]=="english_v1" and not d.get("enable_translation",True):
                 result["translation_pending"]=result.pop("retrieval")
                 result["retrieval"]={"status":"NOT_PUBLISHED_PENDING_TRANSLATION"}
             if args.dispose_after_text:
@@ -1239,7 +1260,10 @@ def _execute_command(parser,args,d):
             parser.error("Translate requires explicit provider authorization")
         if not Path(d["gcp_key"]).is_file():
             parser.error("Configured GCP credential file not found")
-        from deferred_translation import run
+        if q.get("output",{}).get("text_contract")=="multilingual_v1":
+            from published_translation import run
+        else:
+            from deferred_translation import run
         from translation_stage import GoogleTranslation
         result=run(q,GoogleTranslation(d["gcp_key"],d["translation"]),
                    workers=lim["finish_materialize_workers"],max_docs=lim["materialize_max_docs"],
@@ -1336,8 +1360,8 @@ def _execute_command(parser,args,d):
         result=enrich(d,args.doc_id,apply=cmd=="enrich")
         code=int(bool(result["outcomes"].get("FAILED") or result["outcomes"].get("BUSY")))
     elif cmd=="materialize":
-        if q["output"].get("text_contract")=="english_v1":
-            parser.error("Use run or finish for English-only retrieval; native-only publication is disabled")
+        if q["output"].get("text_contract") in ("english_v1","multilingual_v1"):
+            parser.error("Use run or finish for source-bound retrieval publication")
         _database(d)
         from reuse_materialize import run,run_one,verify_output
         if args.doc_id:

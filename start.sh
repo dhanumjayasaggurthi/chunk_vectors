@@ -55,8 +55,6 @@ trap 'rc=$?; printf "exit_code=%s\n" "$rc" > "$RUN_DIR/result.txt"; echo "Exit: 
     /usr/bin/time -p "$PY" -u production.py "${STAGES[@]}" --apply || exit $?
     exit 0
   fi
-  INLINE=$("$PY" -c 'import configparser; c=configparser.ConfigParser(); c.read("config.ini"); print(int(c["PIPELINE"].getboolean("enable_translation", fallback=True)))') || exit $?
-  export INLINE
   "$PY" - <<'PY' || exit $?
 import json, os, shutil
 from pathlib import Path
@@ -64,31 +62,16 @@ from production import resolve_configuration, preflight
 from evidence_lifecycle import validate_isolation
 from retention_batch import iter_inventory, iter_source_files, _expired
 from corpus_census import census_paths
-from deferred_translation import names as pending_names
-from profile_store import _safe_identifier
-from db import get_conn
 
 d = resolve_configuration()
-if d["enable_translation"] != (os.environ["INLINE"] == "1"):
-    raise ValueError("Translation switch changed during startup")
-if d["enable_embeddings"] or d["limits"]["overlap_embeddings"]:
-    raise ValueError("Pilot requires enable_embeddings=false and overlap_embeddings=false")
+if d["retrieval"]["output"]["text_contract"] != "multilingual_v1":
+    raise ValueError("Use the native-first retrieval contract for new ingestion; legacy tables require explicit recovery")
 if not d["authorized_ocr"] or not d["visual_llm"] or (d["enable_translation"] and not d["translation"]):
     raise ValueError("Required OCR, visual and enabled translation processing must be authorized")
 if d["enable_translation"] and d["translation"].get("language_routing", "provider") != "provider":
-    raise ValueError("Use qualified provider routing for this pilot")
-if d["enable_translation"]:
-    validate_isolation(d, os.environ["DISPOSAL_REF"], fresh=True, text_only=True)
-else:
-    root = d["evidence"].resolve(strict=True)
-    if root == root.parent or d["evidence"].is_symlink() or any(root.iterdir()):
-        raise ValueError("Deferred pilot requires an empty dedicated evidence root")
-    for key in ("source", "receipts", "inventory"):
-        if d.get(key) is not None:
-            other = d[key].resolve(strict=True)
-            if root == other or root in other.parents or other in root.parents:
-                raise ValueError("Evidence root must be disjoint from source and receipts")
-    print("Deferred translation: evidence retained until English publication; cleanup is separate.", flush=True)
+    raise ValueError("Use qualified provider routing")
+from evidence_lifecycle import configured_reference
+validate_isolation(d, os.environ["DISPOSAL_REF"] or configured_reference(d), fresh=True, text_only=True)
 reserve = d["batch"].get("staging_min_free_gib", 0)
 if not reserve or shutil.disk_usage(d["evidence"]).free <= reserve * 1024**3:
     raise ValueError("Configure a positive runtime staging reserve with available headroom")
@@ -121,32 +104,11 @@ if census["errors"] or census["pdf_documents"] != discovered:
     raise ValueError("PDF census failed")
 report = preflight(d, before_init=True)
 print(json.dumps(report, indent=2), flush=True)
-# Refuse populated destinations (including abandoned work or pending translation).
-# The pilot is not a recovery command and never truncates or overwrites data.
-relations = [_safe_identifier(s) + "." + _safe_identifier(t) for s, t in d["relations"]]
-relations.extend(pending_names(d["retrieval"]).values())
-conn = get_conn()
-try:
-    with conn.cursor() as cur:
-        cur.execute("SET TRANSACTION READ ONLY")
-        cur.execute("SELECT set_config('statement_timeout',%s,true)", (str(d["limits"]["preflight_statement_timeout_ms"]),))
-        for relation in relations:
-            cur.execute("SELECT to_regclass(%s)", (relation,))
-            if cur.fetchone()[0] is not None:
-                cur.execute(f"SELECT EXISTS (SELECT 1 FROM {relation})")
-                if cur.fetchone()[0]:
-                    raise ValueError("Pilot destination already contains data; use fresh tables or scoped recovery")
-finally:
-    conn.rollback()
-    conn.close()
-print("Pilot checks passed; initialize/verify destination and start.", flush=True)
+print("Preflight passed; initialize/verify configured destination and start.", flush=True)
 PY
   "$PY" -u production.py init --apply || exit $?
   # run performs the post-init preflight itself, before processing.
-  if [[ "$INLINE" == 1 ]]; then
-    /usr/bin/time -p "$PY" -u production.py run --apply --dispose-after-text \
-      --disposal-policy-reference "$DISPOSAL_REF" || exit $?
-  else
-    /usr/bin/time -p "$PY" -u production.py run --apply || exit $?
-  fi
+  EXTRA_DISPOSAL=()
+  if [[ -n "$DISPOSAL_REF" ]]; then EXTRA_DISPOSAL+=(--disposal-policy-reference "$DISPOSAL_REF"); fi
+  /usr/bin/time -p "$PY" -u production.py run --apply --dispose-after-text "${EXTRA_DISPOSAL[@]}" || exit $?
 ) 2>&1 | tee "$RUN_DIR/console.log"

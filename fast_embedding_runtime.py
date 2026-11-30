@@ -228,7 +228,8 @@ def _enqueue_ids(cur,job,ids):
        SET status='PENDING',owner=NULL,claim_token=NULL,lease_until=NULL,
            committed_input_sha256=NULL,committed_vector_sha256=NULL,
            processing_comment='Source was requeued after rediscovery',updated_at=now()
-       WHERE embedding_runtime.tasks.status IN ('SUCCESS','SKIPPED')""",
+       WHERE embedding_runtime.tasks.status IN ('SUCCESS','SKIPPED')
+          OR (embedding_runtime.tasks.status='FAILED' AND embedding_runtime.tasks.error_code='SOURCE_CHANGED')""",
        [(job,r) for r in ids],page_size=500)
 
 
@@ -353,7 +354,7 @@ def discover_watch_pass(c,stop):
                     WHERE {where} AND NOT EXISTS (
                         SELECT 1 FROM embedding_runtime.tasks t
                         WHERE t.job_key=%s AND t.row_id=s.{c['id']}::text
-                        AND t.status IN ('PENDING','RUNNING','FAILED'))
+                        AND (t.status IN ('PENDING','RUNNING') OR (t.status='FAILED' AND t.error_code IS DISTINCT FROM 'SOURCE_CHANGED')))
                     ORDER BY s.{c['id']} LIMIT 2000""",(*args,c["job"]))
                 ids=[r[0] for r in cur.fetchall()]
                 if ids:

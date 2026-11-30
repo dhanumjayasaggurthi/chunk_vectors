@@ -275,7 +275,7 @@ def validate_profile(profile: dict) -> None:
             raise ValueError("embedding.input_max_tokens must be 100..8000")
     output = profile["output"]
     if output:
-        if output.get("text_contract","legacy") not in ("legacy","english_v1"):
+        if output.get("text_contract","legacy") not in ("legacy","english_v1","multilingual_v1"):
             raise ValueError("Invalid output text contract")
         if not output.get("schema") or not output.get("table"):
             raise ValueError("output.schema and output.table are required together")

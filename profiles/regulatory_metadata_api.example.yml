@@ -85,7 +85,7 @@ metadata:
   document:
     protocol_number:
       method: regex
-      pattern: '(?im)\bProtocol\s+(?:Number|No\.?)\s*[:#-]?\s*([A-Za-z0-9_-]+)'
+      pattern: '(?im)^[ \t]*(?:Sponsor[ \t]+)?(?:Protocol[ \t]+(?:Number|No\.?|ID)|Numéro[ \t]+de[ \t]+protocole|Número[ \t]+de[ \t]+protocolo|Protokollnummer)[ \t]*(?:[:#][ \t]*|[ \t]+|\r?\n[ \t]*)(?=[A-Za-z0-9._/-]*[0-9])([A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*)(?=[ \t]*(?:\r?$|\(|\||;))'
       type: string
       enabled: true
       required: false
@@ -115,7 +115,7 @@ metadata:
   chunk:
     study_identifier:
       method: regex
-      pattern: '(?im)\bStudy\s+(?:ID|Number)\s*:\s*([A-Za-z0-9_-]+)'
+      pattern: '(?im)^[ \t]*Study[ \t]+(?:ID|Number|No\.?)[ \t]*[:#][ \t]*(?=[A-Za-z0-9._/-]*[0-9])([A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*)(?=[ \t]*(?:\r?$|\(|\||;))'
       type: string
       enabled: true
       required: false

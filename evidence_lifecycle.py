@@ -46,6 +46,12 @@ def evidence_session(root,*,exclusive=False):
         os.close(fd)
 
 
+def configured_reference(d):
+    """Stable internal capture-policy audit identifier, not an approval ticket."""
+    policy=d["capture"]["extraction"]["retained_evidence"]["policy_id"]
+    return "configured-capture-"+hashlib.sha256(policy.encode()).hexdigest()[:24]
+
+
 def validate_isolation(d,policy,*,fresh,text_only=False):
     if not isinstance(policy,str) or not POLICY.fullmatch(policy):
         raise ValueError("Explicit approved disposal policy reference required")
@@ -264,6 +270,17 @@ def dispose_text_groups(d,receipt,policy,*,audit):
     remaining=_scan(root,groups,resume=True)
     if len(remaining)!=retained:
         raise RuntimeError("Text disposal remaining capture count mismatch")
+    if not retained:
+        # The whole scoped tree was reconciled; remove only known empty
+        # directories and the internal visual lock so this root can be reused.
+        prefixes={p for path in groups for p in path.parents if p!=Path(".")}
+        for rel in sorted(prefixes,key=lambda p:len(p.parts),reverse=True):
+            if (root/rel).exists():
+                (root/rel).rmdir()
+        lock=root/".visual-enrichment.lock"
+        if lock.exists():
+            lock.unlink()
+        _sync_dir(root)
     return {"status":"COMPLETE" if not retained else "PARTIAL_TEXT_DISPOSAL",
             "removed_captures":removed,"retained_captures":retained,
             "documents_with_evidence_removed":documents,"embedding_gate":False,

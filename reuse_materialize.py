@@ -171,8 +171,47 @@ def prepare_document(struct, profile):
             _safe_json(getattr(chunk, "content_types", [])),
             _safe_json(evidence),
         ))
+    if _multilingual_contract(profile):
+        result=append_table_summaries(result,profile)
     return result
 
+
+def append_table_summaries(rows,profile):
+    """Add searchable, source-linked descriptions; raw rows remain intact."""
+    import tiktoken
+    policy=profile["chunking"]
+    encoder=tiktoken.get_encoding(policy.get("tokenizer","cl100k_base"))
+    count=lambda text:len(encoder.encode(text,disallowed_special=()))
+    seen=set()
+    extra=[]
+    for row in rows:
+        meta=json.loads(row[13])
+        for summary in meta.get("table_summaries",[]):
+            tid=summary["table_id"]
+            if tid in seen:
+                continue
+            seen.add(tid)
+            text="[TABLE SUMMARY — EXTRACTIVE]\n"+summary["text"]+"\n"+summary["limitations"]
+            for start,end,piece in _exact_slices(text,policy["max_tokens"],count):
+                index=len(rows)+len(extra)
+                cid=hashlib.sha256((row[2]+"\x00"+row[1]+"\x00"+str(index)).encode()).hexdigest()
+                cm={"source_format":"pdf","source_kind":"table_summary",
+                    "source_facts_verified":False,"section_id":meta.get("section_id") or tid,
+                    "table_id":tid,"summary_method":"extractive_source_rows",
+                    "source_chunk_id":row[0],"table_summary_status":summary["status"],
+                    "char_start":start,"char_end":end}
+                extra.append((cid,row[1],row[2],index,row[4],row[5],piece,piece,
+                    summary["page_start"],summary["page_end"],row[10],row[11],row[12],
+                    _safe_json(cm),_safe_json(["table_summary"]),row[15]))
+    if not extra:
+        return rows
+    result=rows+extra
+    for i,row in enumerate(result):
+        cm=json.loads(row[13])
+        cm.update(previous_chunk_id=result[i-1][0] if i else None,
+                  next_chunk_id=result[i+1][0] if i+1<len(result) else None)
+        result[i]=row[:13]+(_safe_json(cm),)+row[14:]
+    return result
 
 
 DOCX_CHUNK_CONTRACT = "docx_logical_spans_v1"
@@ -407,6 +446,8 @@ def run_docx(root,capture_id,profile,*,config,doc_id,file_name,allow_logical_loc
             rows=translator.apply_rows(rows,profile,{"source_file_name":file_name,"source_format":"docx"})
         else:
             _reject_translation_loss(doc_id,names)
+            if _multilingual_contract(profile):
+                rows=native_publication_rows(rows)
         save_document(doc_id,digest,profile,names,rows,source_binding=source_binding)
         return {"doc_id":doc_id,"status":"SUCCESS",**report}
 
@@ -553,6 +594,21 @@ def _english_contract(profile):
     return profile.get("output",{}).get("text_contract")=="english_v1"
 
 
+def _multilingual_contract(profile):
+    return profile.get("output",{}).get("text_contract")=="multilingual_v1"
+
+
+def native_publication_rows(rows):
+    """Publish native or explicitly derived text without asserting English."""
+    result=[]
+    for row in rows:
+        meta=json.loads(row[13])
+        derived=meta.get("source_kind") in ("visual_model","table_summary")
+        meta["text_status"]="DERIVED_ONLY" if derived else "NATIVE_ONLY"
+        result.append(row[:6]+(None if derived else row[6],row[6])+row[8:13]+(_safe_json(meta),)+row[14:])
+    return result
+
+
 def init_output(profile, *, apply=False):
     """Only an explicit --apply writes DDL; existing tables are never migrated."""
     names = identifiers(profile)
@@ -566,8 +622,17 @@ def init_output(profile, *, apply=False):
         raise ValueError("embedding.dimensions must be 1..16000")
     if len(names["table_name"] + "_doc_idx") > 63:
         raise ValueError("Output index identifier too long")
-    native_column="native_text" if _english_contract(profile) else "source_chunk_text"
-    native_constraint="" if _english_contract(profile) else " NOT NULL"
+    multilingual=_multilingual_contract(profile)
+    native_column="native_text" if _english_contract(profile) or multilingual else "source_chunk_text"
+    native_constraint="" if _english_contract(profile) or multilingual else " NOT NULL"
+    extra_columns=""
+    manifest_extra=""
+    if multilingual:
+        fields=("protocol_number","application_type","application_number","indication_code","document_title","report_date")
+        extra_columns=", english_text text GENERATED ALWAYS AS (CASE WHEN chunk_metadata->'translation'->>'target_language'='en' THEN chunk_text END) STORED"
+        extra_columns+="".join(f", {field} text GENERATED ALWAYS AS (document_metadata->>'{field}') STORED" for field in fields)
+        extra_columns+=", study_identifier text GENERATED ALWAYS AS (chunk_metadata->>'study_identifier') STORED"
+        manifest_extra=", translation_state text NOT NULL DEFAULT 'PENDING' CHECK(translation_state IN ('PENDING','COMPLETE','FAILED'))"
     conn = get_conn()
     try:
         with conn.cursor() as cur:
@@ -595,7 +660,7 @@ def init_output(profile, *, apply=False):
                   document_metadata jsonb NOT NULL,
                   chunk_metadata jsonb NOT NULL,
                   content_types jsonb NOT NULL,
-                  metadata_evidence jsonb NOT NULL
+                  metadata_evidence jsonb NOT NULL{extra_columns}
                 )
             """)
             cur.execute(f"""
@@ -603,7 +668,7 @@ def init_output(profile, *, apply=False):
                   doc_id text PRIMARY KEY, profile_hash text NOT NULL,
                   source_hash text NOT NULL, chunk_count bigint NOT NULL,
                   source_binding jsonb,
-                  updated_at timestamptz NOT NULL DEFAULT now()
+                  updated_at timestamptz NOT NULL DEFAULT now(){manifest_extra}
                 )
             """)
             cur.execute(f"""
@@ -627,6 +692,8 @@ def init_output(profile, *, apply=False):
             seen = {x[0] for x in cur.fetchall()}
             if seen and seen != {profile["_fingerprint"]}:
                 raise ValueError("Output table already contains a different processing profile")
+            if multilingual:
+                cur.execute(f"CREATE INDEX IF NOT EXISTS {_safe_identifier(names['table_name']+'_trans_idx')} ON {names['status']} (doc_id) WHERE translation_state='PENDING'")
         conn.commit()
     except Exception:
         conn.rollback()
@@ -656,10 +723,12 @@ def verify_output(profile, *, logical_locators=False):
                         (profile["output"]["schema"], profile["output"]["table"]))
             columns = dict(cur.fetchall())
             expected = {"chunk_id","doc_id","profile_hash","chunk_index","file_path",
-                        "file_name",("native_text" if _english_contract(profile) else "source_chunk_text"),"chunk_text","chunk_vector",
+                        "file_name",("native_text" if _english_contract(profile) or _multilingual_contract(profile) else "source_chunk_text"),"chunk_text","chunk_vector",
                         "embedding_processing_note","page_start","page_end",
                         "section_title","headers","document_metadata",
                         "chunk_metadata","content_types","metadata_evidence"}
+            if _multilingual_contract(profile):
+                expected.update(("english_text","protocol_number","application_type","application_number","indication_code","document_title","report_date","study_identifier"))
             if not expected.issubset(columns):
                 raise ValueError("Output table incompatible with materialization schema; use a new configured table for the English contract")
             if logical_locators:
@@ -733,17 +802,26 @@ def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_
     if not rows or any(row[1] != doc_id for row in rows):
         raise ValueError("Cannot publish missing/mixed document chunks")
     english=_english_contract(profile)
-    native_column="native_text" if english else "source_chunk_text"
-    if english:
+    multilingual=_multilingual_contract(profile)
+    native_column="native_text" if english or multilingual else "source_chunk_text"
+    if english or multilingual:
         for row in rows:
             meta=json.loads(row[13])
             trans=meta.get("translation",{})
+            derived=meta.get("source_kind") in ("visual_model","table_summary")
+            if multilingual and not trans:
+                if (not isinstance(row[7],str) or not row[7].strip()
+                        or (derived and (row[6] is not None or meta.get("text_status")!="DERIVED_ONLY"))
+                        or (not derived and (row[6]!=row[7] or meta.get("text_status")!="NATIVE_ONLY"))):
+                    raise ValueError("Invalid native-first retrieval text")
+                continue
             if (trans.get("target_language")!="en" or not isinstance(row[7],str)
                     or not row[7].strip() or trans.get("status") not in
-                    ("ENGLISH_SOURCE","MACHINE_TRANSLATION_UNVERIFIED","MODEL_ENGLISH_UNVERIFIED")):
+                    ("ENGLISH_SOURCE","MACHINE_TRANSLATION_UNVERIFIED","MODEL_ENGLISH_UNVERIFIED","DERIVED_ENGLISH_UNVERIFIED")):
                 raise ValueError("English contract requires validated English-target translation for every chunk")
-            if meta.get("source_kind")=="visual_model":
-                if row[6] is not None or trans["status"]!="MODEL_ENGLISH_UNVERIFIED":
+            if derived:
+                expected_status="MODEL_ENGLISH_UNVERIFIED" if meta.get("source_kind")=="visual_model" else "DERIVED_ENGLISH_UNVERIFIED"
+                if row[6] is not None or trans["status"]!=expected_status:
                     raise ValueError("Model observations must not be presented as native source text")
             elif (not isinstance(row[6],str) or not row[6].strip()
                     or trans.get("source_text_sha256")!=hashlib.sha256(row[6].encode()).hexdigest()):
@@ -790,6 +868,9 @@ def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_
                     profile_hash=EXCLUDED.profile_hash,
                     source_hash=EXCLUDED.source_hash,
                     chunk_count=EXCLUDED.chunk_count,updated_at=now(){binding_update}""",params)
+            if multilingual:
+                state="COMPLETE" if all("translation" in json.loads(row[13]) for row in rows) else "PENDING"
+                cur.execute(f"UPDATE {names['status']} SET translation_state=%s WHERE doc_id=%s",(state,doc_id))
             if pending_marker is not None:
                 cur.execute(f"DELETE FROM {pending['docs']} WHERE doc_id=%s",(doc_id,))
                 if cur.rowcount!=1:
@@ -978,6 +1059,8 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                 rows=translator.apply_rows(rows,profile,getattr(struct,"source_metadata",{}))
                 LOG.info("materialize doc=%s stage=translation elapsed_seconds=%.3f",
                          str(doc_id)[:12],time.monotonic()-tick)
+            if translator is None and _multilingual_contract(profile):
+                rows=native_publication_rows(rows)
             tick=time.monotonic()
             save_document(str(doc_id),digest,profile,names,rows,
                           expected_native_version=native_version,source_binding=source_binding)

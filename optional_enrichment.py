@@ -124,7 +124,7 @@ def run(d,doc_id,*,apply=False):
     profile=d["retrieval"]
     if not cfg["enabled"]:
         raise PermissionError("Enable [ENRICHMENT] explicitly")
-    if profile["output"].get("text_contract")!="english_v1":
+    if profile["output"].get("text_contract") not in ("english_v1","multilingual_v1"):
         raise ValueError("Optional enrichment requires the English retrieval contract")
     if not re.fullmatch(r"[0-9a-f]{64}",doc_id or ""):
         raise ValueError("Full document ID required")
