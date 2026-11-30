@@ -2,7 +2,7 @@ name: Main ingestion reuse and performance tests
 
 on:
   push:
-    branches: [feat/main-ingestion-reuse-performance, feat/rich-document-multilingual-v2]
+    branches: [feat/main-ingestion-reuse-performance, feat/rich-document-multilingual-v2, feat/unified-source-ingestion]
   pull_request:
     paths:
       - main.py
@@ -39,6 +39,9 @@ on:
       - page_stage.py
       - retention_batch.py
       - streaming_ingestion.py
+      - source_intake.py
+      - source_spool.py
+      - tests/test_source_intake.py
       - corpus_census.py
       - start.sh
       - tests/test_retention_batch.py
@@ -94,6 +97,8 @@ jobs:
           EOF
       - name: Compile modified modules
         run: python -m py_compile main.py extracted_source.py configurable_chunking.py metadata_extractor.py processing_profile.py reuse_materialize.py page_stage.py ocr_quota.py vision_ocr.py pdf_processor.py db.py db_pool.py semantic_chunking_v2.py table_continuity.py source_evidence_archive.py
+      - name: Source adapter transport and cleanup regressions
+        run: python -m unittest discover -s tests -p 'test_source_intake.py' -v
       - name: Run intake reuse unit tests
         run: python -m unittest discover -s tests -p 'test_*materialize.py' -v
       - name: Semantic-v2 paragraph, table-continuity and metadata integrity

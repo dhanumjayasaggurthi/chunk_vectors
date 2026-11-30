@@ -276,3 +276,19 @@ See [current checkpoint](docs/PIPELINE_PROJECT_STATE.md).
 - [Fast embeddings](docs/FAST_EMBEDDINGS.md)
 - [Server runbook](docs/SERVER_PILOT_RUNBOOK.md)
 - [Prior detailed README (historical)](https://github.com/dhanumjayasaggurthi/chunk_vectors/blob/94756ac47f620859cbd426402f36ca2d7814fa9b/README.md)
+
+
+## Unified source ingestion (candidate branch — qualification required)
+
+Set `[PATHS] source_type = nas | s3 | postgres` in the same local `config.ini`.
+NAS uses `docs_root` or `DEPLOYMENT.source_root`. S3 uses the existing
+`[S3]` bucket/prefix and authentication settings. PostgreSQL uses
+`[POSTGRES_SOURCE]` schema/table/path_column/filename_column/path_mode;
+`uri` means complete S3 URI, `prefix` appends the filename. An optional
+row_id_column provides stable upstream identity. Optional source connection
+settings override the destination connection; the inventory cursor is read-only.
+
+See [unified source runbook](docs/UNIFIED_SOURCE_INGESTION.md) for exact configuration,
+permissions, recovery and release limitations. Existing explicit destination
+names take precedence over folder-derived `native_pages_<folder>` and
+`doc_chunks_<folder>`. Do not deploy this candidate before acceptance.

@@ -52,7 +52,7 @@ def reference_uri(path, name, mode):
         uri = path
     elif mode == "prefix":
         # Explicit prefix mode only. Bucket root is permitted.
-        uri = path.rstrip("/") + "/" + name
+        uri = path + ("" if path.endswith("/") else "/") + name
     else:
         raise ValueError("path_mode must be uri or prefix")
     bucket, key = parse_s3_uri(uri)
@@ -95,9 +95,8 @@ def source_settings(cfg):
     out["temp_dir"] = str(Path(raw))
     out["temp_max_bytes"] = s3.getint("temp_max_bytes", fallback=20*1024**3)
     out["download_chunk_bytes"] = s3.getint("download_chunk_bytes", fallback=1024**2)
-    out["download_workers"] = s3.getint("download_workers", fallback=4)
     if not (0 < out["temp_max_bytes"] and 65536 <= out["download_chunk_bytes"] <= 16*1024**2
-            and 1 <= out["download_workers"] <= 32):
+            ):
         raise ValueError("Invalid S3 storage/download budget")
     if mode == "postgres":
         section = cfg["POSTGRES_SOURCE"]
@@ -276,3 +275,65 @@ def inspect_remote(row, client):
     if version["size"] == 0:
         raise SourceError("EMPTY_SOURCE_OBJECT")
     return {**row, "source_version": version}
+
+
+def reference_relation(profile):
+    """Destination-only inventory provenance; one row per stable reference."""
+    from reuse_materialize import identifiers
+    from profile_store import _safe_identifier
+    table = identifiers(profile)["table"]
+    schema, name = table.rsplit(".", 1)
+    # identifiers() returns already validated SQL identifiers; append only a
+    # fixed suffix to the unquoted name and validate the resulting identifier.
+    return schema + "." + _safe_identifier(name.strip('"') + "_source_refs")
+
+
+def init_reference_store(profile):
+    from db import get_conn
+    relation = reference_relation(profile)
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"""CREATE TABLE IF NOT EXISTS {relation} (
+                reference_id text PRIMARY KEY, doc_id text,
+                original_filename text, canonical_source_uri text,
+                source_table jsonb NOT NULL, inventory_row_id text,
+                source_version jsonb, source_sha256 text,
+                outcome text NOT NULL, error_code text,
+                updated_at timestamptz NOT NULL DEFAULT now())""")
+            cur.execute(f"""CREATE INDEX IF NOT EXISTS {'idx_' + hashlib.sha256(relation.encode()).hexdigest()[:24]} ON {relation}(doc_id)""")
+        conn.commit()
+    finally:
+        conn.rollback()
+        conn.close()
+
+
+def record_reference(profile, row, final, result):
+    if row.get("source_type") != "postgres" or not row.get("reference_id"):
+        return
+    from db import get_conn
+    relation = reference_relation(profile)
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"""INSERT INTO {relation} (
+                reference_id,doc_id,original_filename,canonical_source_uri,
+                source_table,inventory_row_id,source_version,source_sha256,
+                outcome,error_code)
+                VALUES (%s,%s,%s,%s,%s::jsonb,%s,%s::jsonb,%s,%s,%s)
+                ON CONFLICT (reference_id) DO UPDATE SET
+                  doc_id=EXCLUDED.doc_id,original_filename=EXCLUDED.original_filename,
+                  canonical_source_uri=EXCLUDED.canonical_source_uri,
+                  source_table=EXCLUDED.source_table,inventory_row_id=EXCLUDED.inventory_row_id,
+                  source_version=EXCLUDED.source_version,source_sha256=EXCLUDED.source_sha256,
+                  outcome=EXCLUDED.outcome,error_code=EXCLUDED.error_code,updated_at=now()""",
+                (row["reference_id"],row.get("doc_id"),row.get("r_object_id"),
+                 row.get("path") if row.get("doc_id") else None,
+                 json.dumps(row["source_table"]),row.get("inventory_row_id"),
+                 json.dumps(row.get("source_version")),row.get("source_sha256"),final,
+                 None if final in ("SUCCESS","SKIPPED") else
+                 result.get("failure_code",result.get("error_type",result.get("status")))))
+        conn.commit()
+    finally:
+        conn.rollback()
+        conn.close()

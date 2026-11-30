@@ -310,14 +310,18 @@ def run(d,receipt,*,policy,published=None):
     source_config=d.get("source_config",{"type":"nas"})
     remote=source_config["type"]!="nas"
     root=d["source"].resolve(strict=True) if not remote else None
-    from source_intake import iter_source_rows,SourceError,inspect_remote
+    from source_intake import iter_source_rows,SourceError,inspect_remote,init_reference_store,record_reference
     from source_spool import DownloadSpool
     spool=None
+    if source_config["type"]=="postgres":
+        init_reference_store(d["retrieval"])
     active_docs=set()
     receipt=Path(receipt)
     with receipt.open("x",encoding="utf-8") as output:
         def account(row,result,final,*,capture_status=None,cleanup=None):
             nonlocal peak
+            if source_config["type"]=="postgres":
+                record_reference(d["retrieval"],row,final,result)
             fmt=row.get("format") or Path(row["path"]).suffix.lower()[1:]
             with condition:
                 record={**result,"format":fmt,"publication_status":final}
@@ -343,8 +347,8 @@ def run(d,receipt,*,policy,published=None):
                 if row.get("capture_id"):
                     active_docs.discard(row.get("doc_id"))
                 if counts["processed"]%cfg["receipt_flush_every"]==0:
-                    LOG.info("stream progress discovered=%s processed=%s successful=%s skipped=%s failed=%s active=%s",
-                             counts["discovered"],counts["processed"],counts["successful"],counts["skipped"],counts["failed"],len(active))
+                    LOG.info("stream progress discovered=%s processed=%s successful=%s skipped=%s invalid=%s unsupported=%s failed=%s active=%s",
+                             counts["discovered"],counts["processed"],counts["successful"],counts["skipped"],counts["invalid"],counts["unsupported"],counts["failed"],len(active))
                 if capture_status in ("LOCAL_CAPTURE_VERIFIED","SKIPPED_CURRENT_PUBLICATION"):
                     retrieval[final]+=1
                 active.discard((fmt,row.get("capture_id")))
@@ -448,6 +452,7 @@ def run(d,receipt,*,policy,published=None):
                         account(entry,_receipt(entry,"NOT_ADMITTED_DOCX_POLICY"),"FAILED")
                         continue
                     row=entry
+                    current=None
                     folder=None
                     try:
                         if remote:
@@ -471,7 +476,7 @@ def run(d,receipt,*,policy,published=None):
                                             break
                                         if not pending:
                                             raise SourceError("SOURCE_TEMP_STORAGE_PRESSURE")
-                                    if time.monotonic()-paused>cfg.get("resource_guard",{}).get("max_pause_seconds",600):
+                                    if time.monotonic()-paused>(cfg.get("resource_guard") or {}).get("max_pause_seconds",600):
                                         raise SourceError("SOURCE_ADMISSION_TIMEOUT")
                                     progress()
                                 row=spool.download(entry,folder,client)
@@ -495,7 +500,8 @@ def run(d,receipt,*,policy,published=None):
                     # their admission through publication and cleanup.
                     while key in active or len(active)>=capacity:
                         progress()
-                    current=_checkpoint(d,row,checkpoint)
+                    if current is None:
+                        current=_checkpoint(d,row,checkpoint)
                     if current is not None:
                         candidate,state=current
                         if spool is not None and row.get("download_dir"):
@@ -523,7 +529,7 @@ def run(d,receipt,*,policy,published=None):
                         with condition:
                             active.add(key)
                             peak=max(peak,len(active))
-                        active_docs.add(candidate["doc_id"])
+                            active_docs.add(candidate["doc_id"])
                         candidate.update(translate_existing=True,capture_status="SKIPPED_CURRENT_PUBLICATION")
                         inbox.put(candidate)
                         continue
@@ -566,17 +572,25 @@ def run(d,receipt,*,policy,published=None):
                     with condition:
                         active.add(key)
                         peak=max(peak,len(active))
-                    active_docs.add(row["doc_id"])
+                        active_docs.add(row["doc_id"])
                     pending[pool.submit(capture_one,row,d["capture"],n,d["docx"],cfg)]=row
                 while pending:
                     progress()
             finally:
                 # All accepted capture workers are drained before the sentinel.
-                while pending and not finished.done():
-                    collect(.2)
-                if not finished.done():
-                    inbox.put(DONE)
-                finished.result()
+                try:
+                    while pending and not finished.done():
+                        collect(.2)
+                finally:
+                    # Even an exception in cleanup/accounting must wake the
+                    # finishing consumer; otherwise executor shutdown hangs.
+                    while not finished.done():
+                        try:
+                            inbox.put(DONE,timeout=.2)
+                            break
+                        except queue.Full:
+                            pass
+                    finished.result()
         if active or counts["processed"]!=counts["discovered"]:
             raise RuntimeError("Streaming intake accounting mismatch")
     summary={**{k:counts[k] for k in ("discovered","processed","successful","skipped","invalid","unsupported","failed","discovery_errors")},

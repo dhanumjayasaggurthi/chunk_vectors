@@ -144,7 +144,7 @@ class DownloadSpool:
         """Recover only known private download directories with no live reader."""
         self.orphan_bytes = 0
         for folder in self.root.iterdir():
-            if folder.name == ".coordinator":
+            if folder.name == ".coordinator" or folder in self.reservations:
                 continue
             if not NAME.fullmatch(folder.name):
                 raise ValueError("Unknown spool entry; operator review required")
@@ -164,6 +164,8 @@ class DownloadSpool:
         if size > self.limit:
             raise SourceError("SOURCE_EXCEEDS_TEMP_BYTE_BUDGET")
         with self.guard:
+            if self.orphan_bytes:
+                self.reconcile()
             used = sum(self.reservations.values()) + self.orphan_bytes
             # The free-space check includes future writes by reserved workers.
             if used + size > self.limit or shutil.disk_usage(self.root).free < self.floor + used + size:
@@ -245,6 +247,8 @@ class DownloadSpool:
                             "source_version": observed, "source_sha256": digest.hexdigest()}
                 except Exception as exc:
                     partial.unlink(missing_ok=True)
+                    if isinstance(exc,OSError) and exc.errno in (errno.ENOSPC,errno.EDQUOT):
+                        raise SourceError("SOURCE_TEMP_STORAGE_PRESSURE") from exc
                     error = exc if isinstance(exc, SourceError) else classify_s3_error(exc)
                     if error.code != "SOURCE_TRANSIENT" or attempt == 2:
                         raise error from exc

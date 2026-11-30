@@ -73,9 +73,9 @@ def resolve_configuration(path="config.ini", *, command=None):
             raise ValueError("Configure [POSTGRES] "+key)
     schema=_ident(db["schema"],45)
     target_schema=_ident(db.get("chunk_schema",schema),45)
-    folder=_ident(db.get("folder",""),34)
-    native=_ident(db.get("native_table","").strip() or "native_pages_"+folder,45)
-    chunk=_ident(db.get("chunk_table","").strip() or "doc_chunks_"+folder,48)
+    folder=db.get("folder","")
+    native=_ident(db.get("native_table","").strip() or "native_pages_"+_ident(folder,32),45)
+    chunk=_ident(db.get("chunk_table","").strip() or "doc_chunks_"+_ident(folder,32),48)
     relations=[(schema,native+s) for s in ("","_work","_docs","_errors","_visual_ocr")]
     relations.extend((target_schema,chunk+s) for s in ("","_status","_failures"))
     if len(set(relations))!=len(relations):
@@ -85,6 +85,10 @@ def resolve_configuration(path="config.ini", *, command=None):
     from source_intake import source_settings
     source_config=source_settings(cfg)
     remote=source_config["type"]!="nas"
+    if source_config["type"]=="postgres":
+        inv=source_config["inventory"]
+        if (inv["schema"],inv["table"]) in relations+[(target_schema,chunk+"_source_refs")]:
+            raise ValueError("Source inventory must not overlap any destination relation")
     source=None if remote else (_absolute(dep,"source_root") if dep.get("source_root","").strip() else _absolute(cfg["PATHS"],"docs_root"))
     receipts=_absolute(dep,"receipt_dir")
     inventory=_absolute(dep,"inventory") if dep.get("inventory","").strip() else None
@@ -674,6 +678,7 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
             return "NOT_ADMITTED_SYSTEMIC"
         except Exception as exc:
             code=failure_code or safe_failure_code(exc)
+            row.update(failure_stage=stage,failure_code=code)
             log.error("finish doc=%s stage=%s code=%s elapsed=%.2fs",
                       doc[:12],stage,code,time.monotonic()-started)
             # These indicate a provider-wide authorization/deployment problem.
