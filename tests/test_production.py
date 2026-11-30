@@ -962,6 +962,7 @@ class DeploymentPostgresTests(unittest.TestCase):
             c["PIPELINE"].update(enable_translation="false",enable_embeddings="false")
             c["DEPLOYMENT"].update(inventory="",overlap_enrichment="true",
                                     authorized_translation="false",finish_workers="2")
+            c["POSTGRES"]["pool_max_connections"]="16"
             c["RETENTION"]["authorized_docx_derivatives"]="true"
             save(path,c)
             d=resolve_configuration(path)

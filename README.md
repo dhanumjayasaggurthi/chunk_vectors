@@ -2,7 +2,8 @@
 
 One final retrieval table. Optional translation. Optional embeddings.
 One local `config.ini` and a single launcher. PostgreSQL + pgvector; no extra
-queue, service or translation staging table for new ingestion.
+service, broker or translation staging table for new ingestion. Uncapped recursive
+PDF/DOCX intake streams directly into existing extraction and finishing pools.
 
 ## Start
 
@@ -13,7 +14,7 @@ enable_embeddings = false
 ```
 
 ```bash
-./start.sh                      # ingest assigned PDF shard, publish final chunks
+./start.sh                      # ingest all eligible PDF/DOCX files under the root
 ./start.sh --translate          # optional translation from existing final chunks
 ./start.sh --embed              # independent continuous fast embedding workers
 ./start.sh --embed --once       # finite fast embedding backfill
@@ -90,16 +91,19 @@ physical tables are not asserted to have a verified logical grid.
 ## Configuration files
 
 Merge settings into your existing local config, never overwrite credentials.
-No fixed PDF count in the launcher. The active batch JSON max_documents covers
-the assigned folder or inventory; oversized shards are rejected rather than
-silently truncated. Do not use a huge limit to bypass real disk/memory budgets.
+No corpus-size limit, no required inventory, no directory subdivision. Leave
+`DEPLOYMENT.inventory` empty for recursive root discovery. Legacy `max_documents`
+keys are ignored; remove them at your convenience. Worker budgets, per-document
+safety limits, provider quotas and disk-space reserves still apply. Enable
+`RETENTION.authorized_docx_derivatives` when DOCX derivative storage is permitted.
+The source, evidence and receipt directories must exist and be separate.
 
 | File | Settings |
 | --- | --- |
 | [config.ini.example](config.ini.example), [config.pilot.ini.example](config.pilot.ini.example) | PostgreSQL tables, paths, execution switches, provider credentials/authorizations, translation quota, stage workers |
 | [profiles/deployment_policy.pilot.yml](profiles/deployment_policy.pilot.yml) | Native parser/chunking, metadata, extractive summaries, OCR and embedding limits |
 | [profiles/deployment_policy.example.yml](profiles/deployment_policy.example.yml) | General processing defaults |
-| Active batch_profile JSON (e.g. [profiles/retention_batch_pilot.json](profiles/retention_batch_pilot.json)) | workers, max_documents, staging_min_free_gib, resource guard |
+| Active batch_profile JSON (e.g. [profiles/retention_batch_pilot.json](profiles/retention_batch_pilot.json)) | workers, staging_min_free_gib, resource guard |
 | Active visual evidence JSON | 300 DPI, lossless PNG and selection settings |
 | Active visual enrichment execution JSON | Visual workers, RPM, TPM |
 | Active visual model JSON | Model/prompt identity; preserve qualified settings |
@@ -126,15 +130,55 @@ python -m pip check
 ./start.sh
 ```
 
-The launcher performs a full assigned PDF census, evidence isolation, disk
-reserve and DB preflight; initializes/verifies configured tables and runs
-ingestion. It accepts populated compatible new-contract tables for additional
-assigned shards. New shards must have stable source assignments and an empty
-temporary evidence root; successful text disposal removes empty capture
-prefixes and internal visual lock, allowing reuse. If failed evidence remains,
-recover it using the original receipt before starting another shard on that
-root. The legacy start_ingestion.sh delegates to the same launcher and lock.
-All results in logs/ingest-*/console.log and result.txt.
+The launcher initializes/verifies the configured PostgreSQL relations, checks a
+bounded source sample, validates storage and starts recursive discovery. It does
+not perform a full corpus census first or create an inventory. To obtain a
+separate read-only full census, use `python production.py census`.
+
+Configure the source root once (all nested directories feed the same dataset):
+
+```ini
+[DEPLOYMENT]
+source_root = /path/to/regulatory/documents
+inventory =
+```
+
+Case-insensitive PDF and DOCX extensions are supported. Symlinks and nonregular
+entries are excluded. Traversal order is filesystem order, not guaranteed
+alphabetical. The in-flight window is capture workers plus finishing workers;
+the adaptive resource guard can reduce capture admission. Overlap reserves
+reader processes from the configured worker budget; if overlap is disabled or
+cannot reserve readers, bounded capture/finish waves are used. The window is
+not a total-document limit. Unreadable/corrupt documents get failure receipts;
+unreadable directories are reported separately as discovery errors.
+
+Rerun the same `./start.sh` after interruption or after adding files. Existing
+PostgreSQL publication checkpoints are checked against source-byte SHA-256,
+retrieval and extraction semantics, and row/page coverage. Current publications
+skip capture and provider calls; new or changed files are ingested. Unchanged
+native chunks can be translated later without recapture. Source path identity
+is stable for the same absolute path; moving/renaming a file creates a new
+identity and does not automatically delete the old publication. Source files
+are never deleted. Keep assignments stable while a run is active.
+
+All new publications include `document_metadata->>'source_relative_path'`
+and the actual source `file_path` (including for DOCX). Native PDF page and DOCX
+logical span citations are preserved. Successful documents are committed and
+temporary evidence is reclaimed during the run. A small local ownership journal
+under the receipt directory protects content-addressed captures shared by
+duplicate-byte documents and survives restarts. Keep the evidence and receipt
+roots paired. Failed/unresolved or unknown older captures are retained;
+they are not automatically purged. Disk pressure can defer admission until
+active work frees space, or fail remaining admissions when no safe progress is
+possible. DOCX logical text is indexed; existing DOCX visual/chart/review
+limitations are reported as review-required, and evidence retained.
+
+The final JSON report includes discovered, processed (accounted for), successful,
+skipped, failed and discovery-error counts, with PDF/DOCX breakdown, observed
+in-flight peak, and incremental cleanup outcomes. A nonzero exit means some
+eligible work failed or discovery was incomplete, even if other documents were
+published. The shell writes logs/ingest-*/console.log and result.txt. The
+compatibility start_ingestion.sh uses the same launcher and local lock.
 
 Optional manual commands:
 
@@ -143,7 +187,7 @@ python production.py plan
 python production.py status
 python production.py preflight --before-init
 python production.py init --apply
-python production.py run --apply --dispose-after-text
+python production.py run --apply
 python production.py --translate --apply
 python production.py --embed --apply --watch 15
 python production.py --embed --apply
@@ -179,11 +223,10 @@ python production.py dispose-text --apply --receipt "$RECEIPT" --confirm-no-acti
 Use the exact original bench03 capture receipt. Finish reuses native pages and
 valid OCR/visual caches, rematerializes chunks/metadata only; missing/invalid
 caches may require provider recovery. No rerendering/recapture in finish.
-Keep the original old tables until the new result is verified. Do not use
-./start.sh on the nonempty bench03 evidence root. Legacy english_v1 is retained
+Keep the original old tables until the new result is verified. Use the historical finish/dispose-text path for old untracked captures. Legacy english_v1 is retained
 only for historical compatibility and requires its original profile and
-original cleanup reference. For new sources configure a new empty root and
-compatible native-first target, then simply ./start.sh.
+original cleanup reference. For new sources use the compatible native-first target and a dedicated evidence
+root; the streaming launcher can resume with its own retained evidence.
 
 ## Verification
 
