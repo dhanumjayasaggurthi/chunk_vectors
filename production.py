@@ -73,17 +73,23 @@ def resolve_configuration(path="config.ini", *, command=None):
             raise ValueError("Configure [POSTGRES] "+key)
     schema=_ident(db["schema"],45)
     target_schema=_ident(db.get("chunk_schema",schema),45)
-    native=_ident(db["native_table"],45)
-    chunk=_ident(db["chunk_table"],48)
+    folder=_ident(db.get("folder",""),34)
+    native=_ident(db.get("native_table","").strip() or "native_pages_"+folder,45)
+    chunk=_ident(db.get("chunk_table","").strip() or "doc_chunks_"+folder,48)
     relations=[(schema,native+s) for s in ("","_work","_docs","_errors","_visual_ocr")]
     relations.extend((target_schema,chunk+s) for s in ("","_status","_failures"))
     if len(set(relations))!=len(relations):
         raise ValueError("Native, OCR and retrieval table names/companions must not collide")
     dims=_integer(cfg["AZURE_OPENAI_EMBEDDING"],"dimensions",1,16000)
     evidence=_absolute(ret,"root")
-    source=_absolute(dep,"source_root") if dep.get("source_root","").strip() else _absolute(cfg["PATHS"],"docs_root")
+    from source_intake import source_settings
+    source_config=source_settings(cfg)
+    remote=source_config["type"]!="nas"
+    source=None if remote else (_absolute(dep,"source_root") if dep.get("source_root","").strip() else _absolute(cfg["PATHS"],"docs_root"))
     receipts=_absolute(dep,"receipt_dir")
     inventory=_absolute(dep,"inventory") if dep.get("inventory","").strip() else None
+    if remote and inventory is not None:
+        raise ValueError("Legacy inventory is supported only in NAS mode")
     visual=load_visual_profile(ret["visual_profile"])
     if visual["selection_mode"]!="all_pages":
         raise ValueError("Production capture requires all_pages until selective completeness is validated")
@@ -94,6 +100,8 @@ def resolve_configuration(path="config.ini", *, command=None):
     ocr_retained={k:v for k,v in retained.items() if k!="authorized_page_derivatives"}
     ocr_retained["read_workers"]=read_workers
     text_contract=cfg["PIPELINE"].get("text_contract","multilingual_v1")
+    if remote and text_contract!="multilingual_v1":
+        raise ValueError("Remote ingestion requires multilingual_v1")
     if text_contract not in ("multilingual_v1","english_v1"):
         raise ValueError("Unsupported production text contract")
     shared={"extraction.schema":schema,"extraction.table":native,
@@ -203,7 +211,7 @@ def resolve_configuration(path="config.ini", *, command=None):
             or not retrieval["embedding"]["reuse_existing"]):
         raise ValueError("overlap_embeddings requires authorized uncapped reuse-existing embeddings")
     return {"optional_enrichment":optional,"overlap_enrichment":overlap,"enable_embeddings":enable_embeddings,"enable_translation":enable_translation,"translation":translation,"visual_llm":vision,"capture":capture,"retrieval":retrieval,"batch":batch,"docx":docx,
-            "evidence":evidence,"source":source,"receipts":receipts,"inventory":inventory,
+            "evidence":evidence,"source":source,"receipts":receipts,"inventory":inventory,"source_config":source_config,
             "limits":limits,"relations":relations,
             "authorized_ocr":dep.getboolean("authorized_ocr"),
             "authorized_embedding":dep.getboolean("authorized_embedding"),
@@ -218,7 +226,7 @@ def plan(d):
     from deferred_ocr import tables
     native=names(d["capture"])
     output=identifiers(d["retrieval"])
-    return {"native_tables":{k:native[k] for k in ("published","work","docs","errors")},
+    return {"source_type":d.get("source_config",{}).get("type","nas"),"native_tables":{k:native[k] for k in ("published","work","docs","errors")},
             "ocr_table":tables(d["capture"])["ocr"],
             "retrieval_tables":{k:output[k] for k in ("table","status","failures")},
             "native_fingerprint":extraction_fingerprint(d["capture"]),
@@ -259,18 +267,30 @@ def _storage_and_inventory(d):
     expected=d["capture"]["extraction"]["retained_evidence"]["renderer"]
     if expected!=str(fitz.VersionBind):
         raise ValueError("Configured renderer does not match installed PyMuPDF")
-    source=d["source"].resolve(strict=True)
+    source=d["source"].resolve(strict=True) if d["source"] is not None else None
     evidence=d["evidence"].resolve(strict=True)
     receipts=d["receipts"].resolve(strict=True)
-    if not source.is_dir() or not os.access(source,os.R_OK|os.X_OK):
+    if source is not None and (not source.is_dir() or not os.access(source,os.R_OK|os.X_OK)):
         raise ValueError("Source root not readable")
     for target in (evidence,receipts):
         if not target.is_dir() or not os.access(target,os.W_OK|os.X_OK):
             raise ValueError("Approved output directory not writable")
-        if target==source or source in target.parents:
+        if source is not None and (target==source or source in target.parents):
             raise ValueError("Output directories must be outside the source purge tree")
         if shutil.disk_usage(target).free<d["limits"]["preflight_min_free_gib"]*1024**3:
             raise ValueError("Output filesystem below configured free-space floor")
+    if source is None:
+        tmp=Path(d["source_config"]["temp_dir"])
+        if tmp.is_symlink() or not tmp.is_dir() or not os.access(tmp,os.W_OK|os.X_OK):
+            raise ValueError("Remote temporary directory must exist and be writable")
+        tmp=tmp.resolve(strict=True)
+        if any(tmp==other or tmp in other.parents or other in tmp.parents for other in (evidence,receipts)):
+            raise ValueError("Remote temporary directory must be isolated")
+        if shutil.disk_usage(tmp).free<d["limits"]["preflight_min_free_gib"]*1024**3:
+            raise ValueError("Remote temporary filesystem below free-space floor")
+        return {"source_mode":d["source_config"]["type"],"discovered_documents":None,
+                "docx_records":0,"sampled_documents":0,"renderer":expected,
+                "scope":"Remote source validation is deferred to bounded admission"}
     # Startup checks a bounded sample, not the entire corpus. Per-document
     # readability, authorization and source-version checks run at admission.
     from itertools import islice
@@ -1211,6 +1231,8 @@ def _execute_command(parser,args,d):
     q=d["retrieval"]
     lim=d["limits"]
     cmd=args.command
+    if d.get("source_config",{}).get("type","nas")!="nas" and cmd in ("capture","census"):
+        parser.error("Remote sources use the unified run command")
     code=0
     if cmd=="plan":
         result=plan(d)
@@ -1291,7 +1313,7 @@ def _execute_command(parser,args,d):
             # Native-first text disposal is independent of the optional vector
             # phase; overlap mode may already have completed its vector work.
             if result.get("streaming"):
-                code=int(bool(result["failed"] or result["discovery_errors"]))
+                code=int(bool(result["failed"] or result.get("invalid",0) or result["discovery_errors"]))
                 if d["enable_embeddings"]:
                     if "embedding" not in result:
                         result["embedding"]=run_embeddings(d,rescan_source=True)

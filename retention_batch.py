@@ -133,7 +133,9 @@ def capture_one(row,profile,n,docx_config,cfg):
         with staging_disk_floor(floor):
             if floor:
                 check_staging_space(profile["extraction"]["retained_evidence"]["root"],floor)
-            return _capture_one_scoped(row,profile,n,docx_config,cfg,started,timer)
+            from source_spool import source_reader
+            with source_reader(row):
+                return _capture_one_scoped(row,profile,n,docx_config,cfg,started,timer)
     except StagingSpaceLow:
         return _receipt(row,"INCOMPLETE_STORAGE_PRESSURE",started_at_utc=started.isoformat(),
                         elapsed_seconds=round(time.monotonic()-timer,3))
@@ -141,11 +143,12 @@ def capture_one(row,profile,n,docx_config,cfg):
 
 def _capture_one_scoped(row,profile,n,docx_config,cfg,started,timer):
     from visual_evidence import StagingSpaceLow
-    path=row["path"]
+    path=row.get("local_path",row["path"])
     try:
         if Path(path).suffix.lower()==".pdf":
             from page_stage import stage_one
-            report=stage_one(path,profile,n,None,expected_source_sha256=row.get("source_sha256"))
+            remote_kw={"doc_id":row["doc_id"],"source_uri":row["path"],"source_filename":row["file_name"]} if row.get("local_path") else {}
+            report=stage_one(path,profile,n,None,expected_source_sha256=row.get("source_sha256"),**remote_kw)
             ev=report.get("retained_evidence")
             checked=bool(ev and ev.get("local_content_verified")
                          and (not row.get("source_sha256") or ev.get("source_pdf_sha256")==row["source_sha256"])
@@ -177,8 +180,8 @@ def _capture_one_scoped(row,profile,n,docx_config,cfg,started,timer):
                            authorized_derivatives=cfg["authorized_docx_derivatives"],
                            config=docx_config,expected_source_sha256=row.get("source_sha256"))
             checked=report["local_content_verified"] and (not row.get("source_sha256") or report["source_docx_sha256"]==row["source_sha256"])
-            fields={"doc_id":"docx:"+hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest(),
-                    "file_name":Path(path).name,"source_sha256":report["source_docx_sha256"],
+            fields={"doc_id":row.get("doc_id") or "docx:"+hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest(),
+                    "file_name":row.get("file_name",Path(path).name),"source_sha256":report["source_docx_sha256"],
                     "capture_id":report["capture_id"],"local_content_verified":checked,
                     "skipped_verified":report["skipped_verified"],
                     "unresolved_entries":len(report["unresolved"]),"story_parts":report["story_parts"],

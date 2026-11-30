@@ -769,6 +769,7 @@ def _tables(pages, path, cfg):
 def stage_one(
     file_path, profile, n, limiter=None, *,
     doc_id=None, ocr_gate=None, chart_gate=None, expected_source_sha256=None,
+    source_uri=None, source_filename=None,
 ):
     from pdf_processor import PDFProcessor
     cfg=settings(profile)
@@ -868,8 +869,11 @@ def stage_one(
                 if page.page_number in invalid:
                     continue
                 try:
-                    rows.append(_page_row(page,window,source,fingerprint,
-                                          forbid_vector_preview=retained_cfg is not None))
+                    record=_page_row(page,window,source,fingerprint,
+                                     forbid_vector_preview=retained_cfg is not None)
+                    if source_uri is not None:
+                        record=record[:11]+(source_uri,source_filename or path.name)+record[13:]
+                    rows.append(record)
                 except Exception as exc:
                     invalid[page.page_number]=exc
             phase_started=time.monotonic()
