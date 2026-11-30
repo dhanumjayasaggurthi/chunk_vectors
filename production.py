@@ -144,6 +144,9 @@ def resolve_configuration(path="config.ini", *, command=None):
         ("ocr_max_jobs",1,1000000),("embedding_workers",1,128),
         ("embedding_max_chunks",0,1000000000))}
     # Operational only: do not alter extraction or retrieval profile identity.
+    limits["ocr_completion_wait_seconds"]=dep.getint("ocr_completion_wait_seconds",fallback=900)
+    if not 1<=limits["ocr_completion_wait_seconds"]<=7200:
+        raise ValueError("ocr_completion_wait_seconds must be 1..7200")
     finish_workers=dep.getint("finish_workers",1)
     if not 1<=finish_workers<=8:
         raise ValueError("finish_workers must be 1..8")
@@ -592,14 +595,20 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
                 stage="ocr_discovery"
                 tick=time.monotonic()
                 with stage_gate(ocr_gate,doc,stage):
-                    discovered=ocr.enqueue(p,doc_id=doc,max_docs=1,apply=True)
+                    discovered=row.get("_ocr_discovery")
+                    if discovered is None:
+                        discovered=ocr.enqueue(p,doc_id=doc,max_docs=1,apply=True)
+                        row["_ocr_discovery"]=discovered
+                    coverage_args=(p,doc,row["source_sha256"],discovered["candidates"])
+                    if "candidate_digest" in discovered:
+                        coverage_args+=(discovered["candidate_digest"],)
                     log.info("finish doc=%s stage=%s candidates=%s inserted=%s elapsed=%.2fs",
                              doc[:12],stage,discovered["candidates"],discovered["inserted"],time.monotonic()-tick)
                     stage="ocr"
                     tick=time.monotonic()
                     # Complete OCR does not need another provider pool on replay.
                     try:
-                        parts,visual_pages=ocr.retrieval_results(p,doc,row["source_sha256"],discovered["candidates"])
+                        parts,visual_pages=ocr.retrieval_results(*coverage_args)
                         log.info("finish doc=%s OCR coverage already complete",doc[:12])
                     except ValueError as exc:
                         if str(exc)!="OCR coverage incomplete; retry before enriched publication":
@@ -609,7 +618,28 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
                         report=run_ocr(doc)
                         log.info("finish doc=%s OCR processed=%s statuses=%s",
                                  doc[:12],report["processed"],report["statuses"])
-                        parts,visual_pages=ocr.retrieval_results(p,doc,row["source_sha256"],discovered["candidates"])
+                        try:
+                            parts,visual_pages=ocr.retrieval_results(*coverage_args)
+                        except ValueError as incomplete:
+                            if str(incomplete)!="OCR coverage incomplete; retry before enriched publication":
+                                raise
+                            state=ocr.coverage_state(p,doc,row["source_sha256"],discovered["candidates"])
+                            row["ocr_queue_statuses"]=state["statuses"]
+                            row["ocr_queue_errors"]=state["errors"]
+                            if state["terminal_code"]:
+                                failure_code=state["terminal_code"]
+                                raise RuntimeError(failure_code)
+                            now=time.monotonic()
+                            if report["processed"] or "_ocr_wait_since" not in row:
+                                row["_ocr_wait_since"]=now
+                            left=d["limits"].get("ocr_completion_wait_seconds",900)-(now-row["_ocr_wait_since"])
+                            if left<=0:
+                                row.update(failure_stage="ocr",failure_code="OCR_RETRY_DEFERRED")
+                                return "OCR_RETRY_DEFERRED"
+                            row["_ocr_retry_at"]=now+min(left,state["next_delay_seconds"])
+                            log.info("finish doc=%s OCR_RETRY_WAIT statuses=%s delay_seconds=%.3f",
+                                     doc[:12],state["statuses"],row["_ocr_retry_at"]-now)
+                            return "OCR_RETRY_WAIT"
                     log.info("finish doc=%s stage=%s elapsed=%.2fs visual_pages=%s",
                              doc[:12],stage,time.monotonic()-tick,len(visual_pages))
                 stage="visual_llm"
@@ -690,6 +720,9 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
 
     def ready_rows(stream):
         for line in stream:
+            if line is None:
+                yield None
+                continue
             row=json.loads(line)
             if row["status"]=="LOCAL_CAPTURE_VERIFIED":
                 yield row
@@ -704,49 +737,73 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
                 config=model,execution=execution,quota=quota,stopped=stopped))
         stream=resources.enter_context(Path(receipt).open(encoding="utf-8") if records is None
                                        else contextlib.nullcontext(records))
-        if workers==1:
-            for row in ready_rows(stream):
-                if stopped.is_set():
-                    counts["NOT_ADMITTED_SYSTEMIC"]+=1
-                    if completed is not None: completed(row,"NOT_ADMITTED_SYSTEMIC")
-                    continue
-                if admit is not None and not admit():
-                    counts["NOT_ADMITTED_RESOURCE"]+=1
-                    if completed is not None: completed(row,"NOT_ADMITTED_RESOURCE")
-                    continue
-                outcome=finish_one(row)
+        import heapq
+        # Delayed documents are bounded; workers and gates never sleep for backoff.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            pending={}
+            delayed=[]
+            active_docs=set()
+            rows=iter(ready_rows(stream))
+            exhausted=False
+            waiting=None
+            serial=0
+            window=2*workers
+
+            def final(row,outcome):
+                if completed is not None:
+                    completed(row,outcome)
                 counts[outcome]+=1
-                if completed is not None: completed(row,outcome)
-        else:
-            # At most workers live documents, never a corpus-sized queue.
-            # Admission runs on the coordinator; provider gates are independent.
-            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-                pending={}
-                def work(row):
-                    outcome=finish_one(row)
-                    if completed is not None: completed(row,outcome)
-                    return outcome
-                def drain():
-                    done,_=concurrent.futures.wait(pending,return_when=concurrent.futures.FIRST_COMPLETED)
-                    for future in done:
-                        finished_row=pending.pop(future)
-                        outcome=future.result()
+
+            def work(row):
+                outcome=finish_one(row)
+                if outcome!="OCR_RETRY_WAIT" and completed is not None:
+                    completed(row,outcome)
+                return outcome
+
+            while pending or delayed or not exhausted or waiting is not None:
+                for future in list(pending):
+                    if not future.done():
+                        continue
+                    row=pending.pop(future)
+                    outcome=future.result()
+                    if outcome=="OCR_RETRY_WAIT":
+                        serial+=1
+                        heapq.heappush(delayed,(row["_ocr_retry_at"],serial,row))
+                    else:
+                        active_docs.remove(row["doc_id"])
                         counts[outcome]+=1
-                for row in ready_rows(stream):
-                    # Duplicate doc IDs in a receipt must never finish concurrently.
-                    while pending and (len(pending)>=workers or any(row["doc_id"]==item["doc_id"] for item in pending.values())):
-                        drain()
+                now=time.monotonic()
+                while delayed and len(pending)<workers and (delayed[0][0]<=now or stopped.is_set()):
+                    _,_,row=heapq.heappop(delayed)
                     if stopped.is_set():
-                        counts["NOT_ADMITTED_SYSTEMIC"]+=1
-                        if completed is not None: completed(row,"NOT_ADMITTED_SYSTEMIC")
+                        active_docs.remove(row["doc_id"])
+                        final(row,"NOT_ADMITTED_SYSTEMIC")
+                    else:
+                        pending[pool.submit(work,row)]=row
+                if len(pending)<workers and len(active_docs)<window:
+                    if waiting is None and not exhausted:
+                        try:
+                            waiting=next(rows)
+                        except StopIteration:
+                            exhausted=True
+                        if waiting is None and not exhausted:
+                            continue
+                    if waiting is not None and waiting["doc_id"] not in active_docs:
+                        row,waiting=waiting,None
+                        if stopped.is_set():
+                            final(row,"NOT_ADMITTED_SYSTEMIC")
+                        elif admit is not None and not admit():
+                            final(row,"NOT_ADMITTED_RESOURCE")
+                        else:
+                            active_docs.add(row["doc_id"])
+                            pending[pool.submit(work,row)]=row
                         continue
-                    if admit is not None and not admit():
-                        counts["NOT_ADMITTED_RESOURCE"]+=1
-                        if completed is not None: completed(row,"NOT_ADMITTED_RESOURCE")
-                        continue
-                    pending[pool.submit(work,row)]=row
-                while pending:
-                    drain()
+                if pending:
+                    concurrent.futures.wait(pending,timeout=.2,return_when=concurrent.futures.FIRST_COMPLETED)
+                elif delayed:
+                    time.sleep(min(.2,max(0,delayed[0][0]-time.monotonic())))
+                elif waiting is not None:
+                    raise RuntimeError("Finishing document ownership mismatch")
     return dict(counts)
 
 
@@ -1318,7 +1375,7 @@ def _execute_command(parser,args,d):
             # Native-first text disposal is independent of the optional vector
             # phase; overlap mode may already have completed its vector work.
             if result.get("streaming"):
-                code=int(bool(result["failed"] or result.get("invalid",0) or result["discovery_errors"]))
+                code=int(bool(result["failed"] or result.get("invalid",0) or result.get("deferred",0) or result["discovery_errors"]))
                 if d["enable_embeddings"]:
                     if "embedding" not in result:
                         result["embedding"]=run_embeddings(d,rescan_source=True)

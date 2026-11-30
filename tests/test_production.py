@@ -522,6 +522,36 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"at least 13 pool connections"):
                 finish_captured(d,None,records=records)
 
+    def test_delayed_ocr_does_not_block_unrelated_document(self):
+        from production import finish_captured
+        first,second="a"*64,"b"*64
+        d={"capture":{},"retrieval":{},"visual_llm":None,"enable_translation":False,
+           "translation":None,"authorized_ocr":True,
+           "limits":{"ocr_max_jobs":1,"finish_workers":1,"ocr_completion_wait_seconds":5},
+           "evidence":"unused"}
+        records=[json.dumps({"doc_id":doc,"format":"pdf","status":"LOCAL_CAPTURE_VERIFIED",
+                             "source_sha256":"c"*64,"capture_id":doc}) for doc in (first,second)]
+        attempts={}
+        published=[]
+        def retrieval(p,doc,*args):
+            if doc==first and attempts.get(doc,0)<2:
+                raise ValueError("OCR coverage incomplete; retry before enriched publication")
+            return [],[]
+        def run(p,*,max_jobs,doc_id):
+            attempts[doc_id]=attempts.get(doc_id,0)+1
+            return {"processed":0 if attempts[doc_id]==1 else 1,"statuses":{}}
+        with (patch("reuse_materialize.verify_output",return_value={}),
+              patch("deferred_ocr.enqueue",return_value={"candidates":1,"inserted":0}),
+              patch("deferred_ocr.retrieval_results",side_effect=retrieval),
+              patch("deferred_ocr.run",side_effect=run),
+              patch("deferred_ocr.coverage_state",return_value={"statuses":{"RETRY_WAIT":1},
+                    "errors":{},"terminal_code":None,"next_delay_seconds":.5}),
+              patch("reuse_materialize.run_one",return_value={"status":"SUCCESS"})):
+            self.assertEqual(finish_captured(d,None,records=records,published=published.append),
+                             {"SUCCESS":2})
+        self.assertEqual(published,[second,first])
+        self.assertEqual(attempts[first],2)
+
     def test_opt_in_shared_ocr_runtime_is_lazy_single_owner(self):
         import contextlib
         import threading

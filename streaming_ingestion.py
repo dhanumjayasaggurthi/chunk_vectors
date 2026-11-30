@@ -341,14 +341,15 @@ def run(d,receipt,*,policy,published=None):
                 outcomes[capture_status or result["status"]]+=1
                 counts["processed"]+=1
                 by_format[fmt]["processed"]+=1
-                key={"SUCCESS":"successful","SKIPPED":"skipped","INVALID":"invalid","UNSUPPORTED":"unsupported"}.get(final,"failed")
+                key={"SUCCESS":"successful","SKIPPED":"skipped","INVALID":"invalid","UNSUPPORTED":"unsupported",
+                     "OCR_RETRY_DEFERRED":"deferred"}.get(final,"failed")
                 counts[key]+=1
                 by_format[fmt][key]+=1
                 if row.get("capture_id"):
                     active_docs.discard(row.get("doc_id"))
                 if counts["processed"]%cfg["receipt_flush_every"]==0:
-                    LOG.info("stream progress discovered=%s processed=%s successful=%s skipped=%s invalid=%s unsupported=%s failed=%s active=%s",
-                             counts["discovered"],counts["processed"],counts["successful"],counts["skipped"],counts["invalid"],counts["unsupported"],counts["failed"],len(active))
+                    LOG.info("stream progress discovered=%s processed=%s successful=%s skipped=%s invalid=%s unsupported=%s failed=%s deferred=%s active=%s",
+                             counts["discovered"],counts["processed"],counts["successful"],counts["skipped"],counts["invalid"],counts["unsupported"],counts["failed"],counts["deferred"],len(active))
                 if capture_status in ("LOCAL_CAPTURE_VERIFIED","SKIPPED_CURRENT_PUBLICATION"):
                     retrieval[final]+=1
                 active.discard((fmt,row.get("capture_id")))
@@ -371,12 +372,16 @@ def run(d,receipt,*,policy,published=None):
             except Exception as exc:
                 LOG.error("Completion/cleanup failed doc=%s code=%s",row["doc_id"][:12],type(exc).__name__)
                 final="COMPLETION_FAILED"
-            account(row,{k:v for k,v in row.items() if k not in ("path","source_relative_path","translate_existing","local_path","download_dir","file_name","r_object_id")},
+            account(row,{k:v for k,v in row.items() if not k.startswith("_") and k not in ("path","source_relative_path","translate_existing","local_path","download_dir","file_name","r_object_id")},
                     final,capture_status=row.get("capture_status","LOCAL_CAPTURE_VERIFIED"),cleanup=cleanup)
 
         def records():
             while True:
-                row=inbox.get()
+                try:
+                    row=inbox.get(timeout=.2)
+                except queue.Empty:
+                    yield None
+                    continue
                 if row is DONE:
                     return
                 yield json.dumps(row)
@@ -404,12 +409,12 @@ def run(d,receipt,*,policy,published=None):
                     if sequential:
                         capture_buffer.append(ready)
                     else:
-                        inbox.put(ready)
+                        send(ready)
                 else:
                     account(row,result,"FAILED")
             if not pending and capture_buffer:
                 for ready in capture_buffer:
-                    inbox.put(ready)
+                    send(ready)
                 capture_buffer.clear()
 
         with contextlib.ExitStack() as stack:
@@ -424,6 +429,16 @@ def run(d,receipt,*,policy,published=None):
             fin=stack.enter_context(futures.ThreadPoolExecutor(max_workers=1))
             finished=fin.submit(finish_captured,d,receipt,records=records(),admit=_enrichment_admission(cfg),completed=complete)
             pool=stack.enter_context(futures.ProcessPoolExecutor(max_workers=cfg["workers"],mp_context=multiprocessing.get_context("spawn")))
+            def send(row):
+                while not finished.done():
+                    try:
+                        inbox.put(row,timeout=.2)
+                        return
+                    except queue.Full:
+                        pass
+                finished.result()
+                raise RuntimeError("Finishing coordinator stopped before handoff")
+
             def progress():
                 if finished.done():
                     finished.result()
@@ -531,7 +546,7 @@ def run(d,receipt,*,policy,published=None):
                             peak=max(peak,len(active))
                             active_docs.add(candidate["doc_id"])
                         candidate.update(translate_existing=True,capture_status="SKIPPED_CURRENT_PUBLICATION")
-                        inbox.put(candidate)
+                        send(candidate)
                         continue
                     paused=None
                     rejected=None
@@ -593,8 +608,8 @@ def run(d,receipt,*,policy,published=None):
                     finished.result()
         if active or counts["processed"]!=counts["discovered"]:
             raise RuntimeError("Streaming intake accounting mismatch")
-    summary={**{k:counts[k] for k in ("discovered","processed","successful","skipped","invalid","unsupported","failed","discovery_errors")},
-             "by_format":{fmt:{k:by_format[fmt][k] for k in ("discovered","processed","successful","skipped","invalid","unsupported","failed")}
+    summary={**{k:counts[k] for k in ("discovered","processed","successful","skipped","invalid","unsupported","failed","deferred","discovery_errors")},
+             "by_format":{fmt:{k:by_format[fmt][k] for k in ("discovered","processed","successful","skipped","invalid","unsupported","failed","deferred")}
                           for fmt in ("pdf","docx")}}
     return {**summary,"streaming":True,"inventory_documents":counts["discovered"],"receipts":counts["processed"],
             "outcomes":dict(outcomes),"retrieval":dict(retrieval),"max_in_flight_observed":peak,
@@ -604,7 +619,7 @@ def run(d,receipt,*,policy,published=None):
                        "enrichment_documents_in_flight":d["limits"]["finish_workers"]},
             "all_local_capture_verified":bool(counts["discovered"] and outcomes["LOCAL_CAPTURE_VERIFIED"]==counts["discovered"]),
             "all_documents_accounted":not counts["discovery_errors"] and counts["processed"]==counts["discovered"],
-            "all_publications_current":not counts["failed"] and not counts["invalid"] and not counts["discovery_errors"],
+            "all_publications_current":not counts["failed"] and not counts["invalid"] and not counts["deferred"] and not counts["discovery_errors"],
             "temporary_downloads":spool.report() if spool is not None else None,
             "disposal":{"status":"INCREMENTAL","outcomes":dict(disposal),"purge_safe":False},
             "purge_safe":False,"durable_storage_verified":False}

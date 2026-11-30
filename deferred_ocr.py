@@ -349,11 +349,23 @@ def enqueue(profile,doc_id=None,max_docs=1,apply=False):
         finally:
             conn_check.rollback()
             conn_check.close()
+    digest=hashlib.sha256()
+    page_ids=[]
+    current_page=None
+    def flush_digest():
+        for aid in sorted(page_ids):
+            digest.update(aid.encode("ascii"))
+        page_ids.clear()
     for doc in iter_documents(profile,doc_id=doc_id,max_docs=max_docs):
         results["documents"]+=1
         group=[]
         for asset in iter_assets(profile,doc):
             results["candidates"]+=1
+            if doc_id:
+                if current_page!=asset[5]:
+                    flush_digest()
+                    current_page=asset[5]
+                page_ids.append(asset[0])
             if not apply:
                 continue
             group.append(asset)
@@ -362,6 +374,9 @@ def enqueue(profile,doc_id=None,max_docs=1,apply=False):
                 group.clear()
         if group:
             results["inserted"]+=_insert_assets(n,group)
+    if doc_id:
+        flush_digest()
+        results["candidate_digest"]=digest.hexdigest()
     return results
 
 
@@ -1153,7 +1168,7 @@ def run(profile,max_jobs=100,workers=None,*,doc_id=None,retry_only=False):
             "cloud_calls_possible":True}
 
 
-def retrieval_results(profile,doc_id,source_hash,expected_candidates):
+def retrieval_results(profile,doc_id,source_hash,expected_candidates,expected_asset_digest=None):
     """Read only current completed OCR rows. Never convert OCR to table cells.
 
     Return exact OCR transcriptions plus pages requiring visual interpretation.
@@ -1177,6 +1192,12 @@ def retrieval_results(profile,doc_id,source_hash,expected_candidates):
         conn.close()
     if len(rows)!=expected_candidates or any(x[4] not in ("TEXT_READY","VISUAL_PENDING") for x in rows):
         raise ValueError("OCR coverage incomplete; retry before enriched publication")
+    if expected_asset_digest is not None:
+        digest=hashlib.sha256()
+        for row in rows:
+            digest.update(row[0].encode("ascii"))
+        if digest.hexdigest()!=expected_asset_digest:
+            raise ValueError("OCR asset identity mismatch")
     parts=[]
     visual=set()
     for aid,page,kind,bbox,status,text,confidence,language,error in rows:
@@ -1188,6 +1209,49 @@ def retrieval_results(profile,doc_id,source_hash,expected_candidates):
                                         "confidence":confidence,"language":language,
                                         "source_facts_verified":False}})
     return parts,sorted(visual)
+
+
+def coverage_state(profile,doc_id,source_hash,expected_candidates):
+    """Read current durable queue eligibility; never reset terminal attempts."""
+    from db import get_conn
+    n=tables(profile)
+    fingerprint=ocr_fingerprint(settings(profile))
+    conn=get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"""SELECT j.status,j.error_code,count(*),
+                MIN(CASE WHEN j.status IN ('PENDING','RETRY_WAIT') THEN
+                    GREATEST(0,EXTRACT(EPOCH FROM j.next_attempt_at-now()))
+                  WHEN j.status='RUNNING' THEN
+                    GREATEST(0,EXTRACT(EPOCH FROM COALESCE(j.lease_until,now())-now()))
+                  ELSE NULL END)
+                FROM {n['ocr']} j JOIN {n['docs']} d ON d.doc_id=j.doc_id
+                  AND d.source_hash=j.source_hash AND d.extraction_hash=j.extraction_hash
+                WHERE j.doc_id=%s AND j.source_hash=%s AND j.ocr_hash=%s
+                GROUP BY j.status,j.error_code""",(doc_id,source_hash,fingerprint))
+            rows=cur.fetchall()
+    finally:
+        conn.rollback()
+        conn.close()
+    statuses=Counter()
+    errors=Counter()
+    delays=[]
+    for status,error,count,delay in rows:
+        statuses[status]+=count
+        if error:
+            errors[str(error)]+=count
+        if delay is not None:
+            delays.append(float(delay))
+    if sum(statuses.values())!=expected_candidates:
+        code="OCR_ASSET_SET_MISMATCH"
+    elif statuses["FAILED_TERMINAL"]:
+        code="OCR_TERMINAL_ASSET_FAILURE"
+    elif not delays:
+        code="OCR_COVERAGE_STATE_MISMATCH"
+    else:
+        code=None
+    return {"statuses":dict(statuses),"errors":dict(errors),"terminal_code":code,
+            "next_delay_seconds":max(.2,min(delays)) if delays else None}
 
 
 def visual_plan(profile,*,doc_id=None):

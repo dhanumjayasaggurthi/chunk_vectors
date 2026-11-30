@@ -1048,7 +1048,7 @@ class PDFProcessor:
                             region=_preserve_empty_table_candidate(
                                 table, raw, plumb_page, page_number,
                                 self.max_visual_regions_per_page,
-                                len(image_elements)+len(vector_elements),
+                                len(vector_elements),
                                 candidate_index=idx, native_page=page,
                                 text_elements=text_elements, valid_tables=valid_tables,
                             )
@@ -1162,10 +1162,8 @@ class PDFProcessor:
             raise ValueError("Invalid max_visual_regions_per_page")
         raw = page.get_image_info(xrefs=True)
         if len(raw) > limit:
-            raise RuntimeError(
-                f"VISUAL_REGION_LIMIT_EXCEEDED p{page_number}: "
-                f"{len(raw)} > {limit}; no source images silently dropped"
-            )
+            logger.info("Complex visual inventory page=%s occurrences=%s soft_threshold=%s; preserving all fragments",
+                        page_number,len(raw),limit)
         infos = []
         for item in raw:
             coords = item.get("bbox", ())

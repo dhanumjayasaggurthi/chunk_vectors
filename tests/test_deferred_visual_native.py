@@ -149,7 +149,7 @@ class DeferredVisualNativeUnitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"max_visual_regions_per_page"):
             validate_profile(p)
 
-    def test_limit_fails_closed_without_silently_dropping_images(self):
+    def test_soft_threshold_preserves_all_source_image_occurrences(self):
         from pdf_processor import PDFProcessor
         proc=PDFProcessor(
             str(self.pdf),"id",self.pdf.name,strict=True,
@@ -158,7 +158,23 @@ class DeferredVisualNativeUnitTests(unittest.TestCase):
         )
         window=next(proc.iter_page_batches(batch_pages=1))
         self.assertEqual(len(window.pages),1)
-        self.assertIn("VISUAL_REGION_LIMIT_EXCEEDED",window.pages[0].error)
+        self.assertFalse(window.pages[0].error)
+        self.assertEqual(sum(e.visual_asset["fragment_count"] for e in window.pages[0].elements if e.visual_asset),7)
+
+
+    def test_large_visual_inventory_occurrence_accounting(self):
+        from pdf_processor import PDFProcessor
+        from unittest.mock import Mock
+        proc=PDFProcessor(str(self.pdf),"id",self.pdf.name,strict=True,
+                          preserve_uninterpreted_visuals=True,max_visual_regions_per_page=256)
+        for count in (257,489,628,1025):
+            page=Mock()
+            page.get_image_info.return_value=[
+                {"xref":i+1,"bbox":(10.,float(i),20.,float(i+1)),
+                 "width":10,"height":1} for i in range(count)]
+            elements=proc._preserve_visuals(page,1)
+            self.assertEqual(sum(e.visual_asset["fragment_count"] for e in elements),count)
+            self.assertTrue(all(e.visual_asset["fragment_count"]<=32 for e in elements))
 
 
 @unittest.skipUnless(
