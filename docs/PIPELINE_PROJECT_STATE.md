@@ -28,10 +28,16 @@ init then finish original receipt, status, dispose-text. See README.
 No rerender via finish, but missing caches may need provider recovery.
 Public tests at 3a35621: FDA SCR-016, 78 pages, 280 chunks, 91 summaries;
 SCR-012, 85 pages, 352 chunks, 98 summaries, exact expected protocol numbers.
-Job 141560037386 passed. Native-first real PostgreSQL test passed within
-initial suite (job 141560037360); one metadata fixture setup error corrected
-in follow-up, latest CI pending. Provider responses mocked; private source
-metadata accuracy not yet proven. Full fleet SLA not qualified; visual
+Job 141560037386 passed. Final application revision 8fa2737 passed main/PG CI 46331296123
+(job 141561477327, 34 production tests), embedding suite 46331296259,
+rich unit and public metadata job 141561477079. Actual PostgreSQL native
+publication, disposal, fast native embedding, failed translation preserving
+vectors/text, later translation and vector invalidation/re-embedding passed;
+provider responses mocked. Public protocol PDFs repeated exactly correct
+results (5.937s/6.392s, 163 pages total, 632 chunks, 189 summary chunks).
+FDA MedWatch acquisition HTTP404 in rich run 46331296111 (job 141561503994);
+other public cases were running at check. Private source metadata accuracy
+not yet proven. Full fleet SLA not qualified; visual
 corrective amplification remains. All earlier English-first/staging-only
 instructions below are historical and superseded for new ingestion.
 

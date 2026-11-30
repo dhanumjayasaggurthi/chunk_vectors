@@ -201,11 +201,16 @@ Bench03 server reported 13/13 captured and staged, 2412.98s wall, but old
 contract did not publish final retrieval without translation. Do not call
 that an end-to-end benchmark. Native-first application tests use disposable
 PostgreSQL and mocked provider responses. Public regulatory PDF validation
-at 3a35621: FDA SCR-016 (78 physical pages, 280 chunks, 91 summary chunks),
+repeated at final application revision 8fa2737: FDA SCR-016 (78 physical pages, 280 chunks, 91 summary chunks),
 FDA SCR-012 (85 pages, 352 chunks, 98 summary chunks), both correct protocol
-numbers. [Public test log](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46330845239/job/141560037386).
-No private metadata values or live-provider semantic accuracy independently
-verified. Visual numeric corrective-call amplification remains outstanding;
+numbers. [Public test log](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46331296111/job/141561477079).
+[Main/PG tests](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46331296123)
+and [embedding tests](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/46331296259)
+passed, including all 34 production tests and native-first publication,
+embedding, translation failure preservation, disposal and re-embedding.
+Rich unit/public metadata passed; FDA MedWatch external download failed
+HTTP404, remaining public fixtures were in progress. No private metadata
+values or live-provider semantic accuracy independently verified. Visual numeric corrective-call amplification remains outstanding;
 do not claim performance SLA or full-fleet qualification from public tests.
 See [current checkpoint](docs/PIPELINE_PROJECT_STATE.md).
 
