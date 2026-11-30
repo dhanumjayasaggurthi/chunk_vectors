@@ -339,7 +339,7 @@ def run_batch(inventory,receipt_path,profile,*,docx_config,config,stream_receipt
             "purge_safe":False,"durable_storage_verified":False}
 
 
-def iter_source_files(root,limit=None,*,on_error=None):
+def iter_source_files(root,limit=None,*,on_error=None,include_unsupported=False):
     """Existing recursive traversal, now uncapped by default.
 
     Keep the deprecated limit argument for callers; it no longer truncates.
@@ -366,7 +366,7 @@ def iter_source_files(root,limit=None,*,on_error=None):
                     continue
                 if entry.is_dir(follow_symlinks=False):
                     stack.append(os.scandir(entry.path))
-                elif entry.is_file(follow_symlinks=False) and Path(entry.name).suffix.lower() in (".pdf",".docx"):
+                elif entry.is_file(follow_symlinks=False) and (include_unsupported or Path(entry.name).suffix.lower() in (".pdf",".docx")):
                     yield Path(entry.path)
             except OSError as exc:
                 if on_error is None:

@@ -1,0 +1,278 @@
+"""Bounded source discovery for the production coordinator.
+
+No extraction, destination writes, or object downloads during discovery.
+Legacy S3 authentication is reused; legacy ingestion-log state is not.
+"""
+from __future__ import annotations
+
+from contextlib import closing
+from pathlib import Path, PurePosixPath
+import hashlib
+import json
+import re
+import uuid
+
+SUPPORTED = {".pdf", ".docx"}
+_BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+class SourceError(Exception):
+    def __init__(self, code, *, systemic=False):
+        super().__init__(code)
+        self.code = code
+        self.systemic = systemic
+
+
+def parse_s3_uri(uri):
+    # S3 keys are opaque strings, not filesystem paths or HTTP URLs.
+    # Do not unquote %, normalize dot segments, or drop # and ? in keys.
+    if not isinstance(uri, str) or not uri.startswith("s3://") or _CONTROL.search(uri):
+        raise SourceError("INVALID_S3_URI")
+    bucket, sep, key = uri[5:].partition("/")
+    if not sep or not _BUCKET.fullmatch(bucket) or not key or len(key.encode("utf-8")) > 1024:
+        raise SourceError("INVALID_S3_URI")
+    return bucket, key
+
+
+def filename_format(name):
+    if not isinstance(name, str) or not name or _CONTROL.search(name) or "/" in name or "\\" in name:
+        raise SourceError("INVALID_FILENAME")
+    suffix = PurePosixPath(name).suffix.lower()
+    if suffix not in SUPPORTED:
+        raise SourceError("UNSUPPORTED_FORMAT")
+    return suffix[1:]
+
+
+def reference_uri(path, name, mode):
+    if not isinstance(path, str) or not path.strip():
+        raise SourceError("EMPTY_SOURCE_PATH")
+    fmt = filename_format(name)
+    if mode == "uri":
+        uri = path
+    elif mode == "prefix":
+        # Explicit prefix mode only. Bucket root is permitted.
+        uri = path.rstrip("/") + "/" + name
+    else:
+        raise ValueError("path_mode must be uri or prefix")
+    bucket, key = parse_s3_uri(uri)
+    if key.endswith("/") or PurePosixPath(key).suffix.lower() != "." + fmt:
+        raise SourceError("SOURCE_EXTENSION_MISMATCH")
+    return "s3://" + bucket + "/" + key
+
+
+def document_id(uri, fmt):
+    value = hashlib.sha256(uri.encode("utf-8")).hexdigest()
+    return "docx:" + value if fmt == "docx" else value
+
+
+def version_metadata(obj):
+    """S3 ETag is an opaque change token, not a content digest."""
+    etag = obj.get("ETag")
+    size = obj.get("Size", obj.get("ContentLength"))
+    modified = obj.get("LastModified")
+    if (not isinstance(etag, str) or not etag or type(size) is not int
+            or size < 0 or modified is None):
+        raise SourceError("SOURCE_VERSION_UNAVAILABLE")
+    return {"etag": etag, "size": size, "last_modified": modified.isoformat(),
+            "version_id": obj.get("VersionId")}
+
+
+def source_settings(cfg):
+    mode = cfg.get("PATHS", "source_type", fallback="nas").strip().lower()
+    if mode not in ("nas", "s3", "postgres"):
+        raise ValueError("PATHS.source_type must be nas, s3, or postgres")
+    out = {"type": mode}
+    if mode == "nas":
+        return out
+    s3 = cfg["S3"]
+    out.update(bucket=s3.get("bucket", ""), prefix=s3.get("prefix", ""))
+    if mode == "s3" and not _BUCKET.fullmatch(out["bucket"]):
+        raise ValueError("S3.bucket must be configured")
+    raw = s3.get("temp_dir", "").strip()
+    if not raw or not Path(raw).is_absolute():
+        raise ValueError("Configure an isolated absolute S3.temp_dir")
+    out["temp_dir"] = str(Path(raw))
+    out["temp_max_bytes"] = s3.getint("temp_max_bytes", fallback=20*1024**3)
+    out["download_chunk_bytes"] = s3.getint("download_chunk_bytes", fallback=1024**2)
+    out["download_workers"] = s3.getint("download_workers", fallback=4)
+    if not (0 < out["temp_max_bytes"] and 65536 <= out["download_chunk_bytes"] <= 16*1024**2
+            and 1 <= out["download_workers"] <= 32):
+        raise ValueError("Invalid S3 storage/download budget")
+    if mode == "postgres":
+        section = cfg["POSTGRES_SOURCE"]
+        target = cfg["POSTGRES"]
+        inventory = {key: section.get(key, fallback) for key, fallback in (
+            ("schema", target.get("schema", "")), ("table", ""),
+            ("path_column", "file_path"), ("filename_column", "r_object_id"),
+            ("path_mode", "uri"), ("row_id_column", ""))}
+        for key in ("schema", "table", "path_column", "filename_column", "row_id_column"):
+            value = inventory[key]
+            if key == "row_id_column" and not value:
+                continue
+            if not value or "\x00" in value or len(value.encode("utf-8")) > 63:
+                raise ValueError("Invalid inventory identifier: " + key)
+        if inventory["path_mode"] not in ("uri", "prefix"):
+            raise ValueError("POSTGRES_SOURCE.path_mode must be uri or prefix")
+        inventory["fetch_size"] = section.getint("fetch_size", fallback=1000)
+        if not 1 <= inventory["fetch_size"] <= 10000:
+            raise ValueError("POSTGRES_SOURCE.fetch_size must be 1..10000")
+        # Explicit separate connection, otherwise a dedicated read-only
+        # connection to the destination server (not a held target pool lease).
+        inventory["connection"] = {
+            key: section.get(key, target.get(key, default))
+            for key, default in (("host", ""), ("port", "5432"),
+                                 ("database", ""), ("user", ""), ("password", ""))
+        }
+        inventory["connection"]["connect_timeout"] = section.getint("connect_timeout_seconds", fallback=10)
+        if not all(inventory["connection"][k] for k in ("host", "database", "user")):
+            raise ValueError("Incomplete source database connection")
+        out["inventory"] = inventory
+    return out
+
+
+def _invalid(path, name, error, **metadata):
+    return {"path": path if isinstance(path, str) else "",
+            "file_name": name if isinstance(name, str) else "",
+            "source_error": error.code, **metadata}
+
+
+def iter_s3(settings, client=None):
+    if client is None:
+        from s3_crawler import _thread_client
+        client = _thread_client()
+    bucket, prefix = settings["bucket"], settings["prefix"]
+    # Same paginated ListObjectsV2 approach as legacy crawler. Do not
+    # run its legacy DB evaluation or issue a redundant bucket probe.
+    paginator = client.get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+        for obj in page.get("Contents", ()):
+            key = obj["Key"]
+            uri = "s3://" + bucket + "/" + key
+            name = key.rsplit("/", 1)[-1]
+            metadata = {"source_type": "s3", "source_relative_path": key[len(prefix):].lstrip("/")}
+            try:
+                if key.endswith("/") and obj.get("Size") == 0:
+                    raise SourceError("SOURCE_DIRECTORY_MARKER")
+                parse_s3_uri(uri)
+                fmt = filename_format(name)
+                version = version_metadata(obj)
+                if not version["size"]:
+                    raise SourceError("EMPTY_SOURCE_OBJECT")
+            except SourceError as exc:
+                yield _invalid(uri, name, exc, **metadata)
+                continue
+            yield {"path": uri, "file_name": name, "format": fmt,
+                   "doc_id": document_id(uri, fmt), "source_version": version, **metadata}
+
+
+def _connect_inventory(inventory):
+    import psycopg2
+    params = dict(inventory["connection"])
+    params["dbname"] = params.pop("database")
+    return psycopg2.connect(**params)
+
+
+def iter_postgres(settings, connect=None):
+    from psycopg2 import sql
+    inv = settings["inventory"]
+    info = inv["connection"]
+    table = {"host": info["host"], "port": str(info["port"]),
+             "database": info["database"], "schema": inv["schema"], "table": inv["table"]}
+    cols = [inv["path_column"], inv["filename_column"]]
+    if inv["row_id_column"]:
+        cols.append(inv["row_id_column"])
+    query = sql.SQL("SELECT {} FROM {}.{}").format(
+        sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+        sql.Identifier(inv["schema"]), sql.Identifier(inv["table"]))
+    with closing((connect or _connect_inventory)(inv)) as conn:
+        conn.set_session(readonly=True, autocommit=False)
+        try:
+            with conn.cursor(name="source_" + uuid.uuid4().hex) as cur:
+                cur.itersize = inv["fetch_size"]
+                cur.execute(query)
+                for number, values in enumerate(cur, 1):
+                    path, name = values[:2]
+                    row_id = str(values[2]) if len(values) > 2 and values[2] is not None else None
+                    metadata = {"source_type": "postgres", "source_table": table,
+                                "r_object_id": name if isinstance(name, str) else None,
+                                "inventory_row_id": row_id, "inventory_row_number": number}
+                    # Stable reference ID; the run-local row number is not a
+                    # durable identity. Identical references still each yield.
+                    metadata["reference_id"] = hashlib.sha256(json.dumps(
+                        [table, path, name, row_id], ensure_ascii=False,
+                        sort_keys=True, default=str).encode("utf-8")).hexdigest()
+                    try:
+                        uri = reference_uri(path, name, inv["path_mode"])
+                        _, key = parse_s3_uri(uri)
+                        fmt = filename_format(name)
+                    except SourceError as exc:
+                        yield _invalid(path, name, exc, **metadata)
+                        continue
+                    yield {"path": uri, "file_name": name, "format": fmt,
+                           "doc_id": document_id(uri, fmt), "source_relative_path": key, **metadata}
+        finally:
+            conn.rollback()
+
+
+def iter_nas(root, on_error=None):
+    from retention_batch import iter_source_files
+    for path in iter_source_files(root, on_error=on_error, include_unsupported=True):
+        metadata = {"source_type": "nas"}
+        try:
+            fmt = filename_format(path.name)
+        except SourceError as exc:
+            yield _invalid(str(path), path.name, exc, **metadata)
+            continue
+        yield {"path": str(path), "file_name": path.name, "format": fmt, **metadata}
+
+
+def iter_source_rows(settings, *, root=None, on_error=None):
+    mode = settings["type"]
+    if mode == "nas":
+        yield from iter_nas(root, on_error)
+    elif mode == "s3":
+        yield from iter_s3(settings)
+    elif mode == "postgres":
+        yield from iter_postgres(settings)
+    else:
+        raise ValueError("Unknown source type")
+
+
+def classify_s3_error(exc):
+    """Never label an ambiguous 403 as a definitely missing object."""
+    response = getattr(exc, "response", {}) or {}
+    code = str(response.get("Error", {}).get("Code", ""))
+    if code in {"NoSuchKey", "NotFound", "404", "NoSuchVersion"}:
+        return SourceError("SOURCE_OBJECT_MISSING")
+    if code in {"AccessDenied", "Forbidden", "403"}:
+        return SourceError("SOURCE_OBJECT_ACCESS_DENIED_OR_UNDISCLOSED")
+    if code in {"InvalidAccessKeyId", "ExpiredToken", "InvalidToken", "SignatureDoesNotMatch",
+                "InvalidClientTokenId", "NoSuchBucket", "AuthorizationHeaderMalformed"}:
+        return SourceError("SOURCE_AUTH_OR_CONFIGURATION", systemic=True)
+    if type(exc).__name__ in {"NoCredentialsError", "PartialCredentialsError", "ProfileNotFound"}:
+        return SourceError("SOURCE_AUTH_OR_CONFIGURATION", systemic=True)
+    if code in {"PreconditionFailed", "412"}:
+        return SourceError("SOURCE_VERSION_CHANGED")
+    if code in {"SlowDown", "Throttling", "RequestTimeout", "InternalError", "ServiceUnavailable",
+                "500", "503", "429"} or type(exc).__name__ in {
+                    "ConnectTimeoutError", "ReadTimeoutError", "EndpointConnectionError",
+                    "ConnectionClosedError", "IncompleteReadError", "ResponseStreamingError"}:
+        return SourceError("SOURCE_TRANSIENT")
+    return SourceError("SOURCE_DOWNLOAD_FAILED")
+
+
+def inspect_remote(row, client):
+    """Use listing metadata when present; HEAD only for inventory references."""
+    if row.get("source_version") is not None:
+        return row
+    bucket, key = parse_s3_uri(row["path"])
+    try:
+        version = version_metadata(client.head_object(Bucket=bucket, Key=key))
+    except SourceError:
+        raise
+    except Exception as exc:
+        raise classify_s3_error(exc) from exc
+    if version["size"] == 0:
+        raise SourceError("EMPTY_SOURCE_OBJECT")
+    return {**row, "source_version": version}
