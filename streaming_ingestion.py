@@ -1,0 +1,430 @@
+"""Streaming production intake using the existing native process and finish pools.
+
+The only admission window is derived from worker budgets, never corpus size.
+PostgreSQL publications are the checkpoints. A small on-disk owner journal
+protects shared content-addressed temporary evidence across failures/restarts.
+"""
+from __future__ import annotations
+
+import concurrent.futures as futures
+from collections import Counter, defaultdict
+import contextlib
+import hashlib
+import json
+import logging
+import multiprocessing
+import os
+from pathlib import Path
+import queue
+import shutil
+import stat
+import threading
+import time
+
+LOG=logging.getLogger(__name__)
+DONE=object()
+
+
+def _hash(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+
+
+def identity(d,row):
+    from visual_evidence import capture_identity,_capture_id,_source_state,digest_file
+    from docx_evidence import SCHEMA
+    path=Path(row["path"])
+    root=d["source"].resolve(strict=True)
+    resolved=path.resolve(strict=True)
+    if path.is_symlink() or not resolved.is_file() or not resolved.is_relative_to(root):
+        raise ValueError("Source outside configured tree or not a regular file")
+    state=_source_state(resolved)
+    source=digest_file(resolved)
+    if _source_state(resolved)!=state or row.get("source_sha256",source)!=source:
+        raise ValueError("Source version changed or inventory hash mismatch")
+    fmt=path.suffix.lower()[1:]
+    doc=hashlib.sha256(str(resolved).encode()).hexdigest()
+    retained=d["capture"]["extraction"]["retained_evidence"]
+    if fmt=="pdf":
+        cid=_capture_id(capture_identity(source,retained["visual_settings"],retained["policy_id"],retained["renderer"]))
+    else:
+        doc="docx:"+doc
+        cid=_hash({"schema":SCHEMA,"source_docx_sha256":source,"policy_id":retained["policy_id"]})
+    return {"path":str(resolved),"format":fmt,"doc_id":doc,"source_sha256":source,"capture_id":cid,
+            "source_relative_path":resolved.relative_to(root).as_posix()}
+
+
+def semantics(d):
+    from page_stage import extraction_fingerprint
+    from deferred_ocr import ocr_fingerprint,settings
+    return _hash({"version":1,"retrieval":d["retrieval"]["_fingerprint"],
+                  "native":extraction_fingerprint(d["capture"]),
+                  "ocr":ocr_fingerprint(settings(d["capture"])),
+                  "visual_model":d["visual_llm"][0] if d["visual_llm"] else None,
+                  "docx":d["docx"]})
+
+
+class EvidenceOwners:
+    """One small journal per unresolved capture, shared across dataset owners.
+
+    Called under the exclusive evidence-root session. Register BEFORE a worker
+    can write. Keep failed owners durable. Never adopt unknown preexisting
+    directories for deletion. No root-wide scan or corpus-sized owner map.
+    """
+    def __init__(self,d):
+        self.root=d["evidence"].resolve(strict=True)
+        self.journal=d["receipts"].resolve(strict=True)/".stream-owners"/_hash(str(self.root))
+        self.dataset=d["retrieval"]["_fingerprint"]
+        self.lock=threading.RLock()
+
+    def paths(self,row):
+        cid=row["capture_id"]
+        if len(cid)!=64 or any(c not in "0123456789abcdef" for c in cid):
+            raise ValueError("Invalid capture ID")
+        fmt=row["format"]
+        rel=Path(cid[:2],cid) if fmt=="pdf" else Path("docx",cid[:2],cid)
+        folder=self.journal/fmt/cid
+        owner=folder/(_hash([self.dataset,row["doc_id"]])+".json")
+        return self.root/rel,folder,owner
+
+    @staticmethod
+    def _sync(path):
+        from evidence_lifecycle import _sync_dir
+        _sync_dir(path)
+
+    def register(self,row):
+        from visual_evidence import _write_once
+        target,folder,owner=self.paths(row)
+        with self.lock:
+            if not folder.exists():
+                # A preexisting untracked capture might belong to a previous
+                # workflow or dataset. It is reusable, but not ours to delete.
+                folder.mkdir(parents=True)
+                self._sync(folder.parent)
+                if target.exists() or target.is_symlink():
+                    _write_once(folder/"unmanaged",b"preexisting evidence")
+            if folder.is_symlink() or owner.is_symlink():
+                raise ValueError("Unsafe ownership journal")
+            _write_once(owner,json.dumps({"dataset":self.dataset,"doc_id":row["doc_id"],
+                                          "source_sha256":row["source_sha256"]},sort_keys=True).encode())
+            self._sync(folder)
+
+    def release(self,row):
+        """Only after source_completion_audit and durable publication."""
+        target,folder,owner=self.paths(row)
+        with self.lock:
+            if not folder.exists():
+                return "NOT_TRACKED"
+            if folder.is_symlink() or owner.is_symlink():
+                raise ValueError("Unsafe ownership journal")
+            # Remove only this completed owner. Other failed/active owners
+            # remain; a later successful retry can release its own marker.
+            if owner.exists():
+                owner.unlink()
+                self._sync(folder)
+            with os.scandir(folder) as entries:
+                if next(entries,None) is not None:
+                    return "RETAINED_SHARED_OR_UNMANAGED"
+            # An empty journal means all known owners passed. It remains
+            # until unlink finishes, allowing recovery after an interruption.
+            if target.exists() or target.is_symlink():
+                if not shutil.rmtree.avoids_symlink_attacks:
+                    raise RuntimeError("Safe fd-relative cleanup unavailable")
+                if target.is_symlink() or not target.is_dir():
+                    raise ValueError("Invalid capture directory")
+                if any(p.is_symlink() for p in target.parents if p!=self.root and self.root in p.parents):
+                    raise ValueError("Symlink in evidence path")
+                device=self.root.stat().st_dev
+                for base,dirs,files in os.walk(target,followlinks=False):
+                    for name in dirs+files:
+                        info=(Path(base)/name).lstat()
+                        if (info.st_dev!=device or stat.S_ISLNK(info.st_mode)
+                                or not (stat.S_ISDIR(info.st_mode) or
+                                        (stat.S_ISREG(info.st_mode) and info.st_nlink==1))):
+                            raise ValueError("Unsafe capture contents")
+                fd=os.open(target.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                try:
+                    shutil.rmtree(target.name,dir_fd=fd)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            folder.rmdir()
+            self._sync(folder.parent)
+            return "REMOVED"
+
+
+def _checkpoint(d,row,semantic):
+    """Read the current publication, not a path/mtime-only checkpoint."""
+    from db import get_conn
+    from reuse_materialize import identifiers
+    n=identifiers(d["retrieval"])
+    conn=get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"""SELECT s.source_binding,s.translation_state,c.document_metadata
+                FROM {n['status']} s JOIN {n['table']} c ON c.doc_id=s.doc_id AND c.chunk_index=0
+                WHERE s.doc_id=%s AND s.profile_hash=%s""",(row["doc_id"],d["retrieval"]["_fingerprint"]))
+            found=cur.fetchone()
+    finally:
+        conn.rollback()
+        conn.close()
+    if not found:
+        return None
+    binding,state,metadata=found
+    if (not isinstance(binding,dict) or binding.get("source_sha256")!=row["source_sha256"]
+            or binding.get("capture_id")!=row["capture_id"]
+            or metadata.get("ingestion_checkpoint")!=semantic
+            or metadata.get("source_relative_path")!=row["source_relative_path"]):
+        return None
+    candidate={**row,"status":"LOCAL_CAPTURE_VERIFIED","local_content_verified":True,
+               "pages":binding.get("physical_pages")}
+    from production import source_completion_audit
+    if not source_completion_audit(d,candidate,text_only=True)["mechanical_proof_current"]:
+        return None
+    return candidate,state
+
+
+def _mark_path(d,row,semantic,*,complete):
+    """Store source hierarchy and checkpoint in existing retrieval metadata."""
+    from db import get_conn
+    from reuse_materialize import identifiers
+    n=identifiers(d["retrieval"])
+    metadata={"source_relative_path":row["source_relative_path"],"source_format":row["format"],
+              "ingestion_checkpoint":semantic if complete else None}
+    conn=get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"""UPDATE {n['table']} c SET document_metadata=c.document_metadata||%s::jsonb,
+                file_path=%s FROM {n['status']} s WHERE c.doc_id=s.doc_id AND s.doc_id=%s
+                AND s.profile_hash=%s AND s.source_binding->>'source_sha256'=%s
+                AND s.source_binding->>'capture_id'=%s""",
+                (json.dumps(metadata),row["path"],row["doc_id"],d["retrieval"]["_fingerprint"],
+                 row["source_sha256"],row["capture_id"]))
+            if complete and not cur.rowcount:
+                raise ValueError("Publication changed before checkpoint")
+        conn.commit()
+    finally:
+        conn.rollback()
+        conn.close()
+
+
+def run(d,receipt,*,policy,published=None):
+    from production import finish_captured,_overlap_batch,_enrichment_admission,source_completion_audit
+    from retention_batch import iter_source_files,iter_inventory,_expired,_receipt,capture_one
+    from page_stage import require_initialized
+    from visual_evidence import check_staging_space,StagingSpaceLow
+    from evidence_lifecycle import validate_isolation
+    validate_isolation(d,policy,fresh=False,text_only=True)
+    # Always bound the handoff: even when legacy overlap_enrichment was off,
+    # stream to finish rather than staging the entire corpus.
+    cfg,readers=_overlap_batch(d) if d["overlap_enrichment"] else (dict(d["batch"]),0)
+    cfg["staging_min_free_gib"]=cfg.get("staging_min_free_gib") or d["limits"]["preflight_min_free_gib"]
+    floor=cfg["staging_min_free_gib"]*1024**3
+    n=require_initialized(d["capture"])
+    checkpoint=semantics(d)
+    owners=EvidenceOwners(d)
+    guard=None
+    if cfg.get("resource_guard"):
+        from resource_guard import ResourceGuard
+        guard=ResourceGuard(cfg["resource_guard"],cfg["workers"])
+    # Capture + finishing document slots include every queued receipt.
+    capacity=cfg["workers"]+d["limits"]["finish_workers"]
+    active=set()
+    pending={}
+    inbox=queue.Queue(maxsize=capacity)
+    condition=threading.Condition()
+    counts=Counter()
+    by_format=defaultdict(Counter)
+    outcomes=Counter()
+    retrieval=Counter()
+    disposal=Counter()
+    started=time.monotonic()
+    peak=0
+    root=d["source"].resolve(strict=True)
+    receipt=Path(receipt)
+    with receipt.open("x",encoding="utf-8") as output:
+        def account(row,result,final,*,capture_status=None,cleanup=None):
+            nonlocal peak
+            fmt=row.get("format") or Path(row["path"]).suffix.lower()[1:]
+            with condition:
+                record={**result,"format":fmt,"publication_status":final}
+                if row.get("source_relative_path"):
+                    # Relative path intentionally in DB only, not receipt.
+                    record.update(doc_id=row["doc_id"],capture_id=row["capture_id"],
+                                  source_sha256=row["source_sha256"])
+                if cleanup:
+                    record["temporary_evidence"]=cleanup
+                    disposal[cleanup]+=1
+                output.write(json.dumps(record,sort_keys=True,ensure_ascii=True,allow_nan=False)+"\n")
+                output.flush()
+                # Durable checkpoint/audit record before another admission.
+                os.fsync(output.fileno())
+                outcomes[capture_status or result["status"]]+=1
+                counts["processed"]+=1
+                by_format[fmt]["processed"]+=1
+                key="successful" if final=="SUCCESS" else ("skipped" if final=="SKIPPED" else "failed")
+                counts[key]+=1
+                by_format[fmt][key]+=1
+                if capture_status in ("LOCAL_CAPTURE_VERIFIED","SKIPPED_CURRENT_PUBLICATION"):
+                    retrieval[final]+=1
+                active.discard((fmt,row.get("capture_id")))
+                condition.notify_all()
+
+        def complete(row,final):
+            cleanup=None
+            try:
+                if final in ("SUCCESS","SKIPPED"):
+                    proof=source_completion_audit(d,row,text_only=True)
+                    if not proof["mechanical_proof_current"]:
+                        final="PUBLICATION_PROOF_FAILED"
+                    else:
+                        _mark_path(d,row,checkpoint,complete=True)
+                        cleanup=owners.release(row)
+                        if published is not None:
+                            published(row["doc_id"])
+                elif final=="REVIEW_REQUIRED":
+                    _mark_path(d,row,checkpoint,complete=False)
+            except Exception as exc:
+                LOG.error("Completion/cleanup failed doc=%s code=%s",row["doc_id"][:12],type(exc).__name__)
+                final="COMPLETION_FAILED"
+            account(row,{k:v for k,v in row.items() if k not in ("path","source_relative_path","translate_existing")},
+                    final,capture_status=row.get("capture_status","LOCAL_CAPTURE_VERIFIED"),cleanup=cleanup)
+
+        def records():
+            while True:
+                row=inbox.get()
+                if row is DONE:
+                    return
+                yield json.dumps(row)
+
+        def discovery_error(exc):
+            LOG.error("Directory discovery error: %s",type(exc).__name__)
+            counts["discovery_errors"]+=1
+
+        def collect(timeout=None):
+            if not pending:
+                return
+            done,_=futures.wait(pending,timeout=timeout,return_when=futures.FIRST_COMPLETED)
+            for future in done:
+                row=pending.pop(future)
+                try:
+                    result=future.result()
+                except Exception as exc:
+                    result=_receipt(row,"FAILED",error_type=type(exc).__name__)
+                if (result["status"]=="LOCAL_CAPTURE_VERIFIED" and result.get("capture_id")==row["capture_id"]
+                        and result.get("doc_id")==row["doc_id"] and result.get("source_sha256")==row["source_sha256"]):
+                    inbox.put({**result,**row,"status":"LOCAL_CAPTURE_VERIFIED"})
+                else:
+                    account(row,result,"FAILED")
+
+        with contextlib.ExitStack() as stack:
+            source_rows=iter_inventory(stack.enter_context(d["inventory"].open("rb")),cfg) if d["inventory"] else (
+                {"path":str(path)} for path in iter_source_files(root,on_error=discovery_error))
+            fin=stack.enter_context(futures.ThreadPoolExecutor(max_workers=1))
+            finished=fin.submit(finish_captured,d,receipt,records=records(),admit=_enrichment_admission(cfg),completed=complete)
+            pool=stack.enter_context(futures.ProcessPoolExecutor(max_workers=cfg["workers"],mp_context=multiprocessing.get_context("spawn")))
+            def progress():
+                if finished.done():
+                    finished.result()
+                    raise RuntimeError("Finishing coordinator stopped before discovery completed")
+                if pending:
+                    collect(.2)
+                else:
+                    with condition:
+                        condition.wait(.2)
+
+            try:
+                for entry in source_rows:
+                    fmt=Path(entry["path"]).suffix.lower()[1:]
+                    counts["discovered"]+=1
+                    by_format[fmt]["discovered"]+=1
+                    if _expired(entry,cfg):
+                        account(entry,_receipt(entry,"NOT_ADMITTED_DEADLINE"),"FAILED")
+                        continue
+                    if fmt=="docx" and not cfg["authorized_docx_derivatives"]:
+                        account(entry,_receipt(entry,"NOT_ADMITTED_DOCX_POLICY"),"FAILED")
+                        continue
+                    try:
+                        row={**entry,**identity(d,entry)}
+                    except Exception as exc:
+                        account(entry,_receipt(entry,"FAILED",error_type=type(exc).__name__),"FAILED")
+                        continue
+                    key=(fmt,row["capture_id"])
+                    # Same-byte files may share capture paths; serialize
+                    # their admission through publication and cleanup.
+                    while key in active or len(active)>=capacity:
+                        progress()
+                    current=_checkpoint(d,row,checkpoint)
+                    if current is not None:
+                        candidate,state=current
+                        if not d["enable_translation"] or state=="COMPLETE":
+                            with condition:
+                                active.add(key)
+                            # No recapture or provider call on a current DB publication.
+                            candidate.update(status="SKIPPED_CURRENT_PUBLICATION",capture_status="SKIPPED_CURRENT_PUBLICATION")
+                            try:
+                                cleanup=owners.release(candidate)
+                                if published is not None:
+                                    published(candidate["doc_id"])
+                                account(candidate,{**_receipt(candidate,"SKIPPED_CURRENT_PUBLICATION"),"local_content_verified":False},
+                                        "SKIPPED",capture_status="SKIPPED_CURRENT_PUBLICATION",cleanup=cleanup)
+                            except Exception as exc:
+                                account(candidate,_receipt(candidate,"FAILED",error_type=type(exc).__name__),"COMPLETION_FAILED")
+                            continue
+                        with condition:
+                            active.add(key)
+                            peak=max(peak,len(active))
+                        candidate.update(translate_existing=True,capture_status="SKIPPED_CURRENT_PUBLICATION")
+                        inbox.put(candidate)
+                        continue
+                    paused=None
+                    rejected=None
+                    while True:
+                        limit=guard.poll() if guard else cfg["workers"]
+                        if len(pending)<limit:
+                            try:
+                                check_staging_space(d["evidence"],floor)
+                                check_staging_space(receipt.parent,floor)
+                                break
+                            except StagingSpaceLow:
+                                if not active:
+                                    rejected="NOT_ADMITTED_STORAGE"
+                                    break
+                        if limit==0:
+                            paused=paused or time.monotonic()
+                            if time.monotonic()-paused>=cfg["resource_guard"]["max_pause_seconds"]:
+                                rejected="NOT_ADMITTED_RESOURCE"
+                                break
+                        else:
+                            paused=None
+                        progress()
+                    if rejected:
+                        account(row,_receipt(row,rejected),"FAILED")
+                        continue
+                    owners.register(row)
+                    with condition:
+                        active.add(key)
+                        peak=max(peak,len(active))
+                    pending[pool.submit(capture_one,row,d["capture"],n,d["docx"],cfg)]=row
+                while pending:
+                    progress()
+            finally:
+                # All accepted capture workers are drained before the sentinel.
+                while pending and not finished.done():
+                    collect(.2)
+                if not finished.done():
+                    inbox.put(DONE)
+                finished.result()
+        if active or counts["processed"]!=counts["discovered"]:
+            raise RuntimeError("Streaming intake accounting mismatch")
+    summary={**{k:counts[k] for k in ("discovered","processed","successful","skipped","failed","discovery_errors")},
+             "by_format":{fmt:{k:by_format[fmt][k] for k in ("discovered","processed","successful","skipped","failed")}
+                          for fmt in ("pdf","docx")}}
+    return {**summary,"streaming":True,"inventory_documents":counts["discovered"],"receipts":counts["processed"],
+            "outcomes":dict(outcomes),"retrieval":dict(retrieval),"max_in_flight_observed":peak,
+            "in_flight_capacity":capacity,"elapsed_seconds":round(time.monotonic()-started,3),
+            "resource_guard":guard.report() if guard else None,
+            "overlap":{"native_worker_max":cfg["workers"],"reserved_reader_processes":readers,
+                       "enrichment_documents_in_flight":d["limits"]["finish_workers"]},
+            "all_local_capture_verified":not counts["failed"] and not counts["discovery_errors"],
+            "disposal":{"status":"INCREMENTAL","outcomes":dict(disposal),"purge_safe":False},
+            "purge_safe":False,"durable_storage_verified":False}

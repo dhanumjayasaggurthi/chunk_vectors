@@ -271,46 +271,48 @@ def _storage_and_inventory(d):
             raise ValueError("Output directories must be outside the source purge tree")
         if shutil.disk_usage(target).free<d["limits"]["preflight_min_free_gib"]*1024**3:
             raise ValueError("Output filesystem below configured free-space floor")
-    total=sampled=docx_count=expired=0
-    from retention_batch import _deadline
-    now=datetime.now(timezone.utc)
+    # Startup checks a bounded sample, not the entire corpus. Per-document
+    # readability, authorization and source-version checks run at admission.
+    from itertools import islice
+    import zipfile
     from contextlib import nullcontext
+    from retention_batch import _deadline
+    total=sampled=docx_count=expired=unreadable=0
+    now=datetime.now(timezone.utc)
+    sample_limit=d["limits"]["preflight_sample_files"]
     with (d["inventory"].open("rb") if d["inventory"] else nullcontext()) as f:
-        rows=iter_inventory(f,d["batch"]) if f else ({"path":str(path)} for path in iter_source_files(source,d["batch"]["max_documents"]))
-        for row in rows:
+        rows=iter_inventory(f,d["batch"]) if f else ({"path":str(path)} for path in iter_source_files(source))
+        for row in islice(rows,sample_limit):
             total+=1
             path=Path(row["path"])
-            # Windows temp directories can have both short and long path aliases.
             if ".." in path.parts or not path.resolve().is_relative_to(source):
                 raise ValueError("Inventory path outside configured source root")
-            if path.suffix.lower()==".docx":
-                docx_count+=1
+            docx_count+=int(path.suffix.lower()==".docx")
             if "purge_at_utc" in row and _deadline(row["purge_at_utc"])<=now:
                 expired+=1
                 continue
-            if sampled<d["limits"]["preflight_sample_files"]:
-                resolved=path.resolve(strict=True)
-                if not resolved.is_relative_to(source) or not resolved.is_file() or not os.access(resolved,os.R_OK):
-                    raise ValueError("Sample source is unreadable or resolves outside source root")
+            try:
+                if path.is_symlink() or not path.is_file() or not os.access(path,os.R_OK):
+                    raise ValueError("Unreadable sample")
                 if path.suffix.lower()==".pdf":
-                    with fitz.open(resolved) as pdf:
+                    with fitz.open(path) as pdf:
                         if pdf.is_encrypted or pdf.page_count<1:
-                            raise ValueError("Sample PDF is encrypted or empty")
+                            raise ValueError("Encrypted or empty PDF")
                 else:
                     import zipfile
-                    with zipfile.ZipFile(resolved) as z:
+                    with zipfile.ZipFile(path) as z:
                         if "word/document.xml" not in z.namelist():
-                            raise ValueError("Sample DOCX lacks document part")
+                            raise ValueError("Missing DOCX document part")
                 sampled+=1
-    if not total or not sampled:
-        raise ValueError("No readable nonexpired inventory sample")
-    if docx_count and not d["batch"]["authorized_docx_derivatives"]:
-        raise PermissionError("DOCX derivative policy approval required")
-    return {"discovered_documents":total,"source_mode":"inventory" if d["inventory"] else "directory","inventory_records":total,"sampled_readable_sources":sampled,"expired_records":expired,
-            "docx_records":docx_count,"free_evidence_gib":round(shutil.disk_usage(evidence).free/1024**3,2),
+            except (OSError,ValueError,RuntimeError,zipfile.BadZipFile):
+                unreadable+=1
+    return {"discovered_documents":None,"source_mode":"inventory" if d["inventory"] else "directory",
+            "inventory_records":None,"sampled_documents":total,"sampled_readable_sources":sampled,
+            "sampled_unreadable_sources":unreadable,"expired_records":expired,"docx_records":docx_count,
+            "free_evidence_gib":round(shutil.disk_usage(evidence).free/1024**3,2),
             "free_receipt_gib":round(shutil.disk_usage(receipts).free/1024**3,2),
             "renderer":expected,"source_hashes_verified_by":"capture_worker",
-            "scope":"source discovery and sampled readability only; no deadline required"}
+            "scope":"bounded startup sample only; full counts reported during streaming discovery"}
 
 
 def _database(d,*,before_init=False):
@@ -448,7 +450,7 @@ def status(d):
     return report
 
 
-def finish_captured(d,receipt,*,records=None,admit=None,published=None):
+def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed=None):
     """Process a bounded window of successful records from this invocation.
 
     Each feature keeps one coordinator; its internal worker limits and quotas
@@ -639,6 +641,8 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
                     result=run_one(doc,q,names,enrichment=parts,expected_source_hash=row["source_sha256"],translator=translator,defer_translation=deferred,**source_kw)
             log.info("finish doc=%s stage=%s status=%s total_elapsed=%.2fs",
                      doc[:12],stage,result["status"],time.monotonic()-started)
+            if completed is not None and row["format"]=="docx" and (row.get("unresolved_entries") or result.get("withheld_review_blocks") or result.get("withheld_source_characters")):
+                return "REVIEW_REQUIRED"
             if published is not None and result["status"] in ("SUCCESS","SKIPPED"):
                 published(doc)
             return result["status"]
@@ -675,11 +679,15 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
             for row in ready_rows(stream):
                 if stopped.is_set():
                     counts["NOT_ADMITTED_SYSTEMIC"]+=1
+                    if completed is not None: completed(row,"NOT_ADMITTED_SYSTEMIC")
                     continue
                 if admit is not None and not admit():
                     counts["NOT_ADMITTED_RESOURCE"]+=1
+                    if completed is not None: completed(row,"NOT_ADMITTED_RESOURCE")
                     continue
-                counts[finish_one(row)]+=1
+                outcome=finish_one(row)
+                counts[outcome]+=1
+                if completed is not None: completed(row,outcome)
         else:
             # At most workers live documents, never a corpus-sized queue.
             # Admission runs on the coordinator; provider gates are independent.
@@ -688,19 +696,23 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None):
                 def drain():
                     done,_=concurrent.futures.wait(pending,return_when=concurrent.futures.FIRST_COMPLETED)
                     for future in done:
-                        pending.pop(future)
-                        counts[future.result()]+=1
+                        finished_row=pending.pop(future)
+                        outcome=future.result()
+                        counts[outcome]+=1
+                        if completed is not None: completed(finished_row,outcome)
                 for row in ready_rows(stream):
                     # Duplicate doc IDs in a receipt must never finish concurrently.
-                    while pending and (len(pending)>=workers or row["doc_id"] in pending.values()):
+                    while pending and (len(pending)>=workers or any(row["doc_id"]==item["doc_id"] for item in pending.values())):
                         drain()
                     if stopped.is_set():
                         counts["NOT_ADMITTED_SYSTEMIC"]+=1
+                        if completed is not None: completed(row,"NOT_ADMITTED_SYSTEMIC")
                         continue
                     if admit is not None and not admit():
                         counts["NOT_ADMITTED_RESOURCE"]+=1
+                        if completed is not None: completed(row,"NOT_ADMITTED_RESOURCE")
                         continue
-                    pending[pool.submit(finish_one,row)]=row["doc_id"]
+                    pending[pool.submit(finish_one,row)]=row
                 while pending:
                     drain()
     return dict(counts)
@@ -1173,7 +1185,7 @@ def main(argv=None):
     with (evidence_session(d["evidence"],exclusive=disposal) if uses_evidence
           else contextlib.nullcontext()):
         if disposal:
-            validate_isolation(d,args.disposal_policy_reference,fresh=args.dispose_evidence or args.dispose_after_text,
+            validate_isolation(d,args.disposal_policy_reference,fresh=args.dispose_evidence or (args.dispose_after_text and not multilingual),
                                text_only=text_disposal)
         if args.command=="translate-embed":
             # Both authorizations are checked before either paid stage.
@@ -1230,7 +1242,10 @@ def _execute_command(parser,args,d):
                 parser.error("Run init --apply once with authorized_ocr=true")
         run_id=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")+"-"+uuid.uuid4().hex
         receipt=d["receipts"]/(run_id+".jsonl")
-        if cmd=="run" and d["limits"].get("overlap_embeddings",False):
+        if cmd=="run" and q["output"]["text_contract"]=="multilingual_v1" and args.dispose_after_text:
+            from streaming_ingestion import run as stream_run
+            result=stream_run(d,receipt,policy=args.disposal_policy_reference)
+        elif cmd=="run" and d["limits"].get("overlap_embeddings",False):
             result=run_with_streaming_embeddings(d,receipt)
         else:
             result=run_capture_and_finish(d,receipt,overlap=d["overlap_enrichment"],finish=cmd=="run")
@@ -1238,7 +1253,7 @@ def _execute_command(parser,args,d):
         code=int(not result["all_local_capture_verified"])
         if cmd=="run":
             disposal_code=0
-            if args.dispose_after_text:
+            if args.dispose_after_text and "disposal" not in result:
                 if not result["all_local_capture_verified"]:
                     result["disposal"]={"status":"BLOCKED_UNRECONCILED_CAPTURE","purge_safe":False}
                     disposal_code=1
@@ -1249,7 +1264,7 @@ def _execute_command(parser,args,d):
                     disposal_code=int(bool(result["disposal"]["retained_captures"]))
             # Native-first text disposal is independent of the optional vector
             # phase; overlap mode may already have completed its vector work.
-            code=int(bool(finalize_run_embeddings(d,result) or disposal_code))
+            code=int(bool(finalize_run_embeddings(d,result) or disposal_code or result.get("failed",0)))
             if q["output"]["text_contract"]=="english_v1" and not d.get("enable_translation",True):
                 result["translation_pending"]=result.pop("retrieval")
                 result["retrieval"]={"status":"NOT_PUBLISHED_PENDING_TRANSLATION"}

@@ -70,13 +70,7 @@ def census_paths(paths,workers):
 
 def run(d):
     from retention_batch import iter_inventory,iter_source_files
-    limit=10_000_000
     if d["inventory"] is not None:
-        with d["inventory"].open(encoding="utf-8") as stream:
-            return census_paths((row["path"] for row in iter_inventory(stream,{**d["batch"],"max_documents":limit})),d["batch"]["workers"])
-    def paths():
-        for i,path in enumerate(iter_source_files(d["source"],limit+1)):
-            if i==limit:
-                raise ValueError("Census exceeds maximum document count")
-            yield path
-    return census_paths(paths(),d["batch"]["workers"])
+        with d["inventory"].open("rb") as stream:
+            return census_paths((row["path"] for row in iter_inventory(stream,d["batch"])),d["batch"]["workers"])
+    return census_paths(iter_source_files(d["source"]),d["batch"]["workers"])

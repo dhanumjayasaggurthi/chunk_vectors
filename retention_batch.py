@@ -21,14 +21,14 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-LIMITS={"workers":(1,32),"max_documents":(1,10_000_000),
+LIMITS={"workers":(1,32),
         "admission_margin_seconds":(0,86400),"max_inventory_line_bytes":(256,65536),
         "receipt_flush_every":(1,10000)}
 FIELDS=set(LIMITS)|{"authorized_receipt_storage","authorized_docx_derivatives"}
 
 
 def settings(value):
-    if not isinstance(value,dict) or not FIELDS<=set(value) or set(value)-FIELDS-{"resource_guard","staging_min_free_gib"}:
+    if not isinstance(value,dict) or not FIELDS<=set(value) or set(value)-FIELDS-{"resource_guard","staging_min_free_gib","max_documents"}:
         raise ValueError("Expected complete retention batch profile")
     for key,(low,high) in LIMITS.items():
         if type(value[key]) is not int or not low<=value[key]<=high:
@@ -37,6 +37,8 @@ def settings(value):
         if type(value[key]) is not bool:
             raise ValueError(key+" must be boolean")
     result=dict(value)
+    # Deprecated compatibility key: never limits discovery or ingestion.
+    result.pop("max_documents",None)
     floor=result.get("staging_min_free_gib",0)
     if type(floor) is not int or not 0<=floor<=100000:
         raise ValueError("Invalid staging_min_free_gib")
@@ -72,13 +74,11 @@ def iter_inventory(stream,cfg):
     strict order detects duplicate (deadline,path) and out-of-order entries.
     """
     previous=None
-    count=0
     while True:
         raw=stream.readline(cfg["max_inventory_line_bytes"]+1)
         if not raw:
             return
-        count+=1
-        if count>cfg["max_documents"] or len(raw)>cfg["max_inventory_line_bytes"]:
+        if len(raw)>cfg["max_inventory_line_bytes"]:
             raise ValueError("Intake inventory exceeds configured limits")
         row=json.loads(raw,object_pairs_hook=_pairs)
         if not isinstance(row,dict) or set(row) not in ({"path"},{"path","source_sha256","purge_at_utc"}):
@@ -338,32 +338,38 @@ def run_batch(inventory,receipt_path,profile,*,docx_config,config,stream_receipt
             "purge_safe":False,"durable_storage_verified":False}
 
 
-def iter_source_files(root,limit):
-    """Like the legacy NAS crawler, stream a stable per-directory order.
+def iter_source_files(root,limit=None):
+    """Existing recursive traversal, now uncapped by default.
 
-    No symlink traversal or inferred dates. Cap is a pilot prefix; a full run
-    must set max_documents to cover the assigned source directory.
+    Keep the deprecated limit argument for callers; it no longer truncates.
+    Iterative scandir avoids recursion limits and whole-directory file lists.
+    Symlinks and nonregular entries are not eligible.
     """
     root=Path(root).resolve(strict=True)
-    def fail(exc):
-        raise exc
-    count=0
-    for folder,dirs,files in os.walk(root,onerror=fail,followlinks=False):
-        dirs[:]=sorted(d for d in dirs if not (Path(folder)/d).is_symlink())
-        for name in sorted(files):
-            path=Path(folder)/name
-            if path.suffix.lower() not in (".pdf",".docx") or path.is_symlink():
+    stack=[os.scandir(root)]
+    try:
+        while stack:
+            entry=next(stack[-1],None)
+            if entry is None:
+                stack.pop().close()
                 continue
-            if not path.is_file():
-                raise ValueError("Source entry is not a regular file")
-            yield path
-            count+=1
-            if count>=limit:
-                return
+            if entry.is_symlink():
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                stack.append(os.scandir(entry.path))
+            elif entry.is_file(follow_symlinks=False) and Path(entry.name).suffix.lower() in (".pdf",".docx"):
+                yield Path(entry.path)
+    finally:
+        for entries in stack:
+            entries.close()
 
 
 def run_root(root,receipt_path,profile,*,docx_config,config,stream_receipts=False):
-    """Internal temporary path spool, no operator-supplied inventory."""
+    """Capture-only compatibility path; no document-count restriction.
+
+    Production run uses streaming_ingestion; standalone capture preserves the
+    historical immutable internal spool/receipt semantics.
+    """
     cfg=settings(config)
     if not cfg["authorized_receipt_storage"]:
         raise PermissionError("Explicit receipt storage approval required")
@@ -373,7 +379,7 @@ def run_root(root,receipt_path,profile,*,docx_config,config,stream_receipts=Fals
                 prefix=".capture-paths-",suffix=".jsonl",dir=Path(receipt_path).parent,
                 delete=False) as out:
             spool=Path(out.name)
-            for path in iter_source_files(root,cfg["max_documents"]):
+            for path in iter_source_files(root):
                 if path.suffix.lower()==".docx" and not cfg["authorized_docx_derivatives"]:
                     raise PermissionError("Explicit DOCX derivative storage approval required")
                 out.write(json.dumps({"path":str(path)},ensure_ascii=True)+"\n")
