@@ -87,6 +87,7 @@ class EvidenceOwners:
         self.journal=self.receipts/".stream-owners"/_hash([str(self.root),root_state.st_dev,root_state.st_ino])
         self.dataset=d["retrieval"]["_fingerprint"]
         self.lock=threading.RLock()
+        self.reclaimed_bytes=0
 
     def paths(self,row):
         cid=row["capture_id"]
@@ -141,7 +142,7 @@ class EvidenceOwners:
             self._sync(folder)
 
     def release(self,row):
-        """Only after source_completion_audit and durable publication."""
+        """Release managed evidence after verified publication or failed work stops."""
         target,folder,owner=self.paths(row)
         with self.lock:
             self._validate_path(target,self.root)
@@ -175,6 +176,7 @@ class EvidenceOwners:
                     raise ValueError("Foreign filesystem at capture root")
                 def fail(exc):
                     raise exc
+                reclaimed=0
                 for base,dirs,files in os.walk(target,followlinks=False,onerror=fail):
                     for name in dirs+files:
                         info=(Path(base)/name).lstat()
@@ -182,10 +184,13 @@ class EvidenceOwners:
                                 or not (stat.S_ISDIR(info.st_mode) or
                                         (stat.S_ISREG(info.st_mode) and info.st_nlink==1 and Path(name).suffix in (".json",".png",".bin",".tmp")))):
                             raise ValueError("Unsafe capture contents")
+                        if stat.S_ISREG(info.st_mode):
+                            reclaimed+=info.st_size
                 fd=os.open(target.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
                 try:
                     shutil.rmtree(target.name,dir_fd=fd)
                     os.fsync(fd)
+                    self.reclaimed_bytes+=reclaimed
                 finally:
                     os.close(fd)
             managed.unlink()
@@ -355,6 +360,13 @@ def run(d,receipt,*,policy,published=None):
                 active.discard((fmt,row.get("capture_id")))
                 condition.notify_all()
 
+        def dispose_failed(row):
+            try:
+                return "FAILED_"+owners.release(row)
+            except (OSError,ValueError,RuntimeError) as exc:
+                LOG.error("Failed derivative cleanup doc=%s code=%s",row["doc_id"][:12],type(exc).__name__)
+                return "FAILED_CLEANUP_REQUIRES_REVIEW"
+
         def complete(row,final):
             cleanup=None
             try:
@@ -372,6 +384,8 @@ def run(d,receipt,*,policy,published=None):
             except Exception as exc:
                 LOG.error("Completion/cleanup failed doc=%s code=%s",row["doc_id"][:12],type(exc).__name__)
                 final="COMPLETION_FAILED"
+            if final not in ("SUCCESS","SKIPPED") and cleanup is None:
+                cleanup=dispose_failed(row)
             account(row,{k:v for k,v in row.items() if not k.startswith("_") and k not in ("path","source_relative_path","translate_existing","local_path","download_dir","file_name","r_object_id")},
                     final,capture_status=row.get("capture_status","LOCAL_CAPTURE_VERIFIED"),cleanup=cleanup)
 
@@ -411,7 +425,7 @@ def run(d,receipt,*,policy,published=None):
                     else:
                         send(ready)
                 else:
-                    account(row,result,"FAILED")
+                    account(row,result,"FAILED",cleanup=dispose_failed(row))
             if not pending and capture_buffer:
                 for ready in capture_buffer:
                     send(ready)
@@ -484,15 +498,16 @@ def run(d,receipt,*,policy,published=None):
                                 while True:
                                     limit=guard.poll() if guard else cfg["workers"]
                                     if len(pending)<limit and not (sequential and not pending and active):
-                                        check_staging_space(d["evidence"],floor)
-                                        check_staging_space(receipt.parent,floor)
-                                        folder=spool.reserve(entry["source_version"]["size"])
+                                        try:
+                                            check_staging_space(d["evidence"],floor)
+                                            check_staging_space(receipt.parent,floor)
+                                            folder=spool.reserve(entry["source_version"]["size"])
+                                        except StagingSpaceLow:
+                                            folder=None
                                         if folder is not None:
                                             break
-                                        if not pending:
-                                            raise SourceError("SOURCE_TEMP_STORAGE_PRESSURE")
                                     if time.monotonic()-paused>(cfg.get("resource_guard") or {}).get("max_pause_seconds",600):
-                                        raise SourceError("SOURCE_ADMISSION_TIMEOUT")
+                                        raise SourceError("SOURCE_ADMISSION_TIMEOUT",systemic=True)
                                     progress()
                                 row=spool.download(entry,folder,client)
                                 row={**row,**identity(d,row)}
@@ -509,6 +524,9 @@ def run(d,receipt,*,policy,published=None):
                         if folder is not None:
                             spool.release({"download_dir":str(folder)})
                         account(entry,_receipt(entry,"FAILED",error_type=type(exc).__name__),"FAILED")
+                        from psycopg2 import OperationalError,InterfaceError
+                        if isinstance(exc,(OperationalError,InterfaceError,TimeoutError)):
+                            raise
                         continue
                     key=(fmt,row["capture_id"])
                     # Same-byte files may share capture paths; serialize
@@ -621,5 +639,5 @@ def run(d,receipt,*,policy,published=None):
             "all_documents_accounted":not counts["discovery_errors"] and counts["processed"]==counts["discovered"],
             "all_publications_current":not counts["failed"] and not counts["invalid"] and not counts["deferred"] and not counts["discovery_errors"],
             "temporary_downloads":spool.report() if spool is not None else None,
-            "disposal":{"status":"INCREMENTAL","outcomes":dict(disposal),"purge_safe":False},
+            "disposal":{"status":"INCREMENTAL","outcomes":dict(disposal),"reclaimed_bytes":owners.reclaimed_bytes,"purge_safe":False},
             "purge_safe":False,"durable_storage_verified":False}

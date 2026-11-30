@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from source_intake import (SourceError, parse_s3_uri, reference_uri, document_id,
+from source_intake import (SourceError, classify_s3_error, parse_s3_uri, reference_uri, document_id,
                            iter_s3, iter_postgres, inspect_remote, source_settings)
 from source_spool import DownloadSpool, source_reader
 
@@ -69,6 +69,54 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(rows[1]["source_error"], "EMPTY_SOURCE_PATH")
         conn.rollback.assert_called_once()
         conn.close.assert_called_once()
+
+    def test_distinct_remote_error_codes(self):
+        class Error(Exception):
+            def __init__(self,code):
+                self.response={"Error":{"Code":code}}
+        self.assertEqual(classify_s3_error(Error("NoSuchKey")).code,"SOURCE_OBJECT_MISSING")
+        self.assertEqual(classify_s3_error(Error("AccessDenied")).code,
+                         "SOURCE_OBJECT_ACCESS_DENIED_OR_UNDISCLOSED")
+        self.assertTrue(classify_s3_error(Error("ExpiredToken")).systemic)
+        self.assertEqual(classify_s3_error(Error("SlowDown")).code,"SOURCE_TRANSIENT")
+
+    @unittest.skipUnless(os.getenv("INGESTION_REUSE_TEST_DB")=="1" and
+                         os.getenv("PGDATABASE")=="embedding_test","Disposable CI database required")
+    def test_real_postgresql_inventory_exceeds_fetch_batch(self):
+        import psycopg2
+        from psycopg2 import sql
+        from psycopg2.extras import execute_values
+        import uuid
+        schema="source_ci_"+uuid.uuid4().hex[:12]
+        conn=psycopg2.connect()
+        try:
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+                    relation=sql.SQL("{}.inventory").format(sql.Identifier(schema))
+                    cur.execute(sql.SQL("CREATE TABLE {} (id int PRIMARY KEY,file_path text,r_object_id text)").format(relation))
+                    execute_values(cur,sql.SQL("INSERT INTO {} VALUES %s").format(relation).as_string(conn),
+                                   [(i,"s3://example-bucket/shared.pdf","shared.PDF") for i in range(2507)])
+                    cur.execute(sql.SQL("INSERT INTO {} VALUES (2507,NULL,'missing.pdf'),(2508,'s3://example-bucket/a.txt','a.txt')").format(relation))
+            inv={"schema":schema,"table":"inventory","path_column":"file_path","filename_column":"r_object_id",
+                 "row_id_column":"id","path_mode":"uri","fetch_size":37,
+                 "connection":{"host":"localhost","port":5432,"database":"embedding_test"}}
+            count=valid=0
+            ref_ids=set()
+            for row in iter_postgres({"inventory":inv},connect=lambda _:psycopg2.connect()):
+                count+=1
+                ref_ids.add(row["reference_id"])
+                valid+=int("source_error" not in row)
+            self.assertEqual((count,valid,len(ref_ids)),(2509,2507,2509))
+            with conn.cursor() as cur:
+                cur.execute(sql.SQL("SELECT count(*) FROM {}").format(relation))
+                self.assertEqual(cur.fetchone()[0],2509)
+        finally:
+            conn.rollback()
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
+            conn.close()
 
     @unittest.skipUnless(os.name == "posix", "POSIX spool locks")
     def test_conditional_download_reservation_and_reader_cleanup(self):

@@ -176,6 +176,8 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_native_process_workers.py' -v
       - name: Uncapped streaming inventory and resource guard
         run: python -m unittest discover -s tests -p 'test_retention_batch.py' -v
+      - name: Real read-only PostgreSQL inventory cursor and remote transport regressions
+        run: python -m unittest discover -s tests -p 'test_source_intake.py' -v
       - name: Unified deployment preflight and actual table mapping
         run: python -m unittest discover -s tests -p 'test_production.py' -v
       - name: Destination log naming and safe worker file rotation

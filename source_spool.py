@@ -132,13 +132,19 @@ class DownloadSpool:
         return self
 
     def __exit__(self, typ, value, tb):
+        errors=[]
         try:
             for folder in list(self.reservations):
-                self.release({"download_dir": str(folder)})
+                try:
+                    self.release({"download_dir": str(folder)})
+                except (OSError,ValueError) as exc:
+                    errors.append(exc)
         finally:
             if self.fd is not None:
                 os.close(self.fd)
                 self.fd = None
+        if errors and typ is None:
+            raise errors[0]
 
     def reconcile(self):
         """Recover only known private download directories with no live reader."""
@@ -183,6 +189,10 @@ class DownloadSpool:
         folder = Path(row["download_dir"])
         with self.guard:
             if folder.parent != self.root or folder not in self.reservations:
+                return
+            if not folder.exists() and not folder.is_symlink():
+                del self.reservations[folder]
+                self.cleanup_success += 1
                 return
             try:
                 fd = _lock(folder / ".lease")
