@@ -541,6 +541,9 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
         try:
             if stopped.is_set():
                 return "NOT_ADMITTED_SYSTEMIC"
+            if row.get("translate_existing"):
+                from published_translation import translate_one
+                return translate_one(q,names,doc,translator)
             if row["format"]=="docx":
                 if deferred:
                     raise ValueError("Deferred translation currently supports PDFs only")
@@ -548,7 +551,8 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
                 with stage_gate(materialize_gate,doc,stage):
                     result=run_docx(d["evidence"],row["capture_id"],q,config=d["docx"],
                                     doc_id=doc,file_name=row["file_name"],allow_logical_locators=True,translator=translator,
-                                    expected_source_hash=row["source_sha256"])
+                                    expected_source_hash=row["source_sha256"],
+                                    **({"review_report":True} if completed is not None else {}))
             else:
                 source_kw={}
                 if names.get("source_binding") is True:
@@ -641,7 +645,7 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
                     result=run_one(doc,q,names,enrichment=parts,expected_source_hash=row["source_sha256"],translator=translator,defer_translation=deferred,**source_kw)
             log.info("finish doc=%s stage=%s status=%s total_elapsed=%.2fs",
                      doc[:12],stage,result["status"],time.monotonic()-started)
-            if completed is not None and row["format"]=="docx" and (row.get("unresolved_entries") or result.get("withheld_review_blocks") or result.get("withheld_source_characters")):
+            if completed is not None and row["format"]=="docx" and (row.get("unresolved_entries") or row.get("asset_parts") or row.get("chart_parts") or result.get("withheld_review_blocks")):
                 return "REVIEW_REQUIRED"
             if published is not None and result["status"] in ("SUCCESS","SKIPPED"):
                 published(doc)
@@ -693,13 +697,16 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
             # Admission runs on the coordinator; provider gates are independent.
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
                 pending={}
+                def work(row):
+                    outcome=finish_one(row)
+                    if completed is not None: completed(row,outcome)
+                    return outcome
                 def drain():
                     done,_=concurrent.futures.wait(pending,return_when=concurrent.futures.FIRST_COMPLETED)
                     for future in done:
                         finished_row=pending.pop(future)
                         outcome=future.result()
                         counts[outcome]+=1
-                        if completed is not None: completed(finished_row,outcome)
                 for row in ready_rows(stream):
                     # Duplicate doc IDs in a receipt must never finish concurrently.
                     while pending and (len(pending)>=workers or any(row["doc_id"]==item["doc_id"] for item in pending.values())):
@@ -712,7 +719,7 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
                         counts["NOT_ADMITTED_RESOURCE"]+=1
                         if completed is not None: completed(row,"NOT_ADMITTED_RESOURCE")
                         continue
-                    pending[pool.submit(finish_one,row)]=row
+                    pending[pool.submit(work,row)]=row
                 while pending:
                     drain()
     return dict(counts)
@@ -1167,6 +1174,9 @@ def main(argv=None):
         _database(d)
         print(json.dumps(run_embeddings(d,dry_run=True),indent=2,default=str),flush=True)
     multilingual=d["retrieval"].get("output",{}).get("text_contract")=="multilingual_v1"
+    if multilingual and args.command=="run" and not args.dispose_evidence:
+        args.dispose_after_text=True
+        text_disposal=disposal=True
     if disposal and not args.disposal_policy_reference:
         if not multilingual or args.command=="dispose-resume":
             parser.error("Legacy disposal requires the original reference")
@@ -1244,7 +1254,23 @@ def _execute_command(parser,args,d):
         receipt=d["receipts"]/(run_id+".jsonl")
         if cmd=="run" and q["output"]["text_contract"]=="multilingual_v1" and args.dispose_after_text:
             from streaming_ingestion import run as stream_run
-            result=stream_run(d,receipt,policy=args.disposal_policy_reference)
+            if d["limits"].get("overlap_embeddings",False):
+                from fast_embedding_runtime import PublicationFeed
+                feed=PublicationFeed()
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    future=pool.submit(run_embeddings,d,rescan_source=True,publication_feed=feed)
+                    try:
+                        result=stream_run(d,receipt,policy=args.disposal_policy_reference,published=feed.notify)
+                    except BaseException:
+                        feed.finish(final_scan=False)
+                        raise
+                    feed.finish(final_scan=True)
+                    try:
+                        result["embedding"]=future.result()
+                    except Exception as exc:
+                        result["embedding"]={"error_type":type(exc).__name__,"coverage":{"complete":False}}
+            else:
+                result=stream_run(d,receipt,policy=args.disposal_policy_reference)
         elif cmd=="run" and d["limits"].get("overlap_embeddings",False):
             result=run_with_streaming_embeddings(d,receipt)
         else:
@@ -1264,7 +1290,14 @@ def _execute_command(parser,args,d):
                     disposal_code=int(bool(result["disposal"]["retained_captures"]))
             # Native-first text disposal is independent of the optional vector
             # phase; overlap mode may already have completed its vector work.
-            code=int(bool(finalize_run_embeddings(d,result) or disposal_code or result.get("failed",0)))
+            if result.get("streaming"):
+                code=int(bool(result["failed"] or result["discovery_errors"]))
+                if d["enable_embeddings"]:
+                    if "embedding" not in result:
+                        result["embedding"]=run_embeddings(d,rescan_source=True)
+                    code=int(bool(code or not result["embedding"]["coverage"]["complete"]))
+            else:
+                code=int(bool(finalize_run_embeddings(d,result) or disposal_code))
             if q["output"]["text_contract"]=="english_v1" and not d.get("enable_translation",True):
                 result["translation_pending"]=result.pop("retrieval")
                 result["retrieval"]={"status":"NOT_PUBLISHED_PENDING_TRANSLATION"}

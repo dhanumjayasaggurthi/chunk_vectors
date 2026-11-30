@@ -410,7 +410,7 @@ def _docx_existing(doc_id,source_hash,profile,names,capture_id,*,source_binding=
         conn.close()
 
 
-def run_docx(root,capture_id,profile,*,config,doc_id,file_name,allow_logical_locators=False,translator=None,expected_source_hash=None):
+def run_docx(root,capture_id,profile,*,config,doc_id,file_name,allow_logical_locators=False,translator=None,expected_source_hash=None,review_report=False):
     """Explicit single-document publication using the existing DB transaction.
 
     Consumers must accept NULL physical page columns and logical span citations.
@@ -439,7 +439,11 @@ def run_docx(root,capture_id,profile,*,config,doc_id,file_name,allow_logical_loc
                             "source_sha256":verified["source_docx_sha256"]}
             digest=hashlib.sha256((digest+"|source-binding-v1|"+_safe_json(source_binding)).encode()).hexdigest()
         if _docx_existing(doc_id,digest,profile,names,capture_id,source_binding=source_binding):
-            return {"doc_id":doc_id,"status":"SKIPPED"}
+            report={}
+            if review_report:
+                _,report=prepare_docx_document(root,capture_id,profile,config=config,
+                                               doc_id=doc_id,file_name=file_name)
+            return {"doc_id":doc_id,"status":"SKIPPED",**report}
         rows,report=prepare_docx_document(root,capture_id,profile,config=config,
                                          doc_id=doc_id,file_name=file_name)
         if translator is not None:

@@ -30,7 +30,7 @@ def _hash(value):
 
 
 def identity(d,row):
-    from visual_evidence import capture_identity,_capture_id,_source_state,digest_file
+    from visual_evidence import capture_identity,_capture_id,_source_state,digest_file,_json_bytes,_sha
     from docx_evidence import SCHEMA
     path=Path(row["path"])
     root=d["source"].resolve(strict=True)
@@ -48,7 +48,7 @@ def identity(d,row):
         cid=_capture_id(capture_identity(source,retained["visual_settings"],retained["policy_id"],retained["renderer"]))
     else:
         doc="docx:"+doc
-        cid=_hash({"schema":SCHEMA,"source_docx_sha256":source,"policy_id":retained["policy_id"]})
+        cid=_sha(_json_bytes({"schema":SCHEMA,"source_docx_sha256":source,"policy_id":retained["policy_id"]}))
     return {"path":str(resolved),"format":fmt,"doc_id":doc,"source_sha256":source,"capture_id":cid,
             "source_relative_path":resolved.relative_to(root).as_posix()}
 
@@ -100,8 +100,9 @@ class EvidenceOwners:
                 # workflow or dataset. It is reusable, but not ours to delete.
                 folder.mkdir(parents=True)
                 self._sync(folder.parent)
-                if target.exists() or target.is_symlink():
-                    _write_once(folder/"unmanaged",b"preexisting evidence")
+                if not target.exists() and not target.is_symlink():
+                    _write_once(folder/"managed",b"stream-created capture")
+                    self._sync(folder)
             if folder.is_symlink() or owner.is_symlink():
                 raise ValueError("Unsafe ownership journal")
             _write_once(owner,json.dumps({"dataset":self.dataset,"doc_id":row["doc_id"],
@@ -121,8 +122,11 @@ class EvidenceOwners:
             if owner.exists():
                 owner.unlink()
                 self._sync(folder)
+            managed=folder/"managed"
+            if not managed.is_file() or managed.is_symlink():
+                return "RETAINED_SHARED_OR_UNMANAGED"
             with os.scandir(folder) as entries:
-                if next(entries,None) is not None:
+                if any(e.name!="managed" for e in entries):
                     return "RETAINED_SHARED_OR_UNMANAGED"
             # An empty journal means all known owners passed. It remains
             # until unlink finishes, allowing recovery after an interruption.
@@ -134,12 +138,16 @@ class EvidenceOwners:
                 if any(p.is_symlink() for p in target.parents if p!=self.root and self.root in p.parents):
                     raise ValueError("Symlink in evidence path")
                 device=self.root.stat().st_dev
-                for base,dirs,files in os.walk(target,followlinks=False):
+                if target.stat().st_dev!=device:
+                    raise ValueError("Foreign filesystem at capture root")
+                def fail(exc):
+                    raise exc
+                for base,dirs,files in os.walk(target,followlinks=False,onerror=fail):
                     for name in dirs+files:
                         info=(Path(base)/name).lstat()
                         if (info.st_dev!=device or stat.S_ISLNK(info.st_mode)
                                 or not (stat.S_ISDIR(info.st_mode) or
-                                        (stat.S_ISREG(info.st_mode) and info.st_nlink==1))):
+                                        (stat.S_ISREG(info.st_mode) and info.st_nlink==1 and Path(name).suffix in (".json",".png",".bin",".tmp")))):
                             raise ValueError("Unsafe capture contents")
                 fd=os.open(target.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
                 try:
@@ -147,6 +155,7 @@ class EvidenceOwners:
                     os.fsync(fd)
                 finally:
                     os.close(fd)
+            managed.unlink()
             folder.rmdir()
             self._sync(folder.parent)
             return "REMOVED"
@@ -230,6 +239,8 @@ def run(d,receipt,*,policy,published=None):
     capacity=cfg["workers"]+d["limits"]["finish_workers"]
     active=set()
     pending={}
+    sequential=not d["overlap_enrichment"]
+    capture_buffer=[]
     inbox=queue.Queue(maxsize=capacity)
     condition=threading.Condition()
     counts=Counter()
@@ -312,9 +323,17 @@ def run(d,receipt,*,policy,published=None):
                     result=_receipt(row,"FAILED",error_type=type(exc).__name__)
                 if (result["status"]=="LOCAL_CAPTURE_VERIFIED" and result.get("capture_id")==row["capture_id"]
                         and result.get("doc_id")==row["doc_id"] and result.get("source_sha256")==row["source_sha256"]):
-                    inbox.put({**result,**row,"status":"LOCAL_CAPTURE_VERIFIED"})
+                    ready={**result,**row,"status":"LOCAL_CAPTURE_VERIFIED"}
+                    if sequential:
+                        capture_buffer.append(ready)
+                    else:
+                        inbox.put(ready)
                 else:
                     account(row,result,"FAILED")
+            if not pending and capture_buffer:
+                for ready in capture_buffer:
+                    inbox.put(ready)
+                capture_buffer.clear()
 
         with contextlib.ExitStack() as stack:
             source_rows=iter_inventory(stack.enter_context(d["inventory"].open("rb")),cfg) if d["inventory"] else (
@@ -370,6 +389,9 @@ def run(d,receipt,*,policy,published=None):
                             except Exception as exc:
                                 account(candidate,_receipt(candidate,"FAILED",error_type=type(exc).__name__),"COMPLETION_FAILED")
                             continue
+                        if sequential:
+                            while active:
+                                progress()
                         with condition:
                             active.add(key)
                             peak=max(peak,len(active))
@@ -379,6 +401,9 @@ def run(d,receipt,*,policy,published=None):
                     paused=None
                     rejected=None
                     while True:
+                        if sequential and not pending and active:
+                            progress()
+                            continue
                         limit=guard.poll() if guard else cfg["workers"]
                         if len(pending)<limit:
                             try:
@@ -400,7 +425,11 @@ def run(d,receipt,*,policy,published=None):
                     if rejected:
                         account(row,_receipt(row,rejected),"FAILED")
                         continue
-                    owners.register(row)
+                    try:
+                        owners.register(row)
+                    except (OSError,ValueError,RuntimeError) as exc:
+                        account(row,_receipt(row,"FAILED",error_type=type(exc).__name__),"FAILED")
+                        continue
                     with condition:
                         active.add(key)
                         peak=max(peak,len(active))

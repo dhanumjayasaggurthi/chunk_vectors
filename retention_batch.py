@@ -181,7 +181,8 @@ def _capture_one_scoped(row,profile,n,docx_config,cfg,started,timer):
                     "file_name":Path(path).name,"source_sha256":report["source_docx_sha256"],
                     "capture_id":report["capture_id"],"local_content_verified":checked,
                     "skipped_verified":report["skipped_verified"],
-                    "unresolved_entries":len(report["unresolved"]),"story_parts":report["story_parts"]}
+                    "unresolved_entries":len(report["unresolved"]),"story_parts":report["story_parts"],
+                    "asset_parts":report["asset_parts"],"chart_parts":report["chart_parts"]}
             status="LOCAL_CAPTURE_VERIFIED" if checked else "INCOMPLETE_OR_BUSY"
         if "purge_at_utc" in row and _utc()>=_deadline(row["purge_at_utc"]):
             fields["capture_status"]=status
@@ -338,7 +339,7 @@ def run_batch(inventory,receipt_path,profile,*,docx_config,config,stream_receipt
             "purge_safe":False,"durable_storage_verified":False}
 
 
-def iter_source_files(root,limit=None):
+def iter_source_files(root,limit=None,*,on_error=None):
     """Existing recursive traversal, now uncapped by default.
 
     Keep the deprecated limit argument for callers; it no longer truncates.
@@ -349,16 +350,28 @@ def iter_source_files(root,limit=None):
     stack=[os.scandir(root)]
     try:
         while stack:
-            entry=next(stack[-1],None)
+            try:
+                entry=next(stack[-1],None)
+            except OSError as exc:
+                if on_error is None:
+                    raise
+                on_error(exc)
+                stack.pop().close()
+                continue
             if entry is None:
                 stack.pop().close()
                 continue
-            if entry.is_symlink():
-                continue
-            if entry.is_dir(follow_symlinks=False):
-                stack.append(os.scandir(entry.path))
-            elif entry.is_file(follow_symlinks=False) and Path(entry.name).suffix.lower() in (".pdf",".docx"):
-                yield Path(entry.path)
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(os.scandir(entry.path))
+                elif entry.is_file(follow_symlinks=False) and Path(entry.name).suffix.lower() in (".pdf",".docx"):
+                    yield Path(entry.path)
+            except OSError as exc:
+                if on_error is None:
+                    raise
+                on_error(exc)
     finally:
         for entries in stack:
             entries.close()
