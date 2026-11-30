@@ -32,25 +32,35 @@ def _hash(value):
 def identity(d,row):
     from visual_evidence import capture_identity,_capture_id,_source_state,digest_file,_json_bytes,_sha
     from docx_evidence import SCHEMA
-    path=Path(row["path"])
-    root=d["source"].resolve(strict=True)
-    resolved=path.resolve(strict=True)
-    if path.is_symlink() or not resolved.is_file() or not resolved.is_relative_to(root):
-        raise ValueError("Source outside configured tree or not a regular file")
-    state=_source_state(resolved)
-    source=digest_file(resolved)
-    if _source_state(resolved)!=state or row.get("source_sha256",source)!=source:
-        raise ValueError("Source version changed or inventory hash mismatch")
-    fmt=path.suffix.lower()[1:]
-    doc=hashlib.sha256(str(resolved).encode()).hexdigest()
+    remote=row.get("source_type") in ("s3","postgres")
+    if remote:
+        source=row["source_sha256"]
+        fmt=row["format"]
+        doc=row["doc_id"]
+        resolved=row["path"]
+        relative=row["source_relative_path"]
+    else:
+        path=Path(row["path"])
+        root=d["source"].resolve(strict=True)
+        resolved=path.resolve(strict=True)
+        if path.is_symlink() or not resolved.is_file() or not resolved.is_relative_to(root):
+            raise ValueError("Source outside configured tree or not a regular file")
+        state=_source_state(resolved)
+        source=digest_file(resolved)
+        if _source_state(resolved)!=state or row.get("source_sha256",source)!=source:
+            raise ValueError("Source version changed or inventory hash mismatch")
+        fmt=path.suffix.lower()[1:]
+        doc=hashlib.sha256(str(resolved).encode()).hexdigest()
+        relative=resolved.relative_to(root).as_posix()
     retained=d["capture"]["extraction"]["retained_evidence"]
     if fmt=="pdf":
         cid=_capture_id(capture_identity(source,retained["visual_settings"],retained["policy_id"],retained["renderer"]))
     else:
-        doc="docx:"+doc
+        if not remote:
+            doc="docx:"+doc
         cid=_sha(_json_bytes({"schema":SCHEMA,"source_docx_sha256":source,"policy_id":retained["policy_id"]}))
     return {"path":str(resolved),"format":fmt,"doc_id":doc,"source_sha256":source,"capture_id":cid,
-            "source_relative_path":resolved.relative_to(root).as_posix()}
+            "source_relative_path":relative}
 
 
 def semantics(d):
@@ -202,9 +212,23 @@ def _checkpoint(d,row,semantic):
     if not found:
         return None
     binding,state,metadata=found
-    if (not isinstance(binding,dict) or binding.get("source_sha256")!=row["source_sha256"]
+    if not isinstance(binding,dict) or not isinstance(metadata,dict) or metadata.get("ingestion_checkpoint")!=semantic:
+        return None
+    if row.get("source_type") in ("s3","postgres"):
+        version=row["source_version"]
+        previous=metadata.get("source_version") or {}
+        if any(previous.get(k)!=version.get(k) for k in ("etag","size","last_modified")):
+            return None
+        if version.get("version_id") and version["version_id"]!=previous.get("version_id"):
+            return None
+        if not binding.get("source_sha256") or not binding.get("capture_id"):
+            return None
+        if row.get("source_sha256",binding["source_sha256"])!=binding["source_sha256"]:
+            return None
+        row={**row,"source_sha256":binding["source_sha256"],"capture_id":binding["capture_id"],
+             "source_version":{**version,"version_id":version.get("version_id") or previous.get("version_id")}}
+    elif (binding.get("source_sha256")!=row["source_sha256"]
             or binding.get("capture_id")!=row["capture_id"]
-            or metadata.get("ingestion_checkpoint")!=semantic
             or metadata.get("source_relative_path")!=row["source_relative_path"]):
         return None
     candidate={**row,"status":"LOCAL_CAPTURE_VERIFIED","local_content_verified":True,
@@ -221,7 +245,11 @@ def _mark_path(d,row,semantic,*,complete):
     from reuse_materialize import identifiers
     n=identifiers(d["retrieval"])
     metadata={"source_relative_path":row["source_relative_path"],"source_format":row["format"],
-              "ingestion_checkpoint":semantic if complete else None}
+              "ingestion_checkpoint":semantic if complete else None,
+              "source_type":row.get("source_type","nas"),"canonical_source_uri":row["path"]}
+    for field in ("source_version","source_table","r_object_id","reference_id","inventory_row_id"):
+        if field in row:
+            metadata[field]=row[field]
     conn=get_conn()
     try:
         with conn.cursor() as cur:
@@ -279,7 +307,13 @@ def run(d,receipt,*,policy,published=None):
     disposal=Counter()
     started=time.monotonic()
     peak=0
-    root=d["source"].resolve(strict=True)
+    source_config=d.get("source_config",{"type":"nas"})
+    remote=source_config["type"]!="nas"
+    root=d["source"].resolve(strict=True) if not remote else None
+    from source_intake import iter_source_rows,SourceError,inspect_remote
+    from source_spool import DownloadSpool
+    spool=None
+    active_docs=set()
     receipt=Path(receipt)
     with receipt.open("x",encoding="utf-8") as output:
         def account(row,result,final,*,capture_status=None,cleanup=None):
@@ -287,10 +321,12 @@ def run(d,receipt,*,policy,published=None):
             fmt=row.get("format") or Path(row["path"]).suffix.lower()[1:]
             with condition:
                 record={**result,"format":fmt,"publication_status":final}
-                if row.get("source_relative_path"):
-                    # Relative path intentionally in DB only, not receipt.
-                    record.update(doc_id=row["doc_id"],capture_id=row["capture_id"],
-                                  source_sha256=row["source_sha256"])
+                if row.get("doc_id"):
+                    record.update(doc_id=row["doc_id"],capture_id=row.get("capture_id"),
+                                  source_sha256=row.get("source_sha256"))
+                for field in ("source_type","source_table","reference_id","inventory_row_id","inventory_row_number","source_error"):
+                    if field in row:
+                        record[field]=row[field]
                 if cleanup:
                     record["temporary_evidence"]=cleanup
                     disposal[cleanup]+=1
@@ -301,12 +337,14 @@ def run(d,receipt,*,policy,published=None):
                 outcomes[capture_status or result["status"]]+=1
                 counts["processed"]+=1
                 by_format[fmt]["processed"]+=1
+                key={"SUCCESS":"successful","SKIPPED":"skipped","INVALID":"invalid","UNSUPPORTED":"unsupported"}.get(final,"failed")
+                counts[key]+=1
+                by_format[fmt][key]+=1
+                if row.get("capture_id"):
+                    active_docs.discard(row.get("doc_id"))
                 if counts["processed"]%cfg["receipt_flush_every"]==0:
                     LOG.info("stream progress discovered=%s processed=%s successful=%s skipped=%s failed=%s active=%s",
                              counts["discovered"],counts["processed"],counts["successful"],counts["skipped"],counts["failed"],len(active))
-                key="successful" if final=="SUCCESS" else ("skipped" if final=="SKIPPED" else "failed")
-                counts[key]+=1
-                by_format[fmt][key]+=1
                 if capture_status in ("LOCAL_CAPTURE_VERIFIED","SKIPPED_CURRENT_PUBLICATION"):
                     retrieval[final]+=1
                 active.discard((fmt,row.get("capture_id")))
@@ -329,7 +367,7 @@ def run(d,receipt,*,policy,published=None):
             except Exception as exc:
                 LOG.error("Completion/cleanup failed doc=%s code=%s",row["doc_id"][:12],type(exc).__name__)
                 final="COMPLETION_FAILED"
-            account(row,{k:v for k,v in row.items() if k not in ("path","source_relative_path","translate_existing")},
+            account(row,{k:v for k,v in row.items() if k not in ("path","source_relative_path","translate_existing","local_path","download_dir","file_name","r_object_id")},
                     final,capture_status=row.get("capture_status","LOCAL_CAPTURE_VERIFIED"),cleanup=cleanup)
 
         def records():
@@ -353,6 +391,9 @@ def run(d,receipt,*,policy,published=None):
                     result=future.result()
                 except Exception as exc:
                     result=_receipt(row,"FAILED",error_type=type(exc).__name__)
+                if spool is not None:
+                    spool.release(row)
+                    row={k:v for k,v in row.items() if k not in ("local_path","download_dir")}
                 if (result["status"]=="LOCAL_CAPTURE_VERIFIED" and result.get("capture_id")==row["capture_id"]
                         and result.get("doc_id")==row["doc_id"] and result.get("source_sha256")==row["source_sha256"]):
                     ready={**result,**row,"status":"LOCAL_CAPTURE_VERIFIED"}
@@ -368,8 +409,14 @@ def run(d,receipt,*,policy,published=None):
                 capture_buffer.clear()
 
         with contextlib.ExitStack() as stack:
+            if remote:
+                spool=stack.enter_context(DownloadSpool(source_config,floor=floor,excluded=(d["evidence"],d["receipts"])))
+                from s3_crawler import _thread_client
+                client=_thread_client()
             source_rows=iter_inventory(stack.enter_context(d["inventory"].open("rb")),cfg) if d["inventory"] else (
-                {"path":str(path)} for path in iter_source_files(root,on_error=discovery_error))
+                iter_source_rows(source_config,root=root,on_error=discovery_error))
+            if hasattr(source_rows,"close"):
+                stack.callback(source_rows.close)
             fin=stack.enter_context(futures.ThreadPoolExecutor(max_workers=1))
             finished=fin.submit(finish_captured,d,receipt,records=records(),admit=_enrichment_admission(cfg),completed=complete)
             pool=stack.enter_context(futures.ProcessPoolExecutor(max_workers=cfg["workers"],mp_context=multiprocessing.get_context("spawn")))
@@ -385,18 +432,62 @@ def run(d,receipt,*,policy,published=None):
 
             try:
                 for entry in source_rows:
-                    fmt=Path(entry["path"]).suffix.lower()[1:]
-                    counts["discovered"]+=1
-                    by_format[fmt]["discovered"]+=1
+                    fmt=entry.get("format") or Path(entry["path"]).suffix.lower()[1:]
+                    with condition:
+                        counts["discovered"]+=1
+                        by_format[fmt]["discovered"]+=1
+                    if entry.get("source_error"):
+                        error=entry["source_error"]
+                        final="UNSUPPORTED" if error in ("UNSUPPORTED_FORMAT","SOURCE_DIRECTORY_MARKER") else "INVALID"
+                        account(entry,_receipt(entry,error),final)
+                        continue
                     if _expired(entry,cfg):
                         account(entry,_receipt(entry,"NOT_ADMITTED_DEADLINE"),"FAILED")
                         continue
                     if fmt=="docx" and not cfg["authorized_docx_derivatives"]:
                         account(entry,_receipt(entry,"NOT_ADMITTED_DOCX_POLICY"),"FAILED")
                         continue
+                    row=entry
+                    folder=None
                     try:
-                        row={**entry,**identity(d,entry)}
+                        if remote:
+                            while entry["doc_id"] in active_docs or len(active)>=capacity:
+                                progress()
+                            entry=inspect_remote(entry,client)
+                            current=_checkpoint(d,entry,checkpoint)
+                            if current is not None:
+                                row=current[0]
+                            else:
+                                # Do not download until a native processing slot
+                                # and storage reservation are available.
+                                paused=time.monotonic()
+                                while True:
+                                    limit=guard.poll() if guard else cfg["workers"]
+                                    if len(pending)<limit and not (sequential and not pending and active):
+                                        check_staging_space(d["evidence"],floor)
+                                        check_staging_space(receipt.parent,floor)
+                                        folder=spool.reserve(entry["source_version"]["size"])
+                                        if folder is not None:
+                                            break
+                                        if not pending:
+                                            raise SourceError("SOURCE_TEMP_STORAGE_PRESSURE")
+                                    if time.monotonic()-paused>cfg.get("resource_guard",{}).get("max_pause_seconds",600):
+                                        raise SourceError("SOURCE_ADMISSION_TIMEOUT")
+                                    progress()
+                                row=spool.download(entry,folder,client)
+                                row={**row,**identity(d,row)}
+                        else:
+                            row={**entry,**identity(d,entry)}
+                    except SourceError as exc:
+                        if folder is not None:
+                            spool.release({"download_dir":str(folder)})
+                        account(entry,_receipt(entry,exc.code),"FAILED")
+                        if exc.systemic:
+                            raise
+                        continue
                     except Exception as exc:
+                        if folder is not None:
+                            spool.release({"download_dir":str(folder)})
                         account(entry,_receipt(entry,"FAILED",error_type=type(exc).__name__),"FAILED")
                         continue
                     key=(fmt,row["capture_id"])
@@ -407,12 +498,17 @@ def run(d,receipt,*,policy,published=None):
                     current=_checkpoint(d,row,checkpoint)
                     if current is not None:
                         candidate,state=current
+                        if spool is not None and row.get("download_dir"):
+                            spool.release(row)
+                            candidate={k:v for k,v in candidate.items() if k not in ("download_dir","local_path")}
                         if not d["enable_translation"] or state=="COMPLETE":
                             with condition:
                                 active.add(key)
                             # No recapture or provider call on a current DB publication.
                             candidate.update(status="SKIPPED_CURRENT_PUBLICATION",capture_status="SKIPPED_CURRENT_PUBLICATION")
                             try:
+                                if remote:
+                                    _mark_path(d,candidate,checkpoint,complete=True)
                                 cleanup=owners.release(candidate)
                                 if published is not None:
                                     published(candidate["doc_id"])
@@ -427,6 +523,7 @@ def run(d,receipt,*,policy,published=None):
                         with condition:
                             active.add(key)
                             peak=max(peak,len(active))
+                        active_docs.add(candidate["doc_id"])
                         candidate.update(translate_existing=True,capture_status="SKIPPED_CURRENT_PUBLICATION")
                         inbox.put(candidate)
                         continue
@@ -455,16 +552,21 @@ def run(d,receipt,*,policy,published=None):
                             paused=None
                         progress()
                     if rejected:
+                        if spool is not None:
+                            spool.release(row)
                         account(row,_receipt(row,rejected),"FAILED")
                         continue
                     try:
                         owners.register(row)
                     except (OSError,ValueError,RuntimeError) as exc:
+                        if spool is not None:
+                            spool.release(row)
                         account(row,_receipt(row,"FAILED",error_type=type(exc).__name__),"FAILED")
                         continue
                     with condition:
                         active.add(key)
                         peak=max(peak,len(active))
+                    active_docs.add(row["doc_id"])
                     pending[pool.submit(capture_one,row,d["capture"],n,d["docx"],cfg)]=row
                 while pending:
                     progress()
@@ -477,8 +579,8 @@ def run(d,receipt,*,policy,published=None):
                 finished.result()
         if active or counts["processed"]!=counts["discovered"]:
             raise RuntimeError("Streaming intake accounting mismatch")
-    summary={**{k:counts[k] for k in ("discovered","processed","successful","skipped","failed","discovery_errors")},
-             "by_format":{fmt:{k:by_format[fmt][k] for k in ("discovered","processed","successful","skipped","failed")}
+    summary={**{k:counts[k] for k in ("discovered","processed","successful","skipped","invalid","unsupported","failed","discovery_errors")},
+             "by_format":{fmt:{k:by_format[fmt][k] for k in ("discovered","processed","successful","skipped","invalid","unsupported","failed")}
                           for fmt in ("pdf","docx")}}
     return {**summary,"streaming":True,"inventory_documents":counts["discovered"],"receipts":counts["processed"],
             "outcomes":dict(outcomes),"retrieval":dict(retrieval),"max_in_flight_observed":peak,
@@ -488,6 +590,7 @@ def run(d,receipt,*,policy,published=None):
                        "enrichment_documents_in_flight":d["limits"]["finish_workers"]},
             "all_local_capture_verified":bool(counts["discovered"] and outcomes["LOCAL_CAPTURE_VERIFIED"]==counts["discovered"]),
             "all_documents_accounted":not counts["discovery_errors"] and counts["processed"]==counts["discovered"],
-            "all_publications_current":not counts["failed"] and not counts["discovery_errors"],
+            "all_publications_current":not counts["failed"] and not counts["invalid"] and not counts["discovery_errors"],
+            "temporary_downloads":spool.report() if spool is not None else None,
             "disposal":{"status":"INCREMENTAL","outcomes":dict(disposal),"purge_safe":False},
             "purge_safe":False,"durable_storage_verified":False}
