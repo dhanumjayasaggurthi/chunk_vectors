@@ -11,8 +11,13 @@ class ReleaseHardeningTests(unittest.TestCase):
         cfg=configparser.ConfigParser()
         cfg.read_dict({"PATHS":{"source_type":"postgres"},"S3":{"temp_dir":"/tmp/ingest-spool"},
             "POSTGRES":{"schema":"regulatory","host":"localhost","database":"inventory","user":"reader"},
-            "POSTGRES_SOURCE":{"table":"docs","path_column":"s3_uri","filename_column":"","path_mode":"uri"}})
+            "POSTGRES_SOURCE":{"schema":"upstream","table":"docs","path_column":"s3_uri","path_mode":"uri"}})
         self.assertEqual(source_settings(cfg)["inventory"]["filename_column"],"")
+        for key in ("schema","table","path_column"):
+            value=cfg["POSTGRES_SOURCE"].pop(key)
+            with self.assertRaisesRegex(ValueError,key):
+                source_settings(cfg)
+            cfg["POSTGRES_SOURCE"][key]=value
         cfg["POSTGRES_SOURCE"]["path_mode"]="prefix"
         with self.assertRaisesRegex(ValueError,"filename_column"):
             source_settings(cfg)

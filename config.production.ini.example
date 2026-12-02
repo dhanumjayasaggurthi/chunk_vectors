@@ -164,9 +164,11 @@ download_backoff_seconds = 1
 admission_timeout_seconds = 600
 
 [POSTGRES_SOURCE]
-schema = source_schema
+; Required: use the actual existing source relation and column. No view required.
+schema = REPLACE_WITH_SOURCE_SCHEMA
 table = REPLACE_WITH_INVENTORY_TABLE
-path_column = file_path
+path_column = REPLACE_WITH_S3_PATH_COLUMN
+; Optional in URI mode; required only when path_column contains a prefix.
 filename_column =
 path_mode = uri
 row_id_column =

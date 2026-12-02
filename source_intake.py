@@ -117,8 +117,8 @@ def source_settings(cfg):
         section = cfg["POSTGRES_SOURCE"]
         target = cfg["POSTGRES"]
         inventory = {key: section.get(key, fallback) for key, fallback in (
-            ("schema", target.get("schema", "")), ("table", ""),
-            ("path_column", "file_path"), ("filename_column", "r_object_id"),
+            ("schema", ""), ("table", ""),
+            ("path_column", ""), ("filename_column", ""),
             ("path_mode", "uri"), ("row_id_column", ""))}
         for key in ("schema", "table", "path_column", "filename_column", "row_id_column"):
             value = inventory[key]
