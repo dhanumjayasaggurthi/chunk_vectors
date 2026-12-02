@@ -53,12 +53,44 @@ def reference_uri(path, name, mode):
     elif mode == "prefix":
         # Explicit prefix mode only. Bucket root is permitted.
         uri = path + ("" if path.endswith("/") else "/") + name
+    elif mode == "bucket_key":
+        # A single leading slash delimits the bucket, not the object key.
+        # Preserve every character after the bucket separator.
+        uri = "s3://" + path.removeprefix("/")
     else:
-        raise ValueError("path_mode must be uri or prefix")
+        raise ValueError("path_mode must be uri, bucket_key or prefix")
     bucket, key = parse_s3_uri(uri)
     if key.endswith("/") or PurePosixPath(key).suffix.lower() != "." + fmt:
         raise SourceError("SOURCE_EXTENSION_MISMATCH")
     return "s3://" + bucket + "/" + key
+
+
+def resolve_postgres_reference(path, supplied_name, mode):
+    """Return a canonical object URI and usable filename.
+
+    Full object paths determine the format; an optional inventory filename
+    is used only if it is a valid name with the matching extension.
+    Prefix mode still requires a valid filename for constructing the key.
+    """
+    if not isinstance(path, str) or not path.strip():
+        raise SourceError("EMPTY_SOURCE_PATH")
+    if mode == "prefix":
+        uri = reference_uri(path, supplied_name, mode)
+        return uri, supplied_name, filename_format(supplied_name)
+    if mode not in ("uri", "bucket_key"):
+        raise ValueError("Invalid path_mode")
+    uri = path if mode == "uri" else "s3://" + path.removeprefix("/")
+    _, key = parse_s3_uri(uri)
+    if key.endswith("/"):
+        raise SourceError("SOURCE_DIRECTORY_MARKER")
+    name = key.rsplit("/", 1)[-1]
+    fmt = filename_format(name)
+    try:
+        if filename_format(supplied_name) == fmt:
+            name = supplied_name
+    except SourceError:
+        pass
+    return uri, name, fmt
 
 
 def document_id(uri, fmt):
@@ -123,12 +155,12 @@ def source_settings(cfg):
         for key in ("schema", "table", "path_column", "filename_column", "row_id_column"):
             value = inventory[key]
             if not value and (key == "row_id_column" or
-                              (key == "filename_column" and inventory["path_mode"] == "uri")):
+                              (key == "filename_column" and inventory["path_mode"] in ("uri", "bucket_key"))):
                 continue
             if not value or "\x00" in value or len(value.encode("utf-8")) > 63:
                 raise ValueError("Invalid inventory identifier: " + key)
-        if inventory["path_mode"] not in ("uri", "prefix"):
-            raise ValueError("POSTGRES_SOURCE.path_mode must be uri or prefix")
+        if inventory["path_mode"] not in ("uri", "bucket_key", "prefix"):
+            raise ValueError("POSTGRES_SOURCE.path_mode must be uri, bucket_key or prefix")
         inventory["fetch_size"] = section.getint("fetch_size", fallback=1000)
         if not 1 <= inventory["fetch_size"] <= 10000:
             raise ValueError("POSTGRES_SOURCE.fetch_size must be 1..10000")
@@ -210,7 +242,8 @@ def iter_postgres(settings, connect=None):
                 cur.execute(query)
                 for number, values in enumerate(cur, 1):
                     path = values[0]
-                    name = values[1] if has_name else (path.rsplit("/", 1)[-1] if isinstance(path, str) else "")
+                    supplied_name = values[1] if has_name else None
+                    name = supplied_name if isinstance(supplied_name, str) and supplied_name else (path.rsplit("/", 1)[-1] if isinstance(path, str) else "")
                     offset = 2 if has_name else 1
                     row_id = str(values[offset]) if len(values) > offset and values[offset] is not None else None
                     metadata = {"source_type": "postgres", "source_table": table,
@@ -222,9 +255,8 @@ def iter_postgres(settings, connect=None):
                         [table, path, name, row_id], ensure_ascii=False,
                         sort_keys=True, default=str).encode("utf-8")).hexdigest()
                     try:
-                        uri = reference_uri(path, name, inv["path_mode"])
+                        uri, name, fmt = resolve_postgres_reference(path, supplied_name, inv["path_mode"])
                         _, key = parse_s3_uri(uri)
-                        fmt = filename_format(name)
                     except SourceError as exc:
                         yield _invalid(path, name, exc, **metadata)
                         continue

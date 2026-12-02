@@ -5,6 +5,150 @@ One local `config.ini` and a single launcher. PostgreSQL + pgvector; no extra
 service, broker or translation staging table for new ingestion. Uncapped recursive
 PDF/DOCX intake streams directly into existing extraction and finishing pools.
 
+## Production quick start: PostgreSQL inventory to S3
+
+Use one local config.ini; do not create an upstream SQL view or add columns.
+Choose the existing schema, table and path column. Full object paths work
+without a separate filename or row ID.
+
+```ini
+[PATHS]
+source_type = postgres
+
+[POSTGRES_SOURCE]
+schema = your_source_schema
+table = your_inventory_table
+path_column = your_object_path_column
+filename_column =
+row_id_column =
+path_mode = bucket_key
+fetch_size = 1000
+```
+
+| Value in path column | path_mode | filename_column |
+| --- | --- | --- |
+| /example-bucket/landing/report.pdf | bucket_key | Optional |
+| example-bucket/landing/report.pdf | bucket_key | Optional |
+| s3://example-bucket/landing/report.pdf | uri | Optional |
+| s3://example-bucket/landing (directory prefix) | prefix | Required |
+
+For bucket_key, only the optional leading slash before the bucket is removed;
+the bucket and key come from each row, not hardcoded configuration. Full object
+paths determine the actual format. A missing, extensionless or incompatible
+optional filename falls back to the key basename. A matching supplied filename
+is used for display; an upstream reference value is retained for traceability.
+row_id_column is optional and must refer to an existing column if set.
+The canonical S3 URI determines document identity; duplicate references do not
+require duplicate document ingestion. Keep [S3] bucket/prefix blank for
+PostgreSQL full-object-path inventory unless needed by a different mode.
+
+### Validate source access before starting the full inventory
+
+```bash
+python source_check.py --sample 1000 --head 3
+python production.py plan
+python production.py preflight --before-init
+python production.py init --apply
+python production.py preflight
+bash start.sh --ingest
+```
+
+The source check samples a bounded number of rows through a read-only cursor,
+reports format/error counts and HEAD-checks a few eligible objects with the
+configured S3 credentials. No object downloads or destination writes. A sample
+without eligible rows is not proof the entire inventory has none; increase
+sample size or investigate the source. A successful HEAD is not extraction QA.
+
+### One configuration for all workloads
+
+Merge these keys into the existing INI; do not replace the rest of the file.
+Set authorizations true only for approved providers and storage. Configure
+the actual endpoints, credentials, model aliases, quotas and directories.
+
+```ini
+[PIPELINE]
+text_contract = multilingual_v1
+enable_translation = false
+enable_embeddings = false
+table_summaries_enabled = false
+
+[DEPLOYMENT]
+authorized_ocr = true
+authorized_visual_llm = true
+authorized_translation = true
+authorized_embedding = true
+translation_english_proof =
+translation_language_routing = provider
+native_table_prepass = false
+native_open_grid_body = false
+overlap_enrichment = true
+overlap_embeddings = false
+embedding_max_chunks = 0
+```
+
+In the YAML selected by DEPLOYMENT.policy, merge these values:
+
+```yaml
+extraction:
+  worker_backend: processes
+  visual_processing: preserve_defer
+  empty_table_policy: preserve_defer
+  capture_rich_text: true
+  capture_table_structure: true
+  ocr_enabled: false
+  table_summaries_enabled: false
+  chart_descriptions_enabled: false
+chunking:
+  strategy: toc_then_semantic
+  boundary_mode: semantic_v2
+  table_row_mode: rows
+  table_summary_mode: extractive
+  table_continuation: conservative
+```
+
+The false extraction flags disable only legacy inline AI. Deferred OCR and
+visual interpretation run through the authorized finishing stage; setting
+authorized_visual_llm=false is not a safe chart-only switch: required visual
+enrichment will block publication. Table summary modes: none, structural,
+extractive. In multilingual_v1, extractive summaries become separate searchable
+table_summary chunks linked to source tables, as well as summary metadata.
+OCR and visual descriptions are separately labeled, page-linked chunks;
+visual observations are not independently verified source facts. No guaranteed
+chart-only label or numeric chart reconstruction. Optional [ENRICHMENT]
+enabled/table_summaries remain false for bulk ingest; enabling both permits
+explicit one-document enrich --doc-id ... --apply, not automatic bulk LLM
+table summarization. Translation proof is optional; leave it empty.
+
+### Concurrency and large inventories
+
+Discovery uses a read-only server-side PostgreSQL cursor (fetch_size).
+The discovery coordinator admits only eligible rows to the bounded parallel
+download and process pools. S3.download_workers limits concurrent GETs;
+the batch profile workers/resource_guard and reserved enrichment readers
+bound capture processes. DEPLOYMENT.finish_workers and
+finish_materialize_workers bound finishing. PostgreSQL HEAD admission,
+checkpoint lookups and per-reference durable receipts are coordinated
+serially; invalid rows never occupy capture workers. The active pipeline
+has a bounded window, not a 600,000-row in-memory queue.
+
+If discovered=processed, successful=0, active=0, and downloaded_bytes=0,
+inspect outcomes. UNSUPPORTED_FORMAT and EMPTY_SOURCE_PATH mean the records
+were rejected before download; verify path_mode, path_column and filename
+configuration with source_check.py. processed counts accounted rows, not
+successful ingestion. After correcting configuration restart the same launcher;
+no need to delete destination tables or reset all successful documents.
+
+For a large inventory, measure real successful docs/pages/minute and
+provider latency, not discovery counts. A 600k inventory may include
+unsupported formats, nulls, duplicate references and documents with very
+different page counts. Run multiple hosts only with distinct shard_index
+values and a common shard_count, identical processing and model profiles,
+separate local evidence/receipt/spool directories, and allocated DB/API quotas.
+Static sharding does not dynamically rebalance or automatically take over a
+failed host. Every host still reads the inventory; HEAD/admission and durable
+receipt writes may limit throughput. Do not claim a throughput SLA until a
+representative full-document test has passed.
+
 ## Start
 
 ```ini
@@ -284,8 +428,9 @@ Set `[PATHS] source_type = nas | s3 | postgres` in the same local `config.ini`.
 NAS uses `docs_root` or `DEPLOYMENT.source_root`. S3 uses the existing
 `[S3]` bucket/prefix and authentication settings. PostgreSQL uses
 `[POSTGRES_SOURCE]` schema/table/path_column/filename_column/path_mode;
-`uri` means complete S3 URI, `prefix` appends the filename. An optional
-row_id_column provides stable upstream identity. Optional source connection
+`uri` means complete S3 URI, `bucket_key` means /bucket/key or bucket/key,
+and `prefix` appends a required filename. In full-object modes the filename
+column is optional. An optional row_id_column provides stable upstream identity. Optional source connection
 settings override the destination connection; the inventory cursor is read-only.
 
 See [unified source runbook](docs/UNIFIED_SOURCE_INGESTION.md) for exact configuration,

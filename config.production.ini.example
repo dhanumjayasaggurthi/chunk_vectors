@@ -168,8 +168,9 @@ admission_timeout_seconds = 600
 schema = REPLACE_WITH_SOURCE_SCHEMA
 table = REPLACE_WITH_INVENTORY_TABLE
 path_column = REPLACE_WITH_S3_PATH_COLUMN
-; Optional in URI mode; required only when path_column contains a prefix.
+; Optional for full object paths. Leave blank when no reliable filename column exists.
 filename_column =
+; uri = s3://bucket/key; bucket_key = /bucket/key or bucket/key; prefix = s3://bucket/prefix + filename.
 path_mode = uri
 row_id_column =
 fetch_size = 1000
