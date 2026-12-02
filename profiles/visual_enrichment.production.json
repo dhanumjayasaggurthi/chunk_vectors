@@ -1,0 +1,18 @@
+{
+  "section": "AZURE_OPENAI_CHAT",
+  "model": "REPLACE_WITH_MODEL",
+  "deployment": "REPLACE_WITH_DEPLOYMENT",
+  "deployment_revision": "REPLACE_WITH_MODEL_VERSION",
+  "prompt": "Describe visibly supported qualitative scientific or regulatory content. For charts describe the type, axes if readable, series relationships, trends and uncertainty without numerical inference. For non-text images describe visible structure, patterns and context. For unresolved tables describe visible groupings and limitations; native cells and OCR remain the numeric source. Never invent values, labels or clinical significance. Use empty caption_quote.",
+  "image_detail": "high",
+  "token_parameter": "max_tokens",
+  "temperature": 0,
+  "max_output_tokens": 1200,
+  "max_image_bytes": 20000000,
+  "max_context_bytes": 100000,
+  "max_response_bytes": 50000,
+  "max_observations": 32,
+  "timeout_seconds": 120,
+  "authorized_provider": false,
+  "primary_mode": "bounded_primary_v1"
+}

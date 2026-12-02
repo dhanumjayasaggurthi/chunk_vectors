@@ -40,7 +40,7 @@ FDA_REPORTS = [
 ]
 MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
 _ALLOWED_HOSTS = {"www.govinfo.gov", "govinfo.gov", "www.fda.gov", "fda.gov",
-                  "nvlpubs.nist.gov", "www.gao.gov", "gao.gov", "learning.usitc.gov"}
+                  "nvlpubs.nist.gov", "www.gao.gov", "gao.gov", "learning.usitc.gov", "hts.usitc.gov"}
 
 
 def candidates(*, include_fda=False):
@@ -327,6 +327,8 @@ def main():
                         help="Use strict production native table preservation for online PDFs too")
     parser.add_argument("--large-hts", action="store_true",
                         help="Full original USITC tariff PDF, at least 4001 pages")
+    parser.add_argument("--large-hts-release", action="append", default=[],
+                        help="Pinned USITC release identifier; repeat for distinct full PDFs")
     parser.add_argument("--report", required=True)
     args = parser.parse_args()
     if not (1 <= args.documents <= 180
@@ -338,6 +340,13 @@ def main():
             and 1 <= args.shard_count <= 16
             and 0 <= args.shard_index < args.shard_count):
         parser.error("Invalid bounded online benchmark settings")
+    if args.large_hts_release:
+        import re
+        if (args.large_hts or args.local_pdf or args.max_pages or args.min_pages < 3000
+                or args.documents != len(set(args.large_hts_release))
+                or len(args.large_hts_release) != args.documents
+                or any(not re.fullmatch(r"[A-Za-z0-9]+", r) for r in args.large_hts_release)):
+            parser.error("Large releases require distinct release IDs, full documents and min-pages >= 3000")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="regulatory-online-") as temp:
@@ -363,6 +372,15 @@ def main():
                 accepted.append({"name":path.name,"url":None,"path":str(path),
                                  "pages":count,"bytes":path.stat().st_size,"sha256":sha.hexdigest()})
             rejected={"rejected_sample":[],"rejections_by_reason":{}}
+        elif args.large_hts_release:
+            items=[("USITC-"+r,"https://hts.usitc.gov/reststop/file?release="+r+"&filename=finalCopy")
+                   for r in args.large_hts_release]
+            with concurrent.futures.ThreadPoolExecutor(max_workers=args.download_workers) as pool:
+                acquired=list(pool.map(lambda item: download(item,Path(temp),min_pages=args.min_pages,
+                    max_bytes=args.max_download_mb*1024*1024,timeout=args.download_timeout),items))
+            accepted=[item for item in acquired if "path" in item]
+            rejected={"rejected_sample":[item for item in acquired if "path" not in item],
+                      "rejections_by_reason":{"large_fixture_rejected":len(acquired)-len(accepted)}}
         elif args.large_hts:
             item=download(("USITC-HTS",
                 "https://learning.usitc.gov/hts-docs/documents/finalCopy.pdf"),
@@ -385,7 +403,7 @@ def main():
         acquisition_seconds=time.monotonic()-started
         extraction_started=time.monotonic()
         work=partial(extract, max_pages=args.max_pages,
-                     batch_size=args.batch_size,production_tables=bool(args.production_tables or args.large_hts or args.local_pdf))
+                     batch_size=args.batch_size,production_tables=bool(args.production_tables or args.large_hts or args.large_hts_release or args.local_pdf))
         progress_path=Path(str(args.report)+".progress.jsonl")
         with progress_path.open("w",encoding="utf-8") as progress:
             def record(result,completed):
@@ -397,9 +415,9 @@ def main():
             results=run_extraction(work,accepted,args.workers,
                                    process_pool=args.process_pool,on_result=record)
         report = {
-            "kind": "public_usitc_large_native_extraction" if args.large_hts else ("local_public_native_extraction" if args.local_pdf else "public_official_cfr_fda_native_extraction"),
+            "kind": "public_usitc_large_native_extraction" if (args.large_hts or args.large_hts_release) else ("local_public_native_extraction" if args.local_pdf else "public_official_cfr_fda_native_extraction"),
             "tested_full_documents": args.max_pages == 0,
-            "production_table_validation":bool(args.production_tables or args.large_hts or args.local_pdf),
+            "production_table_validation":bool(args.production_tables or args.large_hts or args.large_hts_release or args.local_pdf),
             "source_acquisition_seconds":round(acquisition_seconds,3),
             "performance":performance_summary(results,time.monotonic()-extraction_started,full_documents=args.max_pages==0),
             "requested_documents": args.documents,
@@ -441,7 +459,7 @@ def main():
             sort_keys=True))
         if (len(accepted) < args.documents or report["page_errors"]
                 or (args.max_pages==0 and report["performance"]["fully_processed_error_free_documents"]!=args.documents)
-                or (args.large_hts and any(item["suspected_header_only_table_pages"] for item in results))):
+                or ((args.large_hts or args.large_hts_release) and any(item["suspected_header_only_table_pages"] for item in results))):
             raise SystemExit(2)
 
 

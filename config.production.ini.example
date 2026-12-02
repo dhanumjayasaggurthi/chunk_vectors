@@ -1,0 +1,173 @@
+; Production candidate; change placeholders and authorize each provider/storage explicitly.
+; Use an isolated staging schema until qualification passes. Adjust quotas to actual entitlement.
+[POSTGRES]
+host = REPLACE_WITH_DB_HOST
+port = 5432
+database = REPLACE_WITH_DATABASE
+user = REPLACE_WITH_DB_USER
+password = REPLACE_WITH_DB_PASSWORD
+schema = regulatory
+native_table = regulatory_pages
+chunk_table = regulatory_chunks
+; Optional different retrieval schema. If omitted, schema above is used.
+; chunk_schema = retrieval_example
+folder = regulatory
+connect_timeout_seconds = 10
+pool_enabled = true
+pool_min_connections = 1
+; Six native processes normally lease <=2 connections each; materializer threads share this pool.
+pool_max_connections = 12
+pool_acquire_timeout_seconds = 30
+
+[DEPLOYMENT]
+policy = profiles/deployment_policy.production.yml
+; Optional legacy inventory; leave empty to discover files automatically.
+inventory =
+; Leave blank to reuse [PATHS] docs_root.
+source_root =
+receipt_dir = /data/ingest/receipts
+batch_profile = profiles/retention_batch.production.json
+docx_profile = profiles/docx_evidence_example.json
+preflight_sample_files = 3
+preflight_min_free_gib = 50
+preflight_statement_timeout_ms = 15000
+; Bounded document-stage overlap, independent of per-feature workers (1..8).
+finish_workers = 4
+shard_count = 1
+shard_index = 0
+retain_failed_evidence = true
+retain_capture_evidence = false
+; Opt-in shared reader/network pools across admitted documents (qualify first).
+shared_visual_runtime = false
+; Share OCR readers and leased network slots across documents, after qualification.
+shared_ocr_runtime = false
+; Separate full-document materialization admission; qualify memory and pool before increasing.
+finish_materialize_workers = 1
+; Opt-in qualification on isolated native/chunk tables. Changes native extraction identity.
+native_table_prepass = false
+; Separate source-linked physical lines, not logical rows. Isolated qualification only.
+native_open_grid_body = false
+materialize_workers = 4
+materialize_max_docs = 10000
+ocr_max_docs = 1000
+ocr_max_jobs = 10000
+; Maximum idle OCR retry wait; does not cap productive claim batches.
+ocr_completion_wait_seconds = 900
+ocr_read_workers = 1
+; Overlap OCR/translation/LLM with capture, reserving reader processes from the worker budget.
+overlap_enrichment = true
+; Experimental: embed committed documents while intake runs; uncapped reuse-existing only.
+; Keep disabled until isolated end-to-end qualification and concurrent DB capacity checks.
+overlap_embeddings = false
+embedding_workers = 12
+; 0 means full target for embedding (only after explicit approval).
+embedding_max_chunks = 0
+authorized_ocr = false
+authorized_visual_llm = false
+visual_llm_profile = profiles/visual_enrichment.production.json
+visual_llm_execution = profiles/visual_enrichment_execution.production.json
+authorized_embedding = false
+; Required only when translation is selected; native retrieval works without it.
+authorized_translation = false
+translation_model = nmt
+translation_rpm = 30
+; Approved per-coordinator Unicode characters/min; 0 disables character pacing.
+translation_characters_per_minute = 0
+; Per coordinator, shared request pacing. Increase only within approved quotas.
+translation_workers = 4
+translation_max_chars = 30000
+translation_timeout_seconds = 60
+translation_attempts = 3
+; Optional approved hash-only manifest from translation_audit.py; leave empty for cold qualification.
+translation_english_proof =
+; Reuse exact duplicate inputs within a document, preserving every output row.
+translation_document_dedup = false
+; Provider is recommended; shadow/local are experimental qualification paths.
+translation_language_routing = provider
+
+[RETENTION]
+root = /data/ingest/evidence
+policy_id = regulatory_ingest_v1
+; Run python -c "import fitz; print(fitz.VersionBind)" and enter the exact version.
+renderer = 1.28.2
+visual_profile = profiles/visual_evidence.production.json
+authorized_page_derivatives = false
+authorized_receipt_storage = false
+; Enable for DOCX ingestion when derivative storage is permitted.
+authorized_docx_derivatives = false
+
+[GCP]
+gcp_key_path = /data/ingest/secrets/gcpkeys.json
+
+[AZURE_OPENAI_CHAT]
+; Use the actual approved enterprise gateway model/deployment alias.
+api_base = https://REPLACE_WITH_APPROVED_ENDPOINT
+api_key = REPLACE_WITH_KEY
+api_version = REPLACE_WITH_API_VERSION
+deployment = REPLACE_WITH_DEPLOYMENT
+model = REPLACE_WITH_MODEL
+
+[AZURE_OPENAI_EMBEDDING]
+api_base = https://REPLACE_WITH_APPROVED_ENDPOINT
+api_key = REPLACE_WITH_KEY
+api_version = REPLACE_WITH_API_VERSION
+deployment = REPLACE_WITH_DEPLOYMENT
+model = REPLACE_WITH_MODEL
+dimensions = 1536
+
+[PATHS]
+; nas | s3 | postgres
+source_type = postgres
+; Recursive PDF/DOCX production root; DEPLOYMENT.source_root is an optional override.
+docs_root = /data/ingest/input/server01
+
+[PIPELINE]
+; Translation false stages PDF text for later translate --apply; requires embeddings false.
+; Translation true publishes English inline or permits standalone translate.
+; Automatic embeddings are independent; see README for embed --watch 15.
+; Both stages are optional; native text is always published for retrieval.
+enable_translation = false
+enable_embeddings = false
+table_summaries_enabled = false
+
+[ENRICHMENT]
+; Independent, disabled-by-default, one-document optional review candidates.
+enabled = false
+metadata = false
+table_summaries = false
+first_pages = 10
+max_context_bytes = 16000
+max_requests = 10
+
+[S3]
+; Existing AWS authentication precedence: profile, keys, IAM/env.
+bucket =
+prefix =
+region = us-east-1
+profile =
+endpoint_url =
+access_key_id =
+secret_access_key =
+session_token =
+temp_dir = /data/ingest/downloads
+temp_max_bytes = 53687091200
+download_chunk_bytes = 8388608
+; Remote GET threads share native admission and byte reservations.
+download_workers = 4
+list_page_size = 1000
+connect_timeout_seconds = 10
+read_timeout_seconds = 300
+request_attempts = 10
+retry_mode = adaptive
+download_attempts = 3
+download_backoff_seconds = 1
+admission_timeout_seconds = 600
+
+[POSTGRES_SOURCE]
+schema = source_schema
+table = REPLACE_WITH_INVENTORY_TABLE
+path_column = file_path
+filename_column =
+path_mode = uri
+row_id_column =
+fetch_size = 1000

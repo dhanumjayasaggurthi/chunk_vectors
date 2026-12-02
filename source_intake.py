@@ -122,7 +122,8 @@ def source_settings(cfg):
             ("path_mode", "uri"), ("row_id_column", ""))}
         for key in ("schema", "table", "path_column", "filename_column", "row_id_column"):
             value = inventory[key]
-            if key == "row_id_column" and not value:
+            if not value and (key == "row_id_column" or
+                              (key == "filename_column" and inventory["path_mode"] == "uri")):
                 continue
             if not value or "\x00" in value or len(value.encode("utf-8")) > 63:
                 raise ValueError("Invalid inventory identifier: " + key)
@@ -194,7 +195,8 @@ def iter_postgres(settings, connect=None):
     info = inv["connection"]
     table = {"host": info["host"], "port": str(info["port"]),
              "database": info["database"], "schema": inv["schema"], "table": inv["table"]}
-    cols = [inv["path_column"], inv["filename_column"]]
+    has_name = bool(inv["filename_column"])
+    cols = [inv["path_column"]] + ([inv["filename_column"]] if has_name else [])
     if inv["row_id_column"]:
         cols.append(inv["row_id_column"])
     query = sql.SQL("SELECT {} FROM {}.{}").format(
@@ -207,8 +209,10 @@ def iter_postgres(settings, connect=None):
                 cur.itersize = inv["fetch_size"]
                 cur.execute(query)
                 for number, values in enumerate(cur, 1):
-                    path, name = values[:2]
-                    row_id = str(values[2]) if len(values) > 2 and values[2] is not None else None
+                    path = values[0]
+                    name = values[1] if has_name else (path.rsplit("/", 1)[-1] if isinstance(path, str) else "")
+                    offset = 2 if has_name else 1
+                    row_id = str(values[offset]) if len(values) > offset and values[offset] is not None else None
                     metadata = {"source_type": "postgres", "source_table": table,
                                 "r_object_id": name if isinstance(name, str) else None,
                                 "inventory_row_id": row_id, "inventory_row_number": number}

@@ -160,6 +160,12 @@ def resolve_configuration(path="config.ini", *, command=None):
     if limits["shared_ocr_runtime"] and not dep.getboolean("authorized_ocr"):
         raise PermissionError("shared_ocr_runtime requires authorized_ocr=true")
     limits["overlap_embeddings"]=dep.getboolean("overlap_embeddings",fallback=False)
+    limits["shard_count"]=dep.getint("shard_count",fallback=1)
+    limits["shard_index"]=dep.getint("shard_index",fallback=0)
+    if not 1<=limits["shard_count"]<=1024 or not 0<=limits["shard_index"]<limits["shard_count"]:
+        raise ValueError("shard_index must be in 0..shard_count-1")
+    limits["retain_capture_evidence"]=dep.getboolean("retain_capture_evidence",fallback=False)
+    limits["retain_failed_evidence"]=dep.getboolean("retain_failed_evidence",fallback=False)
     if retrieval["embedding"]["enabled"] is not False:
         raise ValueError("Deployment policy embedding.enabled must remain false; use explicit embed command")
     vision=None

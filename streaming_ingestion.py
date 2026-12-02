@@ -25,6 +25,31 @@ LOG=logging.getLogger(__name__)
 DONE=object()
 
 
+class _RecyclingPool:
+    """Drain the old process pool before replacing it; no overlapping worker budgets."""
+    def __init__(self,workers,recycle_after):
+        self.workers,self.recycle_after=workers,recycle_after
+        self.submitted=0
+        self.pool=self._new()
+
+    def _new(self):
+        return futures.ProcessPoolExecutor(max_workers=self.workers,mp_context=multiprocessing.get_context("spawn"))
+
+    def submit(self,*args,**kwargs):
+        if self.recycle_after and self.submitted and self.submitted%self.recycle_after==0:
+            self.pool.shutdown(wait=True)
+            self.pool=self._new()
+        self.submitted+=1
+        return self.pool.submit(*args,**kwargs)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self,*exc):
+        self.pool.shutdown(wait=True)
+        return False
+
+
 def _hash(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
 
@@ -361,6 +386,8 @@ def run(d,receipt,*,policy,published=None):
                 condition.notify_all()
 
         def dispose_failed(row):
+            if d["limits"].get("retain_failed_evidence",False) or d["limits"].get("retain_capture_evidence",False):
+                return "RETAINED_FOR_RETRY"
             try:
                 return "FAILED_"+owners.release(row)
             except (OSError,ValueError,RuntimeError) as exc:
@@ -376,7 +403,7 @@ def run(d,receipt,*,policy,published=None):
                         final="PUBLICATION_PROOF_FAILED"
                     else:
                         _mark_path(d,row,checkpoint,complete=True)
-                        cleanup=owners.release(row)
+                        cleanup=("RETAINED_BY_POLICY" if d["limits"].get("retain_capture_evidence",False) else owners.release(row))
                         if published is not None:
                             published(row["doc_id"])
                 elif final=="REVIEW_REQUIRED":
@@ -445,7 +472,7 @@ def run(d,receipt,*,policy,published=None):
                 stack.callback(source_rows.close)
             fin=stack.enter_context(futures.ThreadPoolExecutor(max_workers=1))
             finished=fin.submit(finish_captured,d,receipt,records=records(),admit=_enrichment_admission(cfg),completed=complete)
-            pool=stack.enter_context(futures.ProcessPoolExecutor(max_workers=cfg["workers"],mp_context=multiprocessing.get_context("spawn")))
+            pool=stack.enter_context(_RecyclingPool(cfg["workers"],cfg.get("pool_recycle_documents")))
             def send(row):
                 while not finished.done():
                     try:
@@ -466,8 +493,13 @@ def run(d,receipt,*,policy,published=None):
                     with condition:
                         condition.wait(.2)
 
+            shard_count=d["limits"].get("shard_count",1)
+            shard_index=d["limits"].get("shard_index",0)
+
             def checked_entries():
                 for entry in source_rows:
+                    if shard_count>1 and int(hashlib.sha256(str(entry["path"]).encode()).hexdigest()[:12],16)%shard_count!=shard_index:
+                        continue
                     fmt=entry.get("format") or Path(entry["path"]).suffix.lower()[1:]
                     with condition:
                         counts["discovered"]+=1
@@ -624,7 +656,7 @@ def run(d,receipt,*,policy,published=None):
                             try:
                                 if remote:
                                     _mark_path(d,candidate,checkpoint,complete=True)
-                                cleanup=owners.release(candidate)
+                                cleanup=("RETAINED_BY_POLICY" if d["limits"].get("retain_capture_evidence",False) else owners.release(candidate))
                                 if published is not None:
                                     published(candidate["doc_id"])
                                 account(candidate,{**_receipt(candidate,"SKIPPED_CURRENT_PUBLICATION"),"local_content_verified":False},

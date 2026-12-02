@@ -15,6 +15,8 @@ import logging
 import multiprocessing
 import os
 import re
+import signal
+import threading
 import time
 import tempfile
 from collections import Counter
@@ -25,13 +27,21 @@ LIMITS={"workers":(1,32),
         "admission_margin_seconds":(0,86400),"max_inventory_line_bytes":(256,65536),
         "receipt_flush_every":(1,10000)}
 FIELDS=set(LIMITS)|{"authorized_receipt_storage","authorized_docx_derivatives"}
+OPTIONAL_LIMITS={"document_timeout_seconds":(30,86400),"pool_recycle_documents":(1,1000000)}
+
+
+class DocumentTimeout(BaseException):
+    """Cooperative timeout that per-page Exception handlers cannot swallow."""
 
 
 def settings(value):
-    if not isinstance(value,dict) or not FIELDS<=set(value) or set(value)-FIELDS-{"resource_guard","staging_min_free_gib","max_documents"}:
+    if not isinstance(value,dict) or not FIELDS<=set(value) or set(value)-FIELDS-set(OPTIONAL_LIMITS)-{"resource_guard","staging_min_free_gib","max_documents"}:
         raise ValueError("Expected complete retention batch profile")
     for key,(low,high) in LIMITS.items():
         if type(value[key]) is not int or not low<=value[key]<=high:
+            raise ValueError("Invalid retention batch "+key)
+    for key,(low,high) in OPTIONAL_LIMITS.items():
+        if key in value and (type(value[key]) is not int or not low<=value[key]<=high):
             raise ValueError("Invalid retention batch "+key)
     for key in ("authorized_receipt_storage","authorized_docx_derivatives"):
         if type(value[key]) is not bool:
@@ -129,6 +139,13 @@ def capture_one(row,profile,n,docx_config,cfg):
     timer=time.monotonic()
     path=row["path"]
     floor=cfg.get("staging_min_free_gib",0)*1024**3
+    timeout=cfg.get("document_timeout_seconds")
+    previous=None
+    if timeout and hasattr(signal,"SIGALRM") and threading.current_thread() is threading.main_thread():
+        def _expire(signum,frame):
+            raise DocumentTimeout()
+        previous=signal.signal(signal.SIGALRM,_expire)
+        signal.alarm(timeout)
     try:
         with staging_disk_floor(floor):
             if floor:
@@ -139,6 +156,16 @@ def capture_one(row,profile,n,docx_config,cfg):
     except StagingSpaceLow:
         return _receipt(row,"INCOMPLETE_STORAGE_PRESSURE",started_at_utc=started.isoformat(),
                         elapsed_seconds=round(time.monotonic()-timer,3))
+    except DocumentTimeout:
+        return _receipt(row,"FAILED",error_type="DOCUMENT_TIMEOUT",started_at_utc=started.isoformat(),
+                        elapsed_seconds=round(time.monotonic()-timer,3))
+    finally:
+        if previous is not None:
+            try:
+                signal.alarm(0)
+            except DocumentTimeout:
+                pass
+            signal.signal(signal.SIGALRM,previous)
 
 
 def _capture_one_scoped(row,profile,n,docx_config,cfg,started,timer):
