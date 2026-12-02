@@ -8,7 +8,6 @@ from __future__ import annotations
 import datetime as dt
 import math
 import re
-from chunker import _page_full_text
 
 
 def _convert(value, rule):
@@ -103,6 +102,7 @@ def attach_metadata(struct, chunks: list, config: dict) -> dict:
     When a field is required but unavailable, fail rather than fabricate.
     Sample values inform expected formats only; they are never used as data.
     """
+    from chunker import _page_full_text
     doc_rules = config.get("document", {})
     chunk_rules = config.get("chunk", {})
     pages = sorted(struct.pages, key=lambda p: p.page_number)

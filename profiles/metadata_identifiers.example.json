@@ -1,0 +1,66 @@
+{
+  "name": "regulatory_identifiers",
+  "version": 1,
+  "max_values_per_field": 256,
+  "document": {
+    "protocol_numbers": {
+      "method": "regex",
+      "pattern": "(?im)^[ \\t]*(?:Sponsor[ \\t]+)?(?:Protocol[ \\t]+(?:Number|No\\.?|ID)|Numéro[ \\t]+de[ \\t]+protocole|Número[ \\t]+de[ \\t]+protocolo|Protokollnummer)[ \\t]*(?:[:#][ \\t]*|[ \\t]+|\\r?\\n[ \\t]*)(?=[A-Za-z0-9._/-]*[0-9])([A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*)(?=[ \\t]*(?:\\r?$|\\(|\\||;))",
+      "enabled": true,
+      "required": false,
+      "match_policy": "all"
+    },
+    "applications": {
+      "method": "regex",
+      "pattern": "(?m)^[ \\t]*(?:Application[ \\t]*:[ \\t]*)?(IND|NDA|BLA|sBLA|ANDA|sNDA|MAA|CTA)[ \\t]+(?:No\\.?[ \\t]*[:#]?[ \\t]*|Number[ \\t]*[:#]?[ \\t]*)?(\\d{5,8})(?=[ \\t]*(?:\\r?$|\\(|\\||;))",
+      "enabled": true,
+      "required": false,
+      "match_policy": "all",
+      "groups": {
+        "type": 1,
+        "number": 2
+      }
+    },
+    "indication_codes": {
+      "method": "regex",
+      "pattern": "(?im)^[ \\t]*Indication[ \\t]+Code[ \\t]*:[ \\t]*([A-Za-z][A-Za-z0-9-]*)[ \\t]*$",
+      "enabled": true,
+      "required": false,
+      "match_policy": "all"
+    },
+    "study_identifiers": {
+      "method": "regex",
+      "pattern": "(?im)^[ \\t]*Study[ \\t]+(?:ID|Number|No\\.?)[ \\t]*[:#][ \\t]*(?=[A-Za-z0-9._/-]*[0-9])([A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*)(?=[ \\t]*(?:\\r?$|\\(|\\||;))",
+      "enabled": true,
+      "required": false,
+      "match_policy": "all"
+    }
+  },
+  "chunk": {
+    "protocol_numbers": {
+      "method": "regex",
+      "pattern": "(?im)^[ \\t]*(?:Sponsor[ \\t]+)?(?:Protocol[ \\t]+(?:Number|No\\.?|ID)|Numéro[ \\t]+de[ \\t]+protocole|Número[ \\t]+de[ \\t]+protocolo|Protokollnummer)[ \\t]*(?:[:#][ \\t]*|[ \\t]+|\\r?\\n[ \\t]*)(?=[A-Za-z0-9._/-]*[0-9])([A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*)(?=[ \\t]*(?:\\r?$|\\(|\\||;))",
+      "enabled": true,
+      "required": false,
+      "match_policy": "all"
+    },
+    "applications": {
+      "method": "regex",
+      "pattern": "(?m)^[ \\t]*(?:Application[ \\t]*:[ \\t]*)?(IND|NDA|BLA|sBLA|ANDA|sNDA|MAA|CTA)[ \\t]+(?:No\\.?[ \\t]*[:#]?[ \\t]*|Number[ \\t]*[:#]?[ \\t]*)?(\\d{5,8})(?=[ \\t]*(?:\\r?$|\\(|\\||;))",
+      "enabled": true,
+      "required": false,
+      "match_policy": "all",
+      "groups": {
+        "type": 1,
+        "number": 2
+      }
+    },
+    "study_identifiers": {
+      "method": "regex",
+      "pattern": "(?im)^[ \\t]*Study[ \\t]+(?:ID|Number|No\\.?)[ \\t]*[:#][ \\t]*(?=[A-Za-z0-9._/-]*[0-9])([A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*)(?=[ \\t]*(?:\\r?$|\\(|\\||;))",
+      "enabled": true,
+      "required": false,
+      "match_policy": "all"
+    }
+  }
+}

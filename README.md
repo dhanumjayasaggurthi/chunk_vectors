@@ -229,3 +229,44 @@ Last command is uncapped. Run only with approved credentials and quotas; legacy 
 ## 4. Scale and quality
 
 S3 GET threads, capture processes, finishing threads and independent vector workers are bounded. A 600k inventory is streamed, not stored in an in-memory queue. Keep capture and finish concurrency constrained by disk, memory, DB connections and provider quotas; a 4,000-page PDF is not equivalent to a small PDF. Multi-host static shards require shared semantic config, separate local storage, distinct shard_index (0..shard_count-1), and budgeted provider/DB quotas. Each host scans the inventory; sharding is not dynamic load balancing. Confirm real successful pages/minute and output fidelity on representative samples before promising capacity. See [architecture](docs/ARCHITECTURE.md) for the exact final schema and limitations.
+
+
+## Metadata-only extensions and historical backfill
+
+Do not modify the active ingestion policy just to add retrieval metadata: changing that policy changes its fingerprint. Use the independent, additive JSON rule profile `profiles/metadata_identifiers.example.json` and `metadata_refresh.py` for already-published `multilingual_v1` documents, including documents published by later ingestion runs.
+
+```bash
+cp profiles/metadata_identifiers.example.json profiles/metadata_identifiers.json
+python -m unittest discover -s tests -p test_metadata_refresh.py -v
+
+# Preview an approved completed document (values may be sensitive).
+python metadata_refresh.py --profile profiles/metadata_identifiers.json --doc-id DOC_ID --show-values
+
+# Apply to one verified document; then qualify a small batch.
+python metadata_refresh.py --profile profiles/metadata_identifiers.json --doc-id DOC_ID --apply
+python metadata_refresh.py --profile profiles/metadata_identifiers.json --all-docs --max-docs 10 --apply
+
+# All remaining eligible publications; no document-count cap.
+python metadata_refresh.py --profile profiles/metadata_identifiers.json --all-docs --max-docs 0 --apply
+```
+
+Uses the existing config.ini, PostgreSQL page and chunk tables and publication/profile checks. No SQL DDL, new tables, S3 downloads, PDF rendering, OCR/vision calls, translation calls or embedding writes. The command is preview-only unless --apply is supplied. It uses document transactions, keyset pagination and existing advisory locks; a busy document is reported for later retry. Rerun the same command to process unfinished/new publications or changed rules; already completed matching profile/source markers are skipped. --force recomputes even matching markers. --after-doc-id can explicitly advance past a problematic document; rerun from the beginning to revisit it. Results are per-document JSON lines and a summary; FAILED/BUSY produce a nonzero exit. A systemic database error stops safely; committed document updates remain.
+
+Rule sections: document and chunk; method regex or label; match_policy all (array of distinct values), unique (scalar only if one distinct capture tuple), first (first in scan order: native PDF pages before eligible OCR chunks). Omit first_pages for all persisted native PDF pages and eligible OCR chunks; DOCX uses published native logical chunks, so page-limited document rules do not apply to DOCX. Use groups for named paired regex captures, e.g. {"type":1,"number":2}; all preserves complete application pairs. Rules collect mentions, not verified primary identity or inferred study associations. One evidence occurrence per distinct value is retained, with page/offset or logical chunk locator and OCR provenance. Derived visual-model/table-summary chunks and translations are not extraction sources. OCR is unverified transcription; matches split across chunks/pages or not covered by configured patterns can be missed. No source reconstruction or new AI semantic extraction is performed.
+
+Default distinct-value limit is 256 per rule; max_metadata_bytes defaults to 65536 per document result and individual chunk result. Exceeding a limit fails the document transaction, never silently truncates. Qualify profiles and DB write load on a small batch. Results are duplicated per chunk according to the existing data contract; avoid excessively broad rules.
+
+Output namespaces (example profile name regulatory_identifiers):
+- document_metadata.metadata_extensions.regulatory_identifiers: document-level values
+- chunk_metadata.metadata_extensions.regulatory_identifiers: local values and evidence
+- metadata_evidence.metadata_extensions.regulatory_identifiers: document evidence, independent rule fingerprint and source publication marker
+
+Existing scalar generated columns, profile_hash, ingestion checkpoint, native_text, chunk_text and chunk_vector remain unchanged. Profile names are namespaces; distinct names coexist and updating the same name replaces only that namespace. New fields are JSONB keys, not physical columns. If required, project them in SELECT queries; physical columns and indexes are separate DBA decisions. No automatic changes to embeddings or primary metadata fields. The backfill is a separate workload, not an inline ingestion hook.
+
+```sql
+SELECT DISTINCT doc_id, document_metadata #> '{metadata_extensions,regulatory_identifiers,protocol_numbers}' AS protocol_numbers
+FROM regulatory.regulatory_chunks
+WHERE document_metadata #> '{metadata_extensions,regulatory_identifiers,protocol_numbers}' ? 'ABC-2026-002';
+```
+
+Replace schema/table/identifier with your configured values. New documents should be refreshed after publication using the same command. Start with preview and a small applied batch; live PostgreSQL execution has not yet been qualified for this extension. Regression tests use synthetic pages and mocked DB boundaries.
