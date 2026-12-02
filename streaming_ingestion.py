@@ -7,6 +7,7 @@ protects shared content-addressed temporary evidence across failures/restarts.
 from __future__ import annotations
 
 import concurrent.futures as futures
+from concurrent.futures.process import BrokenProcessPool
 from collections import Counter, defaultdict
 import contextlib
 import hashlib
@@ -25,22 +26,82 @@ LOG=logging.getLogger(__name__)
 DONE=object()
 
 
+class _AdmissionWait:
+    """Expire only an uninterrupted idle resource stall, never useful in-flight work."""
+    def __init__(self,timeout):
+        self.timeout=timeout
+        self.reset()
+
+    def reset(self):
+        self.started=self.idle_since=self.last_log=self.last_reason=None
+
+    def observe(self,now,*,busy,reason):
+        if self.started is None:
+            self.started=now
+        if busy:
+            self.idle_since=None
+        elif self.idle_since is None:
+            self.idle_since=now
+        expired=self.idle_since is not None and now-self.idle_since>=self.timeout
+        log_due=(self.last_log is None or reason!=self.last_reason
+                 or now-self.last_log>=30 or expired)
+        if log_due:
+            self.last_log,self.last_reason=now,reason
+        return expired,log_due
+
+
+def _admission_blocker(*,duplicate,admitted,capacity,transfers,download_workers,pending,limit,sequential,active):
+    if duplicate:
+        return "ACTIVE_DUPLICATE"
+    if admitted>=capacity:
+        return "PIPELINE_CAPACITY"
+    if transfers>=download_workers:
+        return "DOWNLOAD_SLOTS"
+    if limit==0:
+        return "RESOURCE_GUARD_PAUSED"
+    if pending+transfers>=limit:
+        return "CAPTURE_SLOTS"
+    if sequential and not pending and active:
+        return "FINISHING_BARRIER"
+    return None
+
+
 class _RecyclingPool:
     """Drain the old process pool before replacing it; no overlapping worker budgets."""
     def __init__(self,workers,recycle_after):
         self.workers,self.recycle_after=workers,recycle_after
         self.submitted=0
+        self.generation=0
         self.pool=self._new()
 
     def _new(self):
         return futures.ProcessPoolExecutor(max_workers=self.workers,mp_context=multiprocessing.get_context("spawn"))
 
+    def _replace(self):
+        self.pool.shutdown(wait=True)
+        self.pool=self._new()
+        self.generation+=1
+        self.submitted=0
+
     def submit(self,*args,**kwargs):
-        if self.recycle_after and self.submitted and self.submitted%self.recycle_after==0:
-            self.pool.shutdown(wait=True)
-            self.pool=self._new()
+        if self.recycle_after and self.submitted>=self.recycle_after:
+            self._replace()
+        try:
+            future=self.pool.submit(*args,**kwargs)
+        except BrokenProcessPool:
+            LOG.warning("Capture pool unavailable at submission; replacing it")
+            self._replace()
+            future=self.pool.submit(*args,**kwargs)
         self.submitted+=1
-        return self.pool.submit(*args,**kwargs)
+        future._capture_pool_generation=self.generation
+        return future
+
+    def retry_broken(self,failed,*args,**kwargs):
+        # Several futures can fail together. Never replace a healthy successor
+        # merely because another future from the old generation failed.
+        if failed._capture_pool_generation==self.generation:
+            self._replace()
+        return self.submit(*args,**kwargs)
 
     def __enter__(self):
         return self
@@ -439,8 +500,24 @@ def run(d,receipt,*,policy,published=None):
                 row=pending.pop(future)
                 try:
                     result=future.result()
+                except BrokenProcessPool:
+                    attempts=row.get("_capture_crash_retries",0)
+                    if attempts<cfg.get("capture_crash_retries",1) and not _expired(row,cfg):
+                        row={**row,"_capture_crash_retries":attempts+1}
+                        LOG.warning("Capture worker crashed doc=%s; retry=%s from verified checkpoints",row["doc_id"][:12],attempts+1)
+                        try:
+                            replacement=pool.retry_broken(future,capture_one,row,d["capture"],n,d["docx"],cfg)
+                        except BrokenProcessPool:
+                            result=_receipt(row,"FAILED",error_type="CAPTURE_POOL_UNAVAILABLE")
+                        else:
+                            pending[replacement]=row
+                            continue  # keep the spool lease and evidence owner until retry finishes
+                    else:
+                        result=_receipt(row,"FAILED",error_type="CAPTURE_WORKER_CRASH")
                 except Exception as exc:
                     result=_receipt(row,"FAILED",error_type=type(exc).__name__)
+                if row.get("_capture_crash_retries"):
+                    result={**result,"capture_crash_retries":row["_capture_crash_retries"]}
                 if spool is not None:
                     spool.release(row)
                     row={k:v for k,v in row.items() if k not in ("local_path","download_dir")}
@@ -536,17 +613,22 @@ def run(d,receipt,*,policy,published=None):
                 transferring_docs=set()
                 waiting=None
                 exhausted=False
-                paused=None
+                wait=_AdmissionWait(source_config["admission_timeout_seconds"])
+                # Bound expensive storage/checkpoint probes without slowing the healthy path.
+                probe_interval=min(source_config["admission_timeout_seconds"],
+                                   (cfg.get("resource_guard") or {}).get("poll_seconds",5))
+                next_probe=0
+                storage_reason=None
 
                 def fetch(entry,folder):
                     row=spool.download(entry,folder,client)
                     return {**row,**identity(d,row)}
 
-                def failure(entry,exc,folder=None):
+                def failure(entry,exc,folder=None,**details):
                     if folder is not None:
                         spool.release({"download_dir":str(folder)})
                     code=exc.code if isinstance(exc,SourceError) else type(exc).__name__
-                    account(entry,_receipt(entry,code),"FAILED")
+                    account(entry,_receipt(entry,code,**details),"FAILED")
                     from psycopg2 import OperationalError,InterfaceError
                     if (isinstance(exc,SourceError) and exc.systemic) or isinstance(exc,(OperationalError,InterfaceError,TimeoutError)):
                         raise exc
@@ -559,17 +641,23 @@ def run(d,receipt,*,policy,published=None):
                         if waiting is None and not exhausted and len(transfers)<source_config["download_workers"]:
                             try:
                                 waiting=next(entries)
-                                paused=None
+                                wait.reset()
+                                next_probe=0
+                                storage_reason=None
                             except StopIteration:
                                 exhausted=True
+                        reason=None
                         if waiting is not None:
                             with condition:
                                 blocked=waiting["doc_id"] in active_docs or waiting["doc_id"] in transferring_docs
-                                admitted=len(active)+len(transfers)
+                                active_count=len(active)
                             limit=guard.poll() if guard else cfg["workers"]
-                            if (not blocked and admitted<capacity and len(transfers)<source_config["download_workers"]
-                                    and len(pending)+len(transfers)<limit
-                                    and not (sequential and not pending and active)):
+                            reason=_admission_blocker(duplicate=blocked,admitted=active_count+len(transfers),
+                                capacity=capacity,transfers=len(transfers),download_workers=source_config["download_workers"],
+                                pending=len(pending),limit=limit,sequential=sequential,active=active_count)
+                            if reason is None and time.monotonic()<next_probe:
+                                reason=storage_reason or "RESOURCE_RECHECK"
+                            if reason is None:
                                 entry=waiting
                                 folder=None
                                 try:
@@ -581,11 +669,17 @@ def run(d,receipt,*,policy,published=None):
                                         yield current[0],current
                                         continue
                                     try:
+                                        reason="EVIDENCE_DISK_FLOOR"
                                         check_staging_space(d["evidence"],floor)
+                                        reason="RECEIPT_DISK_FLOOR"
                                         check_staging_space(receipt.parent,floor)
+                                        reason="DOWNLOAD_STORAGE_BUDGET"
                                         folder=spool.reserve(entry["source_version"]["size"])
                                     except StagingSpaceLow:
                                         folder=None
+                                    if folder is None:
+                                        storage_reason=reason
+                                        next_probe=time.monotonic()+probe_interval
                                     if folder is not None:
                                         transfers[executor.submit(fetch,entry,folder)]=(entry,folder)
                                         transferring_docs.add(entry["doc_id"])
@@ -608,13 +702,38 @@ def run(d,receipt,*,policy,published=None):
                                     failure(entry,exc,folder)
                                     continue
                                 yield row,None
-                            paused=None
+                            wait.reset()
+                            next_probe=0
                             continue
                         if waiting is not None:
-                            paused=paused or time.monotonic()
-                            if time.monotonic()-paused>source_config["admission_timeout_seconds"] and not transfers and not pending:
+                            with condition:
+                                active_count=len(active)
+                            busy=bool(active_count or transfers or pending)
+                            now=time.monotonic()
+                            expired,log_due=wait.observe(now,busy=busy,reason=reason)
+                            if log_due:
+                                def free_bytes(path):
+                                    try:
+                                        return shutil.disk_usage(path).free
+                                    except OSError:
+                                        return None
+                                try:
+                                    storage=spool.report()
+                                except OSError:
+                                    storage={}
+                                LOG.warning("source admission %s reason=%s waited_seconds=%.1f idle_seconds=%.1f "
+                                    "active=%s capture_pending=%s downloads=%s capture_limit=%s guard=%s "
+                                    "evidence_free_bytes=%s receipt_free_bytes=%s spool_free_bytes=%s "
+                                    "reserved_bytes=%s orphan_bytes=%s spool_budget_bytes=%s floor_bytes=%s object_bytes=%s",
+                                    "STALLED" if expired else "WAITING",reason,now-wait.started,
+                                    0 if wait.idle_since is None else now-wait.idle_since,
+                                    active_count,len(pending),len(transfers),limit,guard.last_reason if guard else "DISABLED",
+                                    free_bytes(d["evidence"]),free_bytes(receipt.parent),storage.get("free_bytes"),
+                                    storage.get("reserved_bytes"),storage.get("orphan_active_bytes"),storage.get("temp_max_bytes"),floor,
+                                    waiting.get("source_version",{}).get("size"))
+                            if expired:
                                 entry,waiting=waiting,None
-                                failure(entry,SourceError("SOURCE_ADMISSION_TIMEOUT",systemic=True))
+                                failure(entry,SourceError("SOURCE_ADMISSION_TIMEOUT",systemic=True),admission_reason=reason)
                         if transfers or pending or waiting is not None:
                             progress()
                 finally:
@@ -690,8 +809,9 @@ def run(d,receipt,*,policy,published=None):
                                 if not active:
                                     rejected="NOT_ADMITTED_STORAGE"
                                     break
-                        if limit==0:
-                            paused=paused or time.monotonic()
+                        if limit==0 and not active:
+                            if paused is None:
+                                paused=time.monotonic()
                             if time.monotonic()-paused>=cfg["resource_guard"]["max_pause_seconds"]:
                                 rejected="NOT_ADMITTED_RESOURCE"
                                 break
@@ -714,7 +834,14 @@ def run(d,receipt,*,policy,published=None):
                         active.add(key)
                         peak=max(peak,len(active))
                         active_docs.add(row["doc_id"])
-                    pending[pool.submit(capture_one,row,d["capture"],n,d["docx"],cfg)]=row
+                    try:
+                        future=pool.submit(capture_one,row,d["capture"],n,d["docx"],cfg)
+                    except BrokenProcessPool:
+                        if spool is not None:
+                            spool.release(row)
+                        account(row,_receipt(row,"FAILED",error_type="CAPTURE_POOL_UNAVAILABLE"),"FAILED",cleanup=dispose_failed(row))
+                        continue
+                    pending[future]=row
                 while pending:
                     progress()
             finally:

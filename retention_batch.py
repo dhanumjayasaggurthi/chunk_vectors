@@ -27,7 +27,7 @@ LIMITS={"workers":(1,32),
         "admission_margin_seconds":(0,86400),"max_inventory_line_bytes":(256,65536),
         "receipt_flush_every":(1,10000)}
 FIELDS=set(LIMITS)|{"authorized_receipt_storage","authorized_docx_derivatives"}
-OPTIONAL_LIMITS={"document_timeout_seconds":(30,86400),"pool_recycle_documents":(1,1000000)}
+OPTIONAL_LIMITS={"document_timeout_seconds":(30,86400),"pool_recycle_documents":(1,1000000),"capture_crash_retries":(0,3)}
 
 
 class DocumentTimeout(BaseException):

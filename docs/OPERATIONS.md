@@ -60,6 +60,20 @@ print(c)
 
 REMOVED indicates managed cleanup; RETAINED_BY_POLICY means success retained; RETAINED_FOR_RETRY means failed retained; RETAINED_SHARED_OR_UNMANAGED means deletion blocked by ownership; NOT_TRACKED means no journal. Inspect cleanup failures. End-of-run temporary_downloads and disposal counters show reclaimed bytes. Disk growth while concurrent large documents are active is expected; persistent growth after successful completion is not. Disk budget must include expanded render evidence, downloads, failed evidence, logs and receipts. Soft floors can race; not hard quotas. Do not lower rendering fidelity to compensate for undersized disk.
 
+## Admission recovery and worker crashes
+
+Streaming admission uses `[S3] admission_timeout_seconds` as an uninterrupted **idle** resource-stall budget, not a deadline for productive capture or finishing. When admitted work is active, the coordinator waits and retries resource admission automatically. Idle stalls still stop the run safely rather than bypassing storage limits. `source admission WAITING` and `STALLED` log lines report the blocker, active and pending counts, disk/free/reserved bytes, storage floor, and resource-guard reason. A terminal idle stall records the admission reason in the existing receipt.
+
+A crashed native capture process triggers a bounded retry using the existing download lease, evidence owner, and verified checkpoints. The optional `capture_crash_retries` integer in the existing batch profile defaults to 1 and accepts 0–3. Exhausted retries are recorded as document failures; a replacement pool can serve subsequent documents. No schema migration, extra table, or new mandatory configuration is needed. Source identity and processing fingerprints are unchanged.
+
+Restart with the same configuration and existing receipt/evidence directories. Current verified publications are skipped. Preserve unfinished evidence until recovered; do not delete checkpoint tables. A permanently hung worker, host outage or prolonged database outage still requires operational intervention; this is not an end-to-end watchdog or a new durable retry queue.
+
+Run the cloud/DB-free resilience tests:
+
+```bash
+python -m unittest discover -s tests -p test_streaming_resilience.py -v
+```
+
 ## Concurrency and scaling
 
 Tune [S3] download_workers/temp_max_bytes, [DEPLOYMENT] finish_workers/finish_materialize_workers/materialize_workers, active batch JSON workers/resource_guard/staging_min_free_gib/document_timeout_seconds/pool_recycle_documents, vision execution JSON workers/rpm/tpm and embedding quotas. Example 8 capture-budget processes, 4 finishing docs, 4 GET threads and 1 materializer are starting settings only; reserved readers reduce effective native workers. On small disks reduce worker budget and download concurrency; adjust resource guard initial_workers consistently. Shared database connection pool must satisfy preflight. One large PDF can exceed the available disk regardless of concurrency.
