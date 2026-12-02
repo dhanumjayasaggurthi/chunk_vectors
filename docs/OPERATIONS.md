@@ -1,0 +1,149 @@
+# Operations, recovery and demo runbook
+
+Use the [README](../README.md) for setup and [architecture](ARCHITECTURE.md) for the final data contract. Do not treat old benchmark-specific values or proof files as production requirements.
+
+## Startup and health
+
+```bash
+python source_check.py --sample 1000 --head 3
+python production.py plan
+python production.py preflight --before-init
+python production.py init --apply
+python production.py preflight
+bash start.sh --ingest
+python production.py status
+```
+
+For background use nohup bash start.sh --ingest > ingestion.log 2>&1 < /dev/null &. The launcher uses local flock locks and logs/<mode>-*/console.log and result.txt. Specify PY=$(python -c 'import sys; print(sys.executable)') if interpreter selection differs from active shell. To stop, inspect ps -eo pid,ppid,pgid,etime,args, identify the exact ingestion coordinator, send kill -INT PID, wait and inspect the process group. If necessary use TERM only for the verified dedicated group. Avoid killing unrelated embeddings/translation or using KILL except emergency. Restart with same configuration; committed current documents should skip; interrupted documents can require retry. Never force-reset a checkout with local changes or drop database tables to resume.
+
+| Symptom | Cause / action |
+|---|---|
+| pip cannot find pinned PyMuPDF | Use python -m pip with Python >=3.10; verify installed fitz.VersionBind against renderer; do not downgrade without qualification |
+| Native table options or retained evidence requires preserve_defer | Use processes, preserve_defer, capture_table_structure=true, legacy inline OCR/chart/table summary flags=false, optional native table optimizations=false |
+| Missing translation_proofs/*.json | Clear translation_english_proof; leave authorized_translation=true if approved for explicit translation |
+| MODEL_DEPLOYMENT_MISMATCH | Match vision JSON model/deployment to approved Azure config |
+| processed grows, successful=0, active=0, downloaded_bytes=0 | Source records rejected before admission. Check outcomes, path_mode, path column, optional filename; use source_check |
+| EMPTY_SOURCE_PATH | Source value NULL/blank; correct inventory owner data |
+| UNSUPPORTED_FORMAT | Unsupported key extension; full-object path determines format after current adapter fix |
+| SOURCE_OBJECT_ACCESS_DENIED_OR_UNDISCLOSED | IAM/object access or existence ambiguous; validate permissions |
+| disk keeps growing | Check evidence/spool/receipts, retention settings and completion status before modifying anything |
+| source/processing hash mismatch | New source version or incompatible policy; use isolated destination for semantic changes and coordinate retrieval |
+
+## Storage and retention
+
+Downloaded source spool releases when capture is collected; rendered evidence is still needed through OCR/vision/materialization. With retain_capture_evidence=false, cleanup attempts managed evidence after verified publication/skip. With retain_failed_evidence=true, failures remain for retry. If both flags true, successful evidence remains too. Previous captures may be reclaimed on revisit; there is no immediate root-wide sweep. Ownership journals under receipts protect shared/failed/unmanaged captures. Restart required after config edit. Never remove active evidence, journals or receipts manually. Originals in S3 are not deleted. Do not conflate temporary cleanup with authorization to purge original documents. Persisted chunks are not a substitute for mandated source retention.
+
+```bash
+grep -E '^(retain_capture_evidence|retain_failed_evidence|root|receipt_dir|temp_dir|temp_max_bytes|preflight_min_free_gib|batch_profile)' config.ini
+df -h
+free -h
+nproc
+```
+
+Inspect actual configured directories with du -sh. For the newest receipt (substitute configured path):
+
+```bash
+RECEIPT=$(ls -t receipts/*.jsonl | head -1)
+tail -n 100 "$RECEIPT" | python -c '
+import sys,json
+from collections import Counter
+c=Counter()
+for l in sys.stdin:
+    try:
+        r=json.loads(l)
+        c[(r.get("publication_status"),r.get("temporary_evidence"))]+=1
+    except json.JSONDecodeError:
+        pass
+print(c)
+'
+```
+
+REMOVED indicates managed cleanup; RETAINED_BY_POLICY means success retained; RETAINED_FOR_RETRY means failed retained; RETAINED_SHARED_OR_UNMANAGED means deletion blocked by ownership; NOT_TRACKED means no journal. Inspect cleanup failures. End-of-run temporary_downloads and disposal counters show reclaimed bytes. Disk growth while concurrent large documents are active is expected; persistent growth after successful completion is not. Disk budget must include expanded render evidence, downloads, failed evidence, logs and receipts. Soft floors can race; not hard quotas. Do not lower rendering fidelity to compensate for undersized disk.
+
+## Concurrency and scaling
+
+Tune [S3] download_workers/temp_max_bytes, [DEPLOYMENT] finish_workers/finish_materialize_workers/materialize_workers, active batch JSON workers/resource_guard/staging_min_free_gib/document_timeout_seconds/pool_recycle_documents, vision execution JSON workers/rpm/tpm and embedding quotas. Example 8 capture-budget processes, 4 finishing docs, 4 GET threads and 1 materializer are starting settings only; reserved readers reduce effective native workers. On small disks reduce worker budget and download concurrency; adjust resource guard initial_workers consistently. Shared database connection pool must satisfy preflight. One large PDF can exceed the available disk regardless of concurrency.
+
+For N hosts, use common shard_count=N, shard_index=0..N-1, separate local evidence/spool/receipts and the same destination/model/policy. Each host independently reads source inventory; no automatic shard takeover. Budget database connections and global provider quotas: visual/translation local limiters are per coordinator, while embedding runtime uses shared DB quota for a deployment. Do not multiply approved provider RPM by host count.
+
+## Recovery commands (approved scope only)
+
+```bash
+python production.py status
+python production.py ocr-status
+python production.py visual-plan --doc-id DOC_ID
+python production.py visual-probe --doc-id DOC_ID
+python production.py completion-audit --receipt RECEIPT_PATH --doc-id DOC_ID
+```
+
+Read-only status is manifest/queue coverage, not semantic accuracy. visual-probe without --apply previews; --apply invokes the approved provider for selected retained evidence. completion-audit requires one unambiguous full document ID and receipt under configured receipt root; the default audit also considers vector proof. For scoped verified capture recovery, with ingestion stopped and evidence retained, use python production.py finish --apply --receipt RECEIPT_PATH --doc-id FULL_PDF_DOC_ID (one matching LOCAL_CAPTURE_VERIFIED record, not every streaming receipt is eligible). Prefer normal restart for remote inventories; inspect error codes first. Never bypass evidence gates or reset terminal failures indiscriminately. Standalone dispose-text/dispose-resume are restricted recovery operations requiring full original receipt, no active readers and approved policy; use documented CLI help and approved retention procedure, not as bulk directory deletion.
+
+Translation retry: bash start.sh --translate --retry-failed. Embedding preview: python production.py embed-preview. Finite embedding retry: python production.py embed --apply --retry-failed (do not run competing watcher). Existing-table CLI retry/rescan: python main.py --embed-existing --profile PROFILE --doc-workers 4 --retry-embed-failures --rescan-embeddings. A non-null stale vector is not automatically detected for arbitrary mutable text columns; explicit invalidation/rescan policy required. Oversized inputs fail rather than silently truncate in fast runtime.
+
+## Dashboard
+
+```bash
+bash start_dashboard.sh
+tail -f dashboard.log
+```
+
+Dashboard binds 127.0.0.1:8501 by default, independent of workers. Access via approved SSH tunnel: ssh -N -L 8501:127.0.0.1:8501 USER@HOST then http://localhost:8501. Never expose unauthenticated Streamlit externally. Use approved access and sanitized demo data.
+
+## Retrieval-team live demo (read-only examples)
+
+Replace all schema/table names with the deployment values. Run after first publications; do not assume output count. Use approved sample documents, not sensitive data.
+
+```sql
+-- 1. Coverage, not extraction accuracy.
+SELECT count(DISTINCT doc_id) AS documents, count(*) AS chunks,
+       count(chunk_vector) AS embedded_chunks, count(english_text) AS english_chunks
+FROM regulatory.regulatory_chunks;
+
+-- 2. Source inventory outcomes.
+SELECT outcome, error_code, count(*)
+FROM regulatory.regulatory_chunks_source_refs
+GROUP BY outcome, error_code ORDER BY count(*) DESC;
+
+-- 3. Native, OCR, table summaries and visual observations.
+SELECT coalesce(chunk_metadata->>'source_kind','native') AS source_kind, count(*)
+FROM regulatory.regulatory_chunks GROUP BY 1 ORDER BY 2 DESC;
+
+-- 4. Show source-linked summaries (select approved rows).
+SELECT file_name, page_start, page_end, chunk_text,
+       chunk_metadata->>'source_chunk_id' AS source_chunk_id,
+       chunk_metadata->>'table_id' AS table_id
+FROM regulatory.regulatory_chunks
+WHERE chunk_metadata->>'source_kind'='table_summary' LIMIT 5;
+
+-- 5. Visual interpretation is explicitly unverified.
+SELECT file_name, page_start, chunk_text,
+       chunk_metadata->'source_provenance' AS provenance
+FROM regulatory.regulatory_chunks
+WHERE chunk_metadata->>'source_kind'='visual_model' LIMIT 5;
+
+-- 6. Metadata extraction and evidence.
+SELECT file_name, protocol_number, document_metadata, metadata_evidence
+FROM regulatory.regulatory_chunks WHERE protocol_number IS NOT NULL LIMIT 5;
+
+-- 7. Translation lifecycle.
+SELECT translation_state, count(*) AS documents
+FROM regulatory.regulatory_chunks_status GROUP BY translation_state;
+
+-- 8. Native rich evidence. For an approved doc/page, inspect elements JSONB.
+SELECT doc_id, page_number, page_width, page_height, elements
+FROM regulatory.regulatory_pages WHERE doc_id = :doc_id AND page_number = :page;
+```
+
+Use bound parameters for the final query. Show one approved native document, one table-heavy example and one scanned/chart example next to original evidence; demonstrate native vs derived, metadata, English projection and non-null vector. Do not use an arbitrary vector model for retrieval; hand off exact model/deployment/dimension and profile hash separately through approved channels. ANN/lexical indexing and authorization are retrieval-team responsibilities.
+
+## Qualification
+
+```bash
+python -m unittest discover -s tests -p test_release_hardening.py -v
+python -m unittest discover -s tests -p test_source_intake.py -v
+python tests/online_public_regulatory_benchmark.py --documents 50 --min-pages 1 --max-pages 0 --workers 4 --download-workers 3 --batch-size 16 --process-pool --production-tables --include-fda --report public_50_native.json
+```
+
+For five distinct full PDFs of at least 3,000 pages each, use --documents 5 --min-pages 3000 --max-pages 0 --workers 4 --batch-size 16 --process-pool --production-tables --max-download-mb 256 and five --local-pdf PATH arguments, with --report large_5_native.json. Obtain approved public fixtures and record hashes/page counts. Native benchmark alone does not validate OCR/vision semantic accuracy or live PostgreSQL/S3 end-to-end behavior. Run representative provider integration and human adjudication; test resume, disk, quotas, table-cell fidelity and retrieval quality. Results for the complete requested corpus are not established for this release; do not claim certified throughput or accuracy.
+
+Historical investigation notes and superseded documentation remain recoverable through Git history before the documentation consolidation; no production code/tests/profiles removed.
