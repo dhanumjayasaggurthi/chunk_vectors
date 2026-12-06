@@ -14,7 +14,32 @@ bash start.sh --ingest
 python production.py status
 ```
 
-For background use nohup bash start.sh --ingest > ingestion.log 2>&1 < /dev/null &. The launcher uses local flock locks and logs/<mode>-*/console.log and result.txt. Specify PY=$(python -c 'import sys; print(sys.executable)') if interpreter selection differs from active shell. To stop, inspect ps -eo pid,ppid,pgid,etime,args, identify the exact ingestion coordinator, send kill -INT PID, wait and inspect the process group. If necessary use TERM only for the verified dedicated group. Avoid killing unrelated embeddings/translation or using KILL except emergency. Restart with same configuration; committed current documents should skip; interrupted documents can require retry. Never force-reset a checkout with local changes or drop database tables to resume.
+For background use `nohup bash start.sh --ingest > ingestion.log 2>&1 < /dev/null &`. The launcher uses the existing local flock and writes `logs/ingest-*/console.log` and `result.txt`. Specify PY=$(python -c 'import sys; print(sys.executable)') if interpreter selection differs from active shell.
+
+### Managed ingestion lifecycle (Linux)
+
+```bash
+bash start.sh --status
+bash start.sh --stop
+INGEST_STOP_TIMEOUT_SECONDS=0 bash start.sh --stop  # request only; nonzero while draining
+INGEST_STOP_TIMEOUT_SECONDS=3600 bash start.sh --stop
+nohup bash start.sh --restart > ingestion.log 2>&1 < /dev/null &
+# Emergency only; requires kernel/Python pidfd support:
+bash start.sh --force-stop
+```
+
+Managed ingestion launches in a dedicated session. The existing ingestion lock is inherited by the supervisor and coordinator. A private state file records boot ID, session leader identity and run directory; a separate control lock serializes lifecycle operations. A stop marker is scoped to one run and is not reused. Do not delete state or lock files to restart. Status reports RUNNING, DRAINING, stopped, or an identity/ownership error; `python production.py status` remains the separate database-coverage check.
+
+For multilingual_v1 streaming ingestion, the stop request stops new source admission at cooperative boundaries, cancels queued downloads, waits for in-flight downloads to stop, releases only their spool reservations, and drains admitted capture/finishing work. Deferred lookahead rows are recorded as NOT_ADMITTED_STOP_REQUESTED / STOP_DEFERRED in the existing receipt without modifying an older successful source reference or releasing another active document's ownership. The partial-run summary reports stop_requested=true and discovery_complete=false; exit code 75 denotes intentional incomplete ingestion without other failures. Already committed publications remain current. Restart scans the inventory and skips verified publications with unchanged source/profile; it does not use a new cursor table. No schema or mandatory configuration changes.
+
+Default graceful wait: 1800 seconds (0..86400 configurable through INGEST_STOP_TIMEOUT_SECONDS). Expiry does not kill any workers, and restart will not start another run until the previous one exits. Long provider calls, a blocked DB cursor/GET, or a hung process may delay cooperative stop. Legacy nonstreaming modes do not have the new admission stop hooks; overlapping optional embedding work may also take time to exit. Force-stop is an explicit emergency operation using verified Linux process identities and pidfds, and may leave interrupted work requiring checkpoint recovery. It does not target independent translation, embedding or metadata jobs. If process identity or pidfd support cannot be verified, the command refuses; do not bypass its checks. An old launcher already running before this upgrade lacks managed state; let it finish or use the previously approved operator procedure to stop it before starting the new launcher. Never force-reset a checkout with local changes or drop tables to resume.
+
+Regression checks (stubbed provider/DB boundaries and real Linux subprocesses):
+
+```bash
+python -m unittest discover -s tests -p test_ingestion_control.py -v
+python -m unittest discover -s tests -p test_streaming_resilience.py -v
+```
 
 | Symptom | Cause / action |
 |---|---|

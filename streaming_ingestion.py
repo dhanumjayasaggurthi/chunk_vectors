@@ -359,6 +359,16 @@ def _mark_path(d,row,semantic,*,complete):
 
 
 def run(d,receipt,*,policy,published=None):
+    from ingestion_control import stop_requested
+    stop_seen=False
+
+    def stopping():
+        nonlocal stop_seen
+        if not stop_seen and stop_requested():
+            stop_seen=True
+            LOG.warning("Graceful stop requested: stop source admission and drain accepted work")
+        return stop_seen
+
     from production import finish_captured,_overlap_batch,_enrichment_admission,source_completion_audit
     from retention_batch import iter_source_files,iter_inventory,_expired,_receipt,capture_one
     from page_stage import require_initialized
@@ -409,9 +419,9 @@ def run(d,receipt,*,policy,published=None):
     active_docs=set()
     receipt=Path(receipt)
     with receipt.open("x",encoding="utf-8") as output:
-        def account(row,result,final,*,capture_status=None,cleanup=None):
+        def account(row,result,final,*,capture_status=None,cleanup=None,release_active=True,write_reference=True):
             nonlocal peak
-            if source_config["type"]=="postgres":
+            if write_reference and source_config["type"]=="postgres":
                 record_reference(d["retrieval"],row,final,result)
             fmt=row.get("format") or Path(row["path"]).suffix.lower()[1:]
             with condition:
@@ -433,18 +443,29 @@ def run(d,receipt,*,policy,published=None):
                 counts["processed"]+=1
                 by_format[fmt]["processed"]+=1
                 key={"SUCCESS":"successful","SKIPPED":"skipped","INVALID":"invalid","UNSUPPORTED":"unsupported",
-                     "OCR_RETRY_DEFERRED":"deferred"}.get(final,"failed")
+                     "OCR_RETRY_DEFERRED":"deferred","STOP_DEFERRED":"deferred"}.get(final,"failed")
                 counts[key]+=1
                 by_format[fmt][key]+=1
-                if row.get("capture_id"):
+                if release_active and row.get("capture_id"):
                     active_docs.discard(row.get("doc_id"))
                 if counts["processed"]%cfg["receipt_flush_every"]==0:
                     LOG.info("stream progress discovered=%s processed=%s successful=%s skipped=%s invalid=%s unsupported=%s failed=%s deferred=%s active=%s",
                              counts["discovered"],counts["processed"],counts["successful"],counts["skipped"],counts["invalid"],counts["unsupported"],counts["failed"],counts["deferred"],len(active))
                 if capture_status in ("LOCAL_CAPTURE_VERIFIED","SKIPPED_CURRENT_PUBLICATION"):
                     retrieval[final]+=1
-                active.discard((fmt,row.get("capture_id")))
+                if release_active:
+                    active.discard((fmt,row.get("capture_id")))
                 condition.notify_all()
+
+        def defer_unadmitted(row,folder=None):
+            # A lookahead row has no evidence owner. Do not release another
+            # active document's ownership or overwrite a prior source outcome.
+            if spool is not None:
+                download_dir=folder or row.get("download_dir")
+                if download_dir:
+                    spool.release({"download_dir":str(download_dir)})
+            account(row,_receipt(row,"NOT_ADMITTED_STOP_REQUESTED"),"STOP_DEFERRED",
+                    release_active=False,write_reference=False)
 
         def dispose_failed(row):
             if d["limits"].get("retain_failed_evidence",False) or d["limits"].get("retain_capture_evidence",False):
@@ -575,6 +596,8 @@ def run(d,receipt,*,policy,published=None):
 
             def checked_entries():
                 for entry in source_rows:
+                    if stopping():
+                        return
                     if shard_count>1 and int(hashlib.sha256(str(entry["path"]).encode()).hexdigest()[:12],16)%shard_count!=shard_index:
                         continue
                     fmt=entry.get("format") or Path(entry["path"]).suffix.lower()[1:]
@@ -635,6 +658,8 @@ def run(d,receipt,*,policy,published=None):
 
                 try:
                     while transfers or waiting is not None or not exhausted:
+                        if stopping():
+                            break
                         # Fill available native reservations first, up to the
                         # configured network pool. A download occupies a native
                         # slot and a pipeline slot until handed to capture.
@@ -646,6 +671,8 @@ def run(d,receipt,*,policy,published=None):
                                 storage_reason=None
                             except StopIteration:
                                 exhausted=True
+                        if stopping():
+                            break
                         reason=None
                         if waiting is not None:
                             with condition:
@@ -664,6 +691,8 @@ def run(d,receipt,*,policy,published=None):
                                     entry=inspect_remote(entry,client)
                                     waiting=entry
                                     current=_checkpoint(d,entry,checkpoint)
+                                    if stopping():
+                                        break
                                     if current is not None:
                                         waiting=None
                                         yield current[0],current
@@ -745,10 +774,18 @@ def run(d,receipt,*,policy,published=None):
                             future.result()
                         except Exception:
                             pass
-                        spool.release({"download_dir":str(folder)})
-                        account(entry,_receipt(entry,"NOT_ADMITTED_INTERRUPTED"),"FAILED")
+                        if stopping():
+                            defer_unadmitted(entry,folder)
+                        else:
+                            spool.release({"download_dir":str(folder)})
+                            account(entry,_receipt(entry,"NOT_ADMITTED_INTERRUPTED"),"FAILED",
+                                    release_active=False)
                     if waiting is not None:
-                        account(waiting,_receipt(waiting,"NOT_ADMITTED_INTERRUPTED"),"FAILED")
+                        if stopping():
+                            defer_unadmitted(waiting)
+                        else:
+                            account(waiting,_receipt(waiting,"NOT_ADMITTED_INTERRUPTED"),"FAILED",
+                                    release_active=False)
 
             prepared=remote_rows(stack.enter_context(futures.ThreadPoolExecutor(
                 max_workers=source_config["download_workers"],thread_name_prefix="source-get"))) if remote else local_rows()
@@ -758,10 +795,16 @@ def run(d,receipt,*,policy,published=None):
                     key=(fmt,row["capture_id"])
                     # Same-byte files may share capture paths; serialize
                     # their admission through publication and cleanup.
-                    while key in active or len(active)>=capacity:
+                    while (key in active or len(active)>=capacity) and not stopping():
                         progress()
+                    if stopping():
+                        defer_unadmitted(row)
+                        break
                     if current is None and not remote:
                         current=_checkpoint(d,row,checkpoint)
+                    if stopping():
+                        defer_unadmitted(row)
+                        break
                     if current is not None:
                         candidate,state=current
                         if spool is not None and row.get("download_dir"):
@@ -784,8 +827,11 @@ def run(d,receipt,*,policy,published=None):
                                 account(candidate,_receipt(candidate,"FAILED",error_type=type(exc).__name__),"COMPLETION_FAILED")
                             continue
                         if sequential:
-                            while active:
+                            while active and not stopping():
                                 progress()
+                        if stopping():
+                            defer_unadmitted(candidate)
+                            break
                         with condition:
                             active.add(key)
                             peak=max(peak,len(active))
@@ -796,6 +842,8 @@ def run(d,receipt,*,policy,published=None):
                     paused=None
                     rejected=None
                     while True:
+                        if stopping():
+                            break
                         if sequential and not pending and active:
                             progress()
                             continue
@@ -818,6 +866,9 @@ def run(d,receipt,*,policy,published=None):
                         else:
                             paused=None
                         progress()
+                    if stopping():
+                        defer_unadmitted(row)
+                        break
                     if rejected:
                         if spool is not None:
                             spool.release(row)
@@ -842,6 +893,10 @@ def run(d,receipt,*,policy,published=None):
                         account(row,_receipt(row,"FAILED",error_type="CAPTURE_POOL_UNAVAILABLE"),"FAILED",cleanup=dispose_failed(row))
                         continue
                     pending[future]=row
+                if stopping():
+                    # Cancel queued GETs and release their leases before draining
+                    # the accepted capture/finish work. Close is idempotent.
+                    prepared.close()
                 while pending:
                     progress()
             finally:
@@ -862,18 +917,20 @@ def run(d,receipt,*,policy,published=None):
                     finished.result()
         if active or counts["processed"]!=counts["discovered"]:
             raise RuntimeError("Streaming intake accounting mismatch")
+    stopped=stopping()
     summary={**{k:counts[k] for k in ("discovered","processed","successful","skipped","invalid","unsupported","failed","deferred","discovery_errors")},
              "by_format":{fmt:{k:by_format[fmt][k] for k in ("discovered","processed","successful","skipped","invalid","unsupported","failed","deferred")}
                           for fmt in ("pdf","docx")}}
-    return {**summary,"streaming":True,"inventory_documents":counts["discovered"],"receipts":counts["processed"],
+    return {**summary,"streaming":True,"stop_requested":stopped,"discovery_complete":not stopped,
+            "inventory_documents":counts["discovered"],"receipts":counts["processed"],
             "outcomes":dict(outcomes),"retrieval":dict(retrieval),"max_in_flight_observed":peak,
             "in_flight_capacity":capacity,"elapsed_seconds":round(time.monotonic()-started,3),
             "resource_guard":guard.report() if guard else None,
             "overlap":{"native_worker_max":cfg["workers"],"reserved_reader_processes":readers,
                        "enrichment_documents_in_flight":d["limits"]["finish_workers"]},
-            "all_local_capture_verified":bool(counts["discovered"] and outcomes["LOCAL_CAPTURE_VERIFIED"]==counts["discovered"]),
+            "all_local_capture_verified":bool(not stopped and counts["discovered"] and outcomes["LOCAL_CAPTURE_VERIFIED"]==counts["discovered"]),
             "all_documents_accounted":not counts["discovery_errors"] and counts["processed"]==counts["discovered"],
-            "all_publications_current":not counts["failed"] and not counts["invalid"] and not counts["deferred"] and not counts["discovery_errors"],
+            "all_publications_current":not stopped and not counts["failed"] and not counts["invalid"] and not counts["deferred"] and not counts["discovery_errors"],
             "temporary_downloads":spool.report() if spool is not None else None,
             "disposal":{"status":"INCREMENTAL","outcomes":dict(disposal),"reclaimed_bytes":owners.reclaimed_bytes,"purge_safe":False},
             "purge_safe":False,"durable_storage_verified":False}

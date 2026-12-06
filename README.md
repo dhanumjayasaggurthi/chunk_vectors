@@ -161,6 +161,10 @@ source_check is for PostgreSQL inventory: bounded read-only validation and HEAD 
 | Command | Workload |
 |---|---|
 | bash start.sh --ingest | Download, capture, deferred OCR/vision, chunk, metadata, publish |
+| bash start.sh --status | Managed ingestion process status (not DB coverage) |
+| bash start.sh --stop | Request cooperative stop; drain admitted work, no automatic force |
+| bash start.sh --restart | Gracefully stop, then start/resume in the foreground |
+| bash start.sh --force-stop | Explicit emergency termination of verified ingestion session only |
 | bash start.sh --translate | Finite English-target backfill of published pending documents |
 | bash start.sh --translate --retry-failed | Include failed translation jobs |
 | bash start.sh --embed | Continuous current-profile embedding watcher (15 s default) |
@@ -175,7 +179,7 @@ tail -f ingestion.log
 python production.py status
 ```
 
-See [operations](docs/OPERATIONS.md) for restart, disk and receipt diagnostics, demo queries and qualification. The original S3 objects are never removed by temporary cleanup. Do not delete active evidence or database tables to restart.
+For the managed multilingual streaming launcher, stop/resume with `bash start.sh --stop` and `bash start.sh --ingest` (or `--restart`). The default graceful wait is 1,800 seconds; `INGEST_STOP_TIMEOUT_SECONDS=0 bash start.sh --stop` requests stop without waiting. Timeout never escalates automatically. A deliberate partial run reports exit 75 if no other error occurred. An older already-running launcher has no managed state and must exit before using these controls. See [operations](docs/OPERATIONS.md) for restart, disk and receipt diagnostics, demo queries and qualification. The original S3 objects are never removed by temporary cleanup. Do not delete active evidence or database tables to restart.
 
 ## 3. Existing structured-table embeddings (no document processing)
 

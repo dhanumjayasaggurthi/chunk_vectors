@@ -1354,7 +1354,7 @@ def _execute_command(parser,args,d):
                     except BaseException:
                         feed.finish(final_scan=False)
                         raise
-                    feed.finish(final_scan=True)
+                    feed.finish(final_scan=not result.get("stop_requested",False))
                     try:
                         result["embedding"]=future.result()
                     except Exception as exc:
@@ -1382,7 +1382,12 @@ def _execute_command(parser,args,d):
             # phase; overlap mode may already have completed its vector work.
             if result.get("streaming"):
                 code=int(bool(result["failed"] or result.get("invalid",0) or result.get("deferred",0) or result["discovery_errors"]))
-                if d["enable_embeddings"]:
+                if result.get("stop_requested"):
+                    from ingestion_control import STOPPED
+                    stop_deferred=result["outcomes"].get("NOT_ADMITTED_STOP_REQUESTED",0)
+                    code=1 if (result["failed"] or result.get("invalid",0) or result["discovery_errors"]
+                               or result.get("deferred",0)>stop_deferred) else STOPPED
+                elif d["enable_embeddings"]:
                     if "embedding" not in result:
                         result["embedding"]=run_embeddings(d,rescan_source=True)
                     code=int(bool(code or not result["embedding"]["coverage"]["complete"]))
