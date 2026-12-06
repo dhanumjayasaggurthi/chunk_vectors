@@ -274,3 +274,31 @@ WHERE document_metadata #> '{metadata_extensions,regulatory_identifiers,protocol
 ```
 
 Replace schema/table/identifier with your configured values. New documents should be refreshed after publication using the same command. Start with preview and a small applied batch; live PostgreSQL execution has not yet been qualified for this extension. Regression tests use synthetic pages and mocked DB boundaries.
+
+
+## Automatic Linux capacity sizing and recovery
+
+Multilingual production `run`, `init`, `plan` and `preflight` now automatically derive the native CPU process budget from visible physical core topology, CPU affinity, cgroup CPU quota and effective memory capacity. No existing profile or table changes are required. The old batch worker number and fixed GiB guard thresholds are replaced by the automatic budget in memory only; explicit manual operation is available.
+
+```ini
+[DEPLOYMENT]
+auto_tune = true
+auto_worker_cap = 32
+```
+
+Both settings are optional defaults. Use `auto_tune = false` to restore the previous fixed operational settings. The native process budget is capped at 32 by default and can be lowered; the bootstrap memory allowance is 2 GiB per slot with a 15% reserve (minimum 1 GiB). The existing overlap reader reservations reduce actual native capture slots. Start at one capture admission and increase gradually when CPU and memory recover. Memory stop/resume thresholds derive from effective memory capacity (15% and 25%, with minimum reserve/hysteresis). A very large document can exceed the bootstrap estimate; resource admission is not a hard memory allocator.
+
+Existing network, finishing, materialization, provider and DB connection settings remain ceilings, not automatically increased authorization. The planner lowers download/finishing/materialization ceilings for smaller hosts. It leaves OCR/vision reader and provider execution settings unchanged. Logical CPUs sharing a physical core do not each get a full capture slot when topology is available. Cgroup v1/v2 visible CPU and memory limits are considered; v2 additionally samples quota-relative CPU utilization. Hidden ancestor limits and guest-reported topology can limit detection. In manual mode the existing guard is used.
+
+```bash
+python production.py plan
+python production.py preflight
+python -m unittest discover -s tests -p test_adaptive_resources.py -v
+nohup bash start.sh --ingest >> ingestion.log 2>&1 < /dev/null &
+bash start.sh --status
+tail -f ingestion.log
+```
+
+Inspect `resource_plan` in plan/preflight and `adaptive admission` / `guard_metrics` in ingestion logs for effective cores, memory headroom, thresholds and actual admission limit. The supervisor restarts explicitly classified transient failures (exit 76), including source admission timeout and selected source/SQLSTATE errors, up to five retries by default with 60, 120, 240, 480, 900 second delays. It keeps the existing lock, refuses restart if previous children remain, and resumes existing checkpoints. Override via `INGEST_RESTART_MAX_ATTEMPTS`, `INGEST_RESTART_INITIAL_SECONDS`, `INGEST_RESTART_MAX_SECONDS` (zero attempts disables). Generic exit 1, configuration errors, terminal OCR asset failures and intentional stop (75) are not automatically retried. Stop during backoff cancels the next attempt. Retries are bounded; permanent pressure still requires operator action. This is process-level recovery, not automatic host reboot or dynamic cross-server shard takeover.
+
+No changes to semantic profiles, persisted fingerprints, database tables, source content, rendering DPI or quality gates. The 2 GiB bootstrap estimate and worker scaling require real large-document load qualification; they do not guarantee optimal throughput or eliminate OOM risk.

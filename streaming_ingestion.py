@@ -753,13 +753,13 @@ def run(d,receipt,*,policy,published=None):
                                 LOG.warning("source admission %s reason=%s waited_seconds=%.1f idle_seconds=%.1f "
                                     "active=%s capture_pending=%s downloads=%s capture_limit=%s guard=%s "
                                     "evidence_free_bytes=%s receipt_free_bytes=%s spool_free_bytes=%s "
-                                    "reserved_bytes=%s orphan_bytes=%s spool_budget_bytes=%s floor_bytes=%s object_bytes=%s",
+                                    "reserved_bytes=%s orphan_bytes=%s spool_budget_bytes=%s floor_bytes=%s object_bytes=%s guard_metrics=%s",
                                     "STALLED" if expired else "WAITING",reason,now-wait.started,
                                     0 if wait.idle_since is None else now-wait.idle_since,
                                     active_count,len(pending),len(transfers),limit,guard.last_reason if guard else "DISABLED",
                                     free_bytes(d["evidence"]),free_bytes(receipt.parent),storage.get("free_bytes"),
                                     storage.get("reserved_bytes"),storage.get("orphan_active_bytes"),storage.get("temp_max_bytes"),floor,
-                                    waiting.get("source_version",{}).get("size"))
+                                    waiting.get("source_version",{}).get("size"),getattr(guard,"last_measurement",{}))
                             if expired:
                                 entry,waiting=waiting,None
                                 failure(entry,SourceError("SOURCE_ADMISSION_TIMEOUT",systemic=True),admission_reason=reason)

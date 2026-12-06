@@ -223,7 +223,12 @@ def resolve_configuration(path="config.ini", *, command=None):
     if not standalone and limits["overlap_embeddings"] and (not enable_embeddings or limits["embedding_max_chunks"]
             or not retrieval["embedding"]["reuse_existing"]):
         raise ValueError("overlap_embeddings requires authorized uncapped reuse-existing embeddings")
-    return {"optional_enrichment":optional,"overlap_enrichment":overlap,"enable_embeddings":enable_embeddings,"enable_translation":enable_translation,"translation":translation,"visual_llm":vision,"capture":capture,"retrieval":retrieval,"batch":batch,"docx":docx,
+    resource_plan=None
+    if (command in ("run","init","plan","preflight") and text_contract=="multilingual_v1"
+            and dep.getboolean("auto_tune",fallback=True)):
+        from adaptive_resources import configure
+        resource_plan=configure(batch,limits,source_config,cap=dep.getint("auto_worker_cap",fallback=32))
+    return {"resource_plan":resource_plan,"optional_enrichment":optional,"overlap_enrichment":overlap,"enable_embeddings":enable_embeddings,"enable_translation":enable_translation,"translation":translation,"visual_llm":vision,"capture":capture,"retrieval":retrieval,"batch":batch,"docx":docx,
             "evidence":evidence,"source":source,"receipts":receipts,"inventory":inventory,"source_config":source_config,
             "limits":limits,"relations":relations,
             "authorized_ocr":dep.getboolean("authorized_ocr"),
@@ -248,6 +253,7 @@ def plan(d):
             "native_open_grid_body_requested":d["capture"]["extraction"].get("native_open_grid_body",False),
             "native_table_prepass_qualified_runtime":__import__("native_table_prepass").qualified_runtime(),
             "retrieval_profile_hash":d["retrieval"]["_fingerprint"],
+            "resource_plan":d.get("resource_plan"),
             "workers_max":d["batch"]["workers"],
             "finish_documents_max":d["limits"].get("finish_workers",1),
             "finish_materialize_workers":d["limits"].get("finish_materialize_workers",1),
@@ -1577,4 +1583,12 @@ def _execute_command(parser,args,d):
 
 
 if __name__=="__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        # Only the managed ingestion supervisor interprets this exit class.
+        from ingestion_control import STOP_ENV,RETRYABLE,retryable_exception
+        if os.environ.get(STOP_ENV) and retryable_exception(exc):
+            logging.exception("Recoverable ingestion process failure; checkpoint resume eligible")
+            raise SystemExit(RETRYABLE) from exc
+        raise

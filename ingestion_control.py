@@ -22,6 +22,38 @@ CONTROL = LOGS / "start_ingest.control.lock"
 STATE = LOGS / "start_ingest.state"
 STOP_ENV = "CHUNK_VECTORS_INGEST_STOP_FILE"
 STOPPED = 75  # Deliberately distinguish a partial run from corpus completion.
+RETRYABLE = 76  # Explicitly classified transient process-level failure.
+
+
+def retryable_exception(exc):
+    from source_intake import SourceError
+    if isinstance(exc, SourceError):
+        return exc.code in ("SOURCE_ADMISSION_TIMEOUT", "SOURCE_TRANSIENT", "SOURCE_TEMP_STORAGE_PRESSURE")
+    try:
+        from psycopg2 import Error
+    except ImportError:
+        return False
+    return isinstance(exc, Error) and exc.pgcode in {
+        "08000", "08001", "08003", "08006", "08007", "57P01", "57P02", "57P03", "40001", "40P01"}
+
+
+def restart_settings():
+    attempts=int(os.environ.get("INGEST_RESTART_MAX_ATTEMPTS", "5"))
+    initial=int(os.environ.get("INGEST_RESTART_INITIAL_SECONDS", "60"))
+    maximum=int(os.environ.get("INGEST_RESTART_MAX_SECONDS", "900"))
+    if not 0<=attempts<=20 or not 0<=initial<=maximum<=86400:
+        raise ValueError("Invalid ingestion restart limits")
+    return attempts,initial,maximum
+
+
+def retry_wait(stop, delay):
+    deadline=time.monotonic()+delay
+    while not stop.exists():
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            return True
+        time.sleep(min(.2,remaining))
+    return False
 
 
 def stop_requested():
@@ -173,27 +205,51 @@ def worker(run, fd):
     mirror = True
     try:
         with (run / "console.log").open("ab", buffering=0) as log:
-            for args in (["init", "--apply"], ["run", "--apply", "--dispose-after-text", *extra]):
-                if stop.exists():
-                    rc = STOPPED
+            attempts,initial,maximum=restart_settings()
+            for attempt in range(attempts+1):
+                for args in (["init", "--apply"], ["run", "--apply", "--dispose-after-text", *extra]):
+                    if stop.exists():
+                        rc = STOPPED
+                        break
+                    rc = 1
+                    child = subprocess.Popen([sys.executable, "-u", "production.py", *args],
+                                             env=env, pass_fds=(fd,), stdin=subprocess.DEVNULL,
+                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                    with child.stdout:
+                        for line in child.stdout:
+                            log.write(line)
+                            if mirror:
+                                try:
+                                    sys.stdout.buffer.write(line)
+                                    sys.stdout.buffer.flush()
+                                except (BrokenPipeError, OSError):
+                                    mirror = False
+                    rc = child.wait()
+                    if rc < 0:
+                        rc = 128 - rc
+                    if rc:
+                        break
+                if stop.exists() or rc!=RETRYABLE or attempt==attempts:
                     break
-                rc = 1
-                child = subprocess.Popen([sys.executable, "-u", "production.py", *args],
-                                         env=env, pass_fds=(fd,), stdin=subprocess.DEVNULL,
-                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                with child.stdout:
-                    for line in child.stdout:
-                        log.write(line)
-                        if mirror:
-                            try:
-                                sys.stdout.buffer.write(line)
-                                sys.stdout.buffer.flush()
-                            except (BrokenPipeError, OSError):
-                                mirror = False
-                rc = child.wait()
-                if rc < 0:
-                    rc = 128 - rc
-                if rc:
+                # Do not start a second coordinator while an orphaned child
+                # from the previous attempt could still own work.
+                deadline=time.monotonic()+10
+                while set(members(os.getpid()))-{os.getpid()} and time.monotonic()<deadline:
+                    time.sleep(.2)
+                if set(members(os.getpid()))-{os.getpid()}:
+                    log.write(b"Automatic restart refused: previous child processes remain\n")
+                    rc=1
+                    break
+                delay=min(maximum,initial*2**attempt)
+                message=f"Recoverable exit {rc}; restart {attempt+1}/{attempts} in {delay}s from existing checkpoints\n"
+                log.write(message.encode())
+                if mirror:
+                    try:
+                        sys.stdout.write(message);sys.stdout.flush()
+                    except (BrokenPipeError,OSError):
+                        mirror=False
+                if not retry_wait(stop,delay):
+                    rc=STOPPED
                     break
         if stop.exists() and rc == 0:
             rc = STOPPED

@@ -6,6 +6,7 @@ Use systemd CPUQuota/MemoryHigh/MemoryMax for the independent OS safety boundary
 """
 from __future__ import annotations
 import sys
+import logging
 import time
 from pathlib import Path
 
@@ -21,8 +22,10 @@ _LIMITS={"initial_workers":(1,32),"poll_seconds":(1,60),"recovery_seconds":(1,36
 
 
 def settings(value,workers):
-    if not isinstance(value,dict) or set(value)!=_FIELDS:
+    if not isinstance(value,dict) or not _FIELDS<=set(value) or set(value)-_FIELDS-{"auto_capacity"}:
         raise ValueError("Expected complete Linux resource guard profile")
+    if "auto_capacity" in value and type(value["auto_capacity"]) is not bool:
+        raise ValueError("Invalid auto_capacity flag")
     for k,(lo,hi) in _LIMITS.items():
         if type(value[k]) is not int or not lo<=value[k]<=hi:
             raise ValueError("Invalid resource guard "+k)
@@ -79,6 +82,10 @@ class ResourceGuard:
     def __init__(self,config,workers,*,metrics=None,clock=time.monotonic):
         self.cfg=settings(config,workers)
         self.workers=workers
+        self.auto=self.cfg.get("auto_capacity",False)
+        if metrics is None and self.auto:
+            from adaptive_resources import CapacityMetrics
+            metrics=CapacityMetrics()
         self.metrics=metrics if metrics is not None else LinuxMetrics()
         self.clock=clock
         self.limit=self.cfg["initial_workers"]
@@ -90,6 +97,7 @@ class ResourceGuard:
         self.reductions=0
         self.pauses=0
         self.increases=0
+        self.last_measurement={}
 
     def poll(self):
         now=self.clock()
@@ -99,11 +107,15 @@ class ResourceGuard:
         busy,available,group=self.metrics()
         self.samples+=1
         c=self.cfg
-        stop=(available<=c["host_stop_available_gib"]*_GIB
-              or group is not None and group>=c["group_stop_gib"]*_GIB)
-        recover=(available>=c["host_resume_available_gib"]*_GIB
-                 and (group is None or group<=c["group_resume_gib"]*_GIB)
+        old_limit=self.limit
+        old_reason=self.last_reason
+        stop_bytes,resume_bytes=(self.metrics.thresholds() if self.auto else
+                                (c["host_stop_available_gib"]*_GIB,c["host_resume_available_gib"]*_GIB))
+        stop=(available<=stop_bytes or group is not None and group>=c["group_stop_gib"]*_GIB)
+        recover=(available>=resume_bytes and (group is None or group<=c["group_resume_gib"]*_GIB)
                  and busy is not None and busy<=c["cpu_recover_percent"])
+        self.last_measurement={**getattr(self.metrics,"last",{}),"available_bytes":available,"group_bytes":group,
+                               "stop_available_bytes":stop_bytes,"resume_available_bytes":resume_bytes,"cpu_busy_percent":busy}
         if stop:
             if not self.paused:
                 self.pauses+=1
@@ -123,6 +135,12 @@ class ResourceGuard:
                     self.healthy_since=now
                     self.increases+=1
                     self.last_reason="RECOVERED"
+        elif self.auto and available<resume_bytes:
+            old=self.limit
+            self.limit=max(1,self.limit-1)
+            self.reductions+=int(self.limit<old)
+            self.healthy_since=None
+            self.last_reason="MEMORY_HEADROOM"
         elif busy is not None and busy>=c["cpu_high_percent"]:
             old=self.limit
             self.limit=max(1,self.limit-1)
@@ -140,10 +158,14 @@ class ResourceGuard:
                 self.last_reason="HEALTHY"
         else:
             self.healthy_since=None
+        if self.auto and (self.samples==1 or self.limit!=old_limit or self.last_reason!=old_reason):
+            logging.getLogger(__name__).info("adaptive admission limit=%s/%s reason=%s metrics=%s",
+                self.limit,self.workers,self.last_reason,self.last_measurement)
         return self.limit
 
     def report(self):
         return {"samples":self.samples,"cpu_reductions":self.reductions,
                 "memory_pauses":self.pauses,"admission_increases":self.increases,
                 "last_limit":self.limit,"last_reason":self.last_reason,
-                "cgroup_metric_available":bool(getattr(self.metrics,"group",None))}
+                "cgroup_metric_available":bool(getattr(self.metrics,"group",None)),
+                "last_measurement":self.last_measurement}
