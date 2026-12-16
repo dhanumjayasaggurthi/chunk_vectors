@@ -1,0 +1,76 @@
+name: Pinned original regulatory PDF native qualification
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/pinned-public-large-qualification.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  whole-original:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: fda_faers_hcq_8732
+            url: https://www.accessdata.fda.gov/drugsatfda_docs/nda/2020/FAERS%20Detailed%20HCQ%20100120%206953.pdf
+            sha256: 6e13a22fe710f9b906e3f059fc2edb08016a3690fea0602e2ce8db14a0f88dec
+            pages: 8732
+            bytes: 39294976
+          - case: cfr_title21_volume8_1171
+            url: https://www.govinfo.gov/content/pkg/CFR-2025-title21-vol8/pdf/CFR-2025-title21-vol8.pdf
+            sha256: 617775273dda0dfd951a920d3b073a0b11517ffeab23990f0831711d747ab7f4
+            pages: 1171
+            bytes: 7580421
+    env:
+      ORIGINAL_URL: ${{ matrix.url }}
+      ORIGINAL_SHA256: ${{ matrix.sha256 }}
+      ORIGINAL_PAGES: ${{ matrix.pages }}
+      ORIGINAL_BYTES: ${{ matrix.bytes }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install "PyMuPDF==1.28.2" pdfplumber pillow requests
+      - run: cp config.ini.example config.ini
+      - name: Acquire and verify original PDF
+        shell: bash
+        run: |
+          curl --fail --location --max-time 180 --max-filesize 268435456 "$ORIGINAL_URL" -o "$RUNNER_TEMP/original.pdf"
+          printf '%s  %s\n' "$ORIGINAL_SHA256" "$RUNNER_TEMP/original.pdf" | sha256sum --check
+          python - <<'PY'
+          import fitz, json, os
+          from pathlib import Path
+          path = Path(os.environ["RUNNER_TEMP"]) / "original.pdf"
+          with fitz.open(path) as doc:
+              assert doc.is_pdf and not doc.is_encrypted
+              assert doc.page_count == int(os.environ["ORIGINAL_PAGES"])
+              assert path.stat().st_size == int(os.environ["ORIGINAL_BYTES"])
+              manifest = {"url": os.environ["ORIGINAL_URL"], "sha256": os.environ["ORIGINAL_SHA256"],
+                          "pages": doc.page_count, "bytes": path.stat().st_size, "renderer": fitz.VersionBind,
+                          "revision": os.environ["GITHUB_SHA"]}
+          Path("public-original-manifest.json").write_text(json.dumps(manifest, indent=2))
+          PY
+      - name: Native extraction and table diagnostics (all physical pages)
+        timeout-minutes: 165
+        shell: bash
+        run: |
+          set -o pipefail
+          python tests/online_public_regulatory_benchmark.py --documents 1 --min-pages 1 --max-pages 0 --workers 1 --process-pool --production-tables --max-download-mb 256 --local-pdf "$RUNNER_TEMP/original.pdf" --report public-native-report.json 2>&1 | tee public-native.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pinned-native-${{ matrix.case }}-${{ github.run_id }}
+          path: |
+            public-original-manifest.json
+            public-native-report.json
+            public-native-report.json.progress.jsonl
+            public-native.log
+          if-no-files-found: warn
+          retention-days: 14

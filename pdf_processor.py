@@ -456,23 +456,41 @@ def _form_widget_elements(page):
         normal = (widget.button_states() or {}).get("normal") or []
         on_states = [v for v in normal if isinstance(v, str) and v != "Off"]
         value = widget.field_value
+        value_type, value_raw = page.parent.xref_get_key(widget.xref, "V")
+        parent_type, _ = page.parent.xref_get_key(widget.xref, "Parent")
         state = "UNRESOLVED"
+        state_basis = "unresolved"
         if len(on_states) == 1 and "Off" in normal and isinstance(value, str):
             on = on_states[0]
             if appearance == on and value == on:
                 state = "CHECKED"
+                state_basis = "field_value_and_appearance"
             elif appearance == "Off" and (
                 value == "Off" or
                 (kind == fitz.PDF_WIDGET_TYPE_RADIOBUTTON and value and value != on)
             ):
                 state = "UNCHECKED"
+                state_basis = "field_value_and_appearance"
+            elif (kind == fitz.PDF_WIDGET_TYPE_CHECKBOX and appearance == "Off"
+                  and value == "" and value_type == "name" and value_raw == "/"
+                  and parent_type == "null"):
+                # Real standalone CIOMS widgets explicitly select their valid
+                # Off normal appearance but store the empty PDF name as /V.
+                # This records the visible mark, not an asserted clinical answer.
+                # Do not generalize to absent/conflicting/inherited values.
+                state = "UNCHECKED"
+                state_basis = "off_appearance_explicit_empty_value"
         payload = {
             "type": "checkbox" if kind == fitz.PDF_WIDGET_TYPE_CHECKBOX else "radio_button",
             "state": state,
+            "state_basis": state_basis,
             "field_name": widget.field_name,
             "field_label": widget.field_label,
             "recorded_field_value": value,
             "appearance_state": appearance,
+            "normal_appearance_states": normal,
+            "direct_value_type": value_type,
+            "direct_value_raw": value_raw,
             "source_xref": widget.xref,
         }
         result.append(PageElement(
@@ -1399,3 +1417,4 @@ def process_pdf(
             page_count=0,
             error=str(e),
         )
+

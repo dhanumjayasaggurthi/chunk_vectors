@@ -165,6 +165,11 @@ def validate_recovery(file_path: str, pages: list[int], *, capture_form_widgets=
                             page.elements,page.staged_table_results,strict=True)
                     except (ValueError,RuntimeError) as exc:
                         error=str(exc)
+                widget_states = {}
+                for element in page.elements:
+                    if element.semantic_role == "form_widget":
+                        state = json.loads(element.text.removeprefix("PDF form widget "))["state"]
+                        widget_states[state] = widget_states.get(state, 0) + 1
                 results.append({
                     "page":number,"status":"FAILED" if error else "SUCCESS",
                     "error":error,
@@ -172,6 +177,7 @@ def validate_recovery(file_path: str, pages: list[int], *, capture_form_widgets=
                                        if e.element_type==ElementType.TEXT),
                     "structured_tables":sum(e.source_table is not None for e in page.elements),
                     "form_widgets":sum(e.semantic_role=="form_widget" for e in page.elements),
+                    "form_widget_states":widget_states,
                     "unresolved_form_widgets":sum(e.semantic_role=="form_widget" and e.confidence==0.0
                                                   for e in page.elements),
                     "deferred_candidates":[e.unresolved_region["candidate_index"]
@@ -222,3 +228,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

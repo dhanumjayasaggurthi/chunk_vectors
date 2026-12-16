@@ -138,7 +138,7 @@ def extraction_fingerprint(profile) -> str:
     if cfg["native_open_grid_body"]:
         semantic["native_open_grid_body_version"]=1
     if cfg["capture_form_widgets"]:
-        semantic["form_widget_projection_version"]=1
+        semantic["form_widget_projection_version"]=2
     # Deferred visual preservation changes page content; version it independently.
     if cfg["empty_table_policy"]!="fail":
         semantic["empty_table_policy"]=cfg["empty_table_policy"]
@@ -1138,3 +1138,4 @@ def main(argv=None):
 
 if __name__=="__main__":
     raise SystemExit(main())
+

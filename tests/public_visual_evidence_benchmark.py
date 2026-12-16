@@ -127,10 +127,15 @@ def check(spec, config, *, local_pdf=None, source_sha256=None):
             from diagnose_pdf_tables import validate_recovery
             tick=time.monotonic()
             checked=validate_recovery(str(source),list(range(first,last+1)),capture_form_widgets=True)
+            widget_states = {}
+            for row in checked:
+                for state, count_in_row in row["form_widget_states"].items():
+                    widget_states[state] = widget_states.get(state, 0) + count_in_row
             native_validation={"pages":len(checked),
                                "successful":sum(x["status"]=="SUCCESS" for x in checked),
                                "structured_tables":sum(x["structured_tables"] for x in checked),
                                "form_widgets":sum(x["form_widgets"] for x in checked),
+                               "form_widget_states":widget_states,
                                "unresolved_form_widgets":sum(x["unresolved_form_widgets"] for x in checked),
                                "deferred_regions":sum(len(x["deferred_candidates"]) for x in checked),
                                "elapsed_seconds":round(time.monotonic()-tick,3),
@@ -144,6 +149,15 @@ def check(spec, config, *, local_pdf=None, source_sha256=None):
                 print("PUBLIC_NATIVE_FAILURE_DIAGNOSTICS="+json.dumps(
                     {"source":name,"candidates":diagnose(str(source),numbers)}),flush=True)
             assert native_validation["successful"]==last-first+1, native_validation
+            # Independently inspected blank CIOMS template, one immutable
+            # source version. Do not let a changed download silently replace
+            # the real-source checkbox regression.
+            if name == "cioms_suspect_reaction":
+                assert source_hash == "e6f6bad7ad09225e30d8b0e4dec1f033732260db0464439ff94d0e17e8a805dc", "CIOMS source changed; re-adjudicate widget truth"
+                assert first == last == count == 1, "Unexpected CIOMS page range"
+                assert native_validation["form_widgets"] == 15, native_validation
+                assert native_validation["unresolved_form_widgets"] == 0, native_validation
+                assert native_validation["form_widget_states"] == {"UNCHECKED": 15}, native_validation
         kw = dict(settings=config["visual_evidence"], policy_id="public-benchmark", authorized_page_derivatives=True)
         # Exercise the exact native-worker open-handle path on complete public
         # documents, comparing with independently scheduled parallel capture.
@@ -651,3 +665,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
