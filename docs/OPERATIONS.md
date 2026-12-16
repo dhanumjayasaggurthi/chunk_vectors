@@ -177,6 +177,8 @@ Use bound parameters for the final query. Show one approved native document, one
 
 ## Qualification
 
+Follow [production regulatory fidelity and release qualification](PRODUCTION_QUALIFICATION.md) for semantic, full-document and scale acceptance gates, including crop recovery. See [confirmed GCP quotas](GCP_QUOTAS.md) before changing approved capacity allocations.
+
 ```bash
 python -m unittest discover -s tests -p test_release_hardening.py -v
 python -m unittest discover -s tests -p test_source_intake.py -v

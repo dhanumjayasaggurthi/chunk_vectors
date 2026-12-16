@@ -169,8 +169,23 @@ class DeferredOcrUnitTests(unittest.TestCase):
             self.assertEqual(actual,expected)
             self.assertEqual(meta["pixel_bbox"],expected_meta["pixel_bbox"])
             self.assertEqual(meta["requested_bbox_pt"],requested)
-            for bbox in ([7.8,-0.01,604.2,792],[7.8,0,613,792],
-                         [-0.01,0,604.2,792],[7.8,0,604.2,793]):
+            # At 300 DPI, 0.24 pt is one rendered pixel. Verify that
+            # the crop is byte-identical to its visible page intersection
+            # and that the original requested geometry is retained.
+            for requested, visible in (
+                ([-0.24,0,604.2,792],[0,0,604.2,792]),
+                ([7.8,-0.24,604.2,792],[7.8,0,604.2,792]),
+                ([7.8,0,612.24,792],[7.8,0,612,792]),
+                ([7.8,0,604.2,792.24],[7.8,0,604.2,792]),
+                ([-0.24,-0.24,612.24,792.24],[0,0,612,792]),
+            ):
+                actual, meta = read_region(root/"retained",cid,1,requested,settings=visual)
+                expected, expected_meta = read_region(root/"retained",cid,1,visible,settings=visual)
+                self.assertEqual(actual,expected)
+                self.assertEqual(meta["pixel_bbox"],expected_meta["pixel_bbox"])
+                self.assertEqual(meta["requested_bbox_pt"],requested)
+            for bbox in ([7.8,-0.25,604.2,792],[7.8,0,613,792],
+                         [-0.25,0,604.2,792],[7.8,0,604.2,793]):
                 with self.assertRaisesRegex(ValueError,"outside retained page"):
                     read_region(root/"retained",cid,1,bbox,settings=visual)
 
@@ -631,7 +646,7 @@ class DeferredOcrPostgresTests(unittest.TestCase):
                             ("crop-recover",[7.8,-0.00006103515625,604.2,792],"FAILED_TERMINAL",reason),
                             ("crop-unrelated",[20,20,50,50],"FAILED_TERMINAL","Unrelated"),
                             ("crop-success",[20,20,50,50],"TEXT_READY",None),
-                            ("crop-bad",[7.8,-0.01,604.2,792],"FAILED_TERMINAL",reason),
+                            ("crop-bad",[7.8,-0.25,604.2,792],"FAILED_TERMINAL",reason),
                         ):
                             cur.execute(f"""INSERT INTO {self.n['ocr']} (
                                 asset_id,doc_id,source_hash,extraction_hash,ocr_hash,page_number,

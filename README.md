@@ -4,7 +4,7 @@ One configuration-driven Python pipeline for PDF/DOCX ingestion and existing Pos
 
 **Start here:** this README is the deployment entry point. [Architecture and retrieval contract](docs/ARCHITECTURE.md) is the team handoff. [Operations and recovery](docs/OPERATIONS.md) covers troubleshooting, retention, monitoring and qualification.
 
-> Release status: implementation candidate under live deployment validation. A full 50-document public regulatory benchmark, five distinct 3,000+ page PDFs, and semantic accuracy/throughput qualification have not been demonstrated for this revision. Successful publication is a mechanical check, not scientific validation.
+> Production use does not establish semantic accuracy or throughput qualification for every document class. Successful publication is a mechanical check, not scientific validation. See [production fidelity and release qualification](docs/PRODUCTION_QUALIFICATION.md) and [confirmed GCP project quotas](docs/GCP_QUOTAS.md) before changing extraction semantics or provider allocations.
 
 ## 1. Install and configure once
 
