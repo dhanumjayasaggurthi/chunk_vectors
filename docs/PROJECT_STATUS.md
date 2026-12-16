@@ -5,6 +5,50 @@
 
 This document is the resumption entry point for future sessions. It is a dated snapshot of evidence, not a substitute for checking the live PR and current code. For design/contracts read [ARCHITECTURE.md](ARCHITECTURE.md); for commands and recovery read [OPERATIONS.md](OPERATIONS.md); for fidelity/release criteria read [PRODUCTION_QUALIFICATION.md](PRODUCTION_QUALIFICATION.md); for operator-observed quota ceilings read [GCP_QUOTAS.md](GCP_QUOTAS.md). Update this checkpoint at the end of each work session.
 
+## Latest checkpoint — independently measured structured-cell coverage (2026-12-16)
+
+This checkpoint supersedes earlier status for the same items. Reviewed exact candidate head `370d3e2df7d2d902029de64866df1173fcda2263`.
+
+### CI results for that revision (not for the next commit)
+
+- [Ingestion CI 49842640569](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49842640569): SUCCESS; Linux and Windows 3.11/3.13 and PostgreSQL integration all passed.
+- [Rich document CI 49842640565](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49842640565): FAILURE; public FDA form HTTP 404 [job 153580201266](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49842640565/job/153580201266) and English EMA document HTTP 429 [job 153580108911](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49842640565/job/153580108911). Other executed jobs passed; standalone synthetic stress skipped. [CIOMS real-source regression](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49842640565/job/153580201231) verified pinned source and 15 UNCHECKED, zero unresolved.
+- [Pinned original CI 49842640765](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49842640765): FAILURE overall; the [CFR job](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49842640765/job/153580109225) succeeded with full 1,171/1,171 native pages, 0 page errors, 22 structured fragments, 75 source table rows, 92.965 s native wall time, 12.596 native success pages/s, worker peak RSS 377,976 KiB. The [HCQ job](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49842640765/job/153580109188) failed at acquisition (curl HTTP 404); no extraction was attempted. Not an algorithm failure, and not a large-source qualification pass.
+
+### Independent annotated source-region and button-state diagnostics
+
+Evidence: [public_region_audit_evidence_2026-12-16.json](public_region_audit_evidence_2026-12-16.json). Local checksum-pinned official originals, Python 3.12.16 / PyMuPDF 1.28.2. Test-only utilities and explicit annotations on current branch; no production extraction/fingerprint/schema changes. 
+
+The CFR detector relies on closed ruled cells. The independently observed table on physical pages 415–417 has two internal column separators, open outer edges, intermittent horizontal rules, and wrapped/section-label rows. Page 415 has no detected grid. Pages 416/417 each have a detected **two-row, one-column fragment**, not the full three-column table. The previous aggregate table counts do not represent complete tables.
+
+| Physical page | Source nonspace glyph centers within annotated table | Unique structured-cell coverage | Uncovered by structured cells |
+|---|---:|---:|---:|
+| 415 | 282 | 0 | 282 |
+| 416 | 7,652 | 1,624 | 6,028 |
+| 417 | 7,982 | 933 | 7,049 |
+| Total | 15,916 | 2,557 (16.1%) | 13,359 |
+
+Zero multiply covered glyph centers in these regions. Source glyph center membership is necessary, not sufficient to establish correct cell text, logical rows, or loss from raw native text/retrieval. All three native page statuses were mechanically successful. The independent annotation for page 415 has two physical body rows, three columns, and expected source strings; the test-only explicit-cell extraction exactly matched both rows, including dot leaders. This is an oracle for a future detector, **not automatic table recovery or semantic certification**.
+
+New `tests/public_table_region_audit.py` validates source hash/page count, measures original glyph-center coverage by actual structured source cell geometry, and verifies annotated physical cell text. `tests/cfr_table_region_annotation.json` is the pinned real-source fixture. `--require-complete` intentionally returns exit 1 for this observed gap and writes report first. Pinned CI has a separately named CFR coverage gate after native extraction and uploads both reports even on failure. A negative geometry gate must not be hidden by native page-success metrics. Do not promote the manually annotated physical grid into production table semantics. Next detector work must use original source evidence to preserve open-sided columns, section/merged row spans and cross-page continuity, reject boundary conflicts, and independently compare membership, text, logical rows and chunks. No unapproved default changes.
+
+FDA MedWatch: 131 checkbox crops rendered side-by-side at 5x appeared blank on independent visual review; all 131 actual crops are pixel-identical with annotations on/off. All 131 explicitly select Off, have missing normal Off, and have down Off. Raw effective value ancestry audit: 54 direct `/V /Off`, 77 empty-string ancestor values (the direct /V keys on those widgets are absent); all 131 still project UNRESOLVED. Neither visual blank nor parent empty string implies a clinical negative answer. Do not invent normal Off appearances. New `tests/public_form_widget_audit.py` verifies source SHA, counts direct/ancestor value categories with bounded traversal, and compares annotation-on/off crop pixels without inference. This establishes visual template ground truth separately from valid field-state interpretation; opt-in remains disabled.
+
+### Large original native checks and observability
+
+The already verified 8,732-page HCQ original is locally accessible. On the exact original, strict native extraction and source-table injection succeeded on individually selected pages 1, 2, 100, 1,000 and 8,732 (2, 2, 4, 3, 4 structured fragments respectively), not a full extraction. Streaming prefix test using the real iterator emitted complete first 24 native pages (first 8 at 16.21 s, 16 at 17.33 s, 24 at 18.28 s, including original parse/open; prefix timing excludes table injection). The old full native attempt had not emitted a final report at last observation; do not claim completion or depend on local process persistence. Benchmark worker progress now uses flushed bounded JSON stdout every 500 attempted pages, including input hash and errors-so-far; avoids relying on inherited multiprocessing logging. Attempted-page progress is not a completion claim. Full original run is still required with a complete validated report. Approved offline original can be supplied to the existing local PDF runner where CI cannot acquire it.
+
+24 focused local tests passed (four new audit tests plus 20 existing OCR/local-replay tests). Actual table-coverage gate intentionally failed (exit 1); actual FDA audit succeeded as diagnostics while projected state remains unresolved. No production state or change to active semantics. Latest follow-up's CI must be checked against actual new commit SHA.
+
+Reproduce from repository root with pinned requirements and verified original paths:
+```bash
+python tests/public_table_region_audit.py --pdf /approved/public/cfr21v8.pdf --annotation tests/cfr_table_region_annotation.json --report cfr-table-coverage.json --require-complete
+python tests/public_form_widget_audit.py --pdf /approved/public/fda3500a.pdf --source-sha256 d9f3e6b6b9fcd5c8d38fda4989c50e73ce77e15ef657476a5e04a968dc2bd382 --report fda-widget-audit.json
+python -m unittest discover -s tests -p test_public_region_audits.py -v
+```
+
+**Resume next:** implement and test bounded open-sided grid recovery against the pinned annotation under an explicit opt-in; verify no regression on closed/nested tables or column spans and correct logical rows/chunks before claiming production fidelity. Verify full HCQ native result in an authorized environment with the pinned original. Maintain source identity and separate observed visual blankness from field and clinical semantics. Current production incident, semantic/translation/retrieval validation, production-equivalent throughput and owner acceptance remain outstanding. **NO-GO**. No production deployment, DDL, quota, active profile, publication changes or merges.
+
 ## Latest checkpoint — public originals acquired and real-source regressions (2026-12-16)
 
 This section supersedes the older snapshot below where outcomes differ. Base checkout for the local follow-up: `db47aa92094ae30bbae92f225c1b55161a296f8b`. Its [ingestion CI 49840585377](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49840585377) completed SUCCESS (all four Linux/Windows unit jobs and PostgreSQL integration). Its [rich-document CI 49840585482](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49840585482) completed FAILURE: current FDA form [404](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49840585482/job/153573231389) and EMA French [429](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49840585482/job/153572819077); other executed jobs succeeded including the new local-PDF unit tests. Standalone synthetic stress skipped. These are the base commit's results, not the new follow-up commit's CI.

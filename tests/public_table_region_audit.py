@@ -1,0 +1,144 @@
+"""Read-only source-region fidelity audit; intentionally not a table detector.
+
+The independent annotation names the original hash and physical page geometry.
+Count source glyph centers covered by actual persisted-grid cell geometry, not
+merely a table bbox or page success. Explicit row/column annotations can verify
+physical cell text without asserting logical row reconstruction.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+def contains(box, x, y):
+    return box[0] <= x < box[2] and box[1] <= y < box[3]
+
+
+def audited_glyphs(chars, region, cell_boxes):
+    counts = {"source_nonspace_glyphs": 0, "covered_once": 0,
+              "uncovered": 0, "multiply_covered": 0}
+    for char in chars:
+        if not char["text"].strip():
+            continue
+        x = (char["x0"] + char["x1"]) / 2
+        y = (char["top"] + char["bottom"]) / 2
+        if not contains(region, x, y):
+            continue
+        counts["source_nonspace_glyphs"] += 1
+        hits = sum(contains(box, x, y) for box in cell_boxes)
+        counts["covered_once" if hits == 1 else
+               "uncovered" if hits == 0 else "multiply_covered"] += 1
+    counts["all_glyph_centers_uniquely_covered"] = (
+        counts["source_nonspace_glyphs"] > 0 and counts["uncovered"] == 0
+        and counts["multiply_covered"] == 0)
+    return counts
+
+
+def physical_cells(chars, xs, ys):
+    """Extract explicitly annotated physical cells, not inferred logical rows."""
+    from pdfplumber.utils import extract_text
+    if len(xs) < 2 or len(ys) < 2 or any(
+            not math.isfinite(v) for v in [*xs, *ys]) or any(
+            b <= a for axis in (xs, ys) for a, b in zip(axis, axis[1:])):
+        raise ValueError("Invalid annotation boundaries")
+    cells = []
+    for y0, y1 in zip(ys, ys[1:]):
+        row = []
+        for x0, x1 in zip(xs, xs[1:]):
+            selected = [ch for ch in chars
+                        if contains((x0, y0, x1, y1),
+                                    (ch["x0"] + ch["x1"]) / 2,
+                                    (ch["top"] + ch["bottom"]) / 2)]
+            row.append(extract_text(selected) if selected else "")
+        cells.append(row)
+    return cells
+
+
+def audit(path, annotation):
+    import fitz
+    import pdfplumber
+    from pdf_processor import PDFProcessor
+    from table_extractor import inject_table_text_into_elements
+
+    with open(path, "rb") as f:
+        actual = hashlib.file_digest(f, "sha256").hexdigest()
+    if actual != annotation["source_sha256"]:
+        raise ValueError("Source SHA-256 mismatch; annotation is not transferable")
+    proc = PDFProcessor(str(path), "public-region-audit", Path(path).name,
+                        strict=True, capture_rich_text=True, capture_table_structure=True,
+                        preserve_uninterpreted_visuals=True, empty_table_policy="preserve_defer")
+    results = []
+    with fitz.open(path) as source, pdfplumber.open(path) as plumber:
+        if source.page_count != annotation["source_pages"]:
+            raise ValueError("Original page count mismatch")
+        for entry in annotation["regions"]:
+            number = entry["physical_page"]
+            if type(number) is not int or not 1 <= number <= source.page_count:
+                raise ValueError("Physical page outside source")
+            box = entry["bbox"]
+            page = plumber.pages[number - 1]
+            try:
+                if (len(box) != 4 or not all(math.isfinite(v) for v in box)
+                        or not 0 <= box[0] < box[2] <= page.width
+                        or not 0 <= box[1] < box[3] <= page.height
+                        or source[number - 1].rotation
+                        or any(abs(a-b) > .1 for a,b in zip(source[number - 1].rect, page.bbox))):
+                    raise ValueError("Annotation not aligned with native page")
+                native = proc._process_page(source, number - 1, plumb_page=page)
+                if native.error:
+                    raise RuntimeError(native.error)
+                if native.has_tables:
+                    inject_table_text_into_elements(native.elements, native.staged_table_results, strict=True)
+                grids = [el.source_table for el in native.elements if el.source_table is not None]
+                boxes = [cell for grid in grids for row in grid["cell_bboxes"]
+                         for cell in row if cell is not None]
+                metrics = audited_glyphs(page.chars, box, boxes)
+                result = {"physical_page": number, "annotated_bbox": box,
+                          "native_page_success": True,
+                          "detected_grids": [{"rows": g["row_count"], "columns": g["max_columns"]}
+                                             for g in grids], **metrics}
+                if "physical_cell_annotation" in entry:
+                    fixture = entry["physical_cell_annotation"]
+                    actual_cells = physical_cells(page.chars, fixture["xs"], fixture["ys"])
+                    result["annotated_physical_cells"] = actual_cells
+                    result["annotated_cells_match"] = actual_cells == fixture["expected"]
+                    if not result["annotated_cells_match"]:
+                        raise ValueError("Independent physical-cell annotation mismatch")
+                results.append(result)
+            finally:
+                page.close()
+    return {"source_sha256": actual, "source_pages": annotation["source_pages"],
+            "renderer": fitz.VersionBind, "regions": results,
+            "geometry_coverage_gate_met": bool(results) and all(
+                r["all_glyph_centers_uniquely_covered"] for r in results),
+            "logical_row_semantics_verified": False,
+            "source_to_chunk_verified": False,
+            "scope": "Annotated original glyph-center coverage by structured source cells only. "
+                     "Unique coverage is necessary, not sufficient for correct text or logical rows."}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pdf", required=True, type=Path)
+    parser.add_argument("--annotation", required=True, type=Path)
+    parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument("--require-complete", action="store_true",
+                        help="Fail the geometry coverage gate if any annotated glyph is missed or duplicated")
+    args = parser.parse_args()
+    if args.report.resolve() in {args.pdf.resolve(), args.annotation.resolve()}:
+        parser.error("Report cannot overwrite original or annotation")
+    result = audit(args.pdf, json.loads(args.annotation.read_text(encoding="utf-8")))
+    args.report.write_text(json.dumps(result, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
+    print(json.dumps(result, ensure_ascii=False))
+    return 1 if args.require_complete and not result["geometry_coverage_gate_met"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
