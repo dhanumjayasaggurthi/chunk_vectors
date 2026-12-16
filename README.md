@@ -2,7 +2,7 @@
 
 One configuration-driven Python pipeline for PDF/DOCX ingestion and existing PostgreSQL text-column embeddings. Sources: PostgreSQL inventory of S3 paths, direct S3 listing, or NAS. Destination: PostgreSQL + pgvector. No external queue or mandatory translation.
 
-**Start here:** this README is the deployment entry point. [Architecture and retrieval contract](docs/ARCHITECTURE.md) is the team handoff. [Operations and recovery](docs/OPERATIONS.md) covers troubleshooting, retention, monitoring and qualification.
+**Start here:** this README is the deployment entry point. For resuming engineering work across sessions, read [current qualification status and handoff](docs/PROJECT_STATUS.md) first on the active PR branch; verify its recorded revision against live CI. [Architecture and retrieval contract](docs/ARCHITECTURE.md) is the team handoff. [Operations and recovery](docs/OPERATIONS.md) covers troubleshooting, retention, monitoring and qualification.
 
 > Production use does not establish semantic accuracy or throughput qualification for every document class. Successful publication is a mechanical check, not scientific validation. See [production fidelity and release qualification](docs/PRODUCTION_QUALIFICATION.md) and [confirmed GCP project quotas](docs/GCP_QUOTAS.md) before changing extraction semantics or provider allocations.
 
