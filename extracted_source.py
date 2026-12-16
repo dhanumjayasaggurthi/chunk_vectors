@@ -274,11 +274,15 @@ def load_extracted_document(profile: dict, document_key):
                         raise ValueError("Invalid extracted language")
                     el.language = lang
                 if "semantic_role" in item:
-                    if item["semantic_role"] not in ("heading", ""):
+                    if item["semantic_role"] not in ("heading", "form_widget", ""):
                         raise ValueError("Unsupported semantic role")
                     level = item.get("heading_level", 0)
                     if type(level) is not int or not 0 <= level <= 6:
                         raise ValueError("Invalid heading level")
+                    if item["semantic_role"] == "form_widget" and (
+                        item["type"] != ElementType.TEXT.value or level != 0
+                    ):
+                        raise ValueError("Invalid form widget element role")
                     el.semantic_role = item["semantic_role"]
                     el.heading_level = level
                 if "ocr_regions" in item:

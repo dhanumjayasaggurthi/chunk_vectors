@@ -12,7 +12,7 @@
     },
     "applications": {
       "method": "regex",
-      "pattern": "(?m)^[ \\t]*(?:Application[ \\t]*:[ \\t]*)?(IND|NDA|BLA|sBLA|ANDA|sNDA|MAA|CTA)[ \\t]+(?:No\\.?[ \\t]*[:#]?[ \\t]*|Number[ \\t]*[:#]?[ \\t]*)?(\\d{5,8})(?=[ \\t]*(?:\\r?$|\\(|\\||;))",
+      "pattern": "(?m)(?:^[ \\t]*(?:Application(?:[ \\t]+(?:Number|No\\.?))?[ \\t]*[:#]?[ \\t]*|NDA[ \\t]+#[ \\t]+and[ \\t]+Supplement[ \\t]+#[ \\t]+)?|[,;][ \\t]*)(IND|NDA|BLA|sBLA|ANDA|sNDA|MAA|CTA)[ \\t]+(?:No\\.?[ \\t]*[:#]?[ \\t]*|Number[ \\t]*[:#]?[ \\t]*)?(\\d{5,8})(?=[ \\t]*(?:\\r?$|\\(|\\||;|,))",
       "enabled": true,
       "required": false,
       "match_policy": "all",
@@ -46,7 +46,7 @@
     },
     "applications": {
       "method": "regex",
-      "pattern": "(?m)^[ \\t]*(?:Application[ \\t]*:[ \\t]*)?(IND|NDA|BLA|sBLA|ANDA|sNDA|MAA|CTA)[ \\t]+(?:No\\.?[ \\t]*[:#]?[ \\t]*|Number[ \\t]*[:#]?[ \\t]*)?(\\d{5,8})(?=[ \\t]*(?:\\r?$|\\(|\\||;))",
+      "pattern": "(?m)(?:^[ \\t]*(?:Application(?:[ \\t]+(?:Number|No\\.?))?[ \\t]*[:#]?[ \\t]*|NDA[ \\t]+#[ \\t]+and[ \\t]+Supplement[ \\t]+#[ \\t]+)?|[,;][ \\t]*)(IND|NDA|BLA|sBLA|ANDA|sNDA|MAA|CTA)[ \\t]+(?:No\\.?[ \\t]*[:#]?[ \\t]*|Number[ \\t]*[:#]?[ \\t]*)?(\\d{5,8})(?=[ \\t]*(?:\\r?$|\\(|\\||;|,))",
       "enabled": true,
       "required": false,
       "match_policy": "all",

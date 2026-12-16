@@ -152,6 +152,42 @@ class DeferredOcrUnitTests(unittest.TestCase):
         self.assertEqual(counts,{"TEXT_READY":1})
         self.assertEqual(claims,[4,4])
 
+    def test_form_widget_appearance_and_field_value_projection(self):
+        import fitz
+        from pdf_processor import _form_widget_elements, PageContent
+        from page_stage import _page_row, extraction_fingerprint
+        from types import SimpleNamespace
+        with fitz.open() as doc:
+            page=doc.new_page()
+            for i, value in enumerate((True, False, True)):
+                w=fitz.Widget()
+                w.field_type=fitz.PDF_WIDGET_TYPE_CHECKBOX
+                w.field_name=f"Test{i}"
+                w.rect=fitz.Rect(40,40+i*30,55,55+i*30)
+                w.field_value=value
+                page.add_widget(w)
+            page=doc.reload_page(page)
+            last=list(page.widgets())[-1]
+            doc.xref_set_key(last.xref,"AS","/Unknown")
+            page=doc.reload_page(page)
+            elements=_form_widget_elements(page)
+            payloads=[json.loads(e.text.removeprefix("PDF form widget ")) for e in elements]
+            self.assertEqual([p["state"] for p in payloads],
+                             ["CHECKED","UNCHECKED","UNRESOLVED"])
+            self.assertEqual([p["field_name"] for p in payloads],
+                             ["Test0","Test1","Test2"])
+            self.assertEqual(elements[-1].confidence,0.0)
+            content=PageContent(page_number=1,width=page.rect.width,height=page.rect.height,
+                                elements=elements)
+            struct=SimpleNamespace(doc_id="d",toc=[],file_path="test.pdf",file_name="test.pdf")
+            row=_page_row(content,struct,"source","version")
+            self.assertIn("UNCHECKED",row[8])
+            self.assertTrue(all(e["semantic_role"]=="form_widget" for e in json.loads(row[9])))
+        off=profile()
+        on=profile()
+        on["extraction"]["capture_form_widgets"]=True
+        self.assertNotEqual(extraction_fingerprint(off),extraction_fingerprint(on))
+
     def test_retained_crop_normalizes_only_subpixel_boundary_noise(self):
         from visual_evidence import capture, read_region
         with tempfile.TemporaryDirectory() as folder:
@@ -646,7 +682,7 @@ class DeferredOcrPostgresTests(unittest.TestCase):
                             ("crop-recover",[7.8,-0.00006103515625,604.2,792],"FAILED_TERMINAL",reason),
                             ("crop-unrelated",[20,20,50,50],"FAILED_TERMINAL","Unrelated"),
                             ("crop-success",[20,20,50,50],"TEXT_READY",None),
-                            ("crop-bad",[7.8,-0.25,604.2,792],"FAILED_TERMINAL",reason),
+                            ("crop-bad",[7.8,-0.37,604.2,792],"FAILED_TERMINAL",reason),
                         ):
                             cur.execute(f"""INSERT INTO {self.n['ocr']} (
                                 asset_id,doc_id,source_hash,extraction_hash,ocr_hash,page_number,

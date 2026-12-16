@@ -90,6 +90,7 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
             "embedding.lease_seconds", "embedding.enqueue_page_size",
             "extraction.schema", "extraction.table", "extraction.retained_evidence",
             "extraction.native_table_prepass", "extraction.native_open_grid_body",
+            "extraction.capture_form_widgets",
             "output.schema", "output.table", "output.text_contract", "embedding.dimensions",
             "deferred_ocr.render_dpi", "deferred_ocr.retained_evidence",
             "extracted_content.schema", "extracted_content.table",
@@ -158,7 +159,7 @@ def validate_profile(profile: dict) -> None:
             "chart_descriptions_enabled", "table_summaries_enabled",
             "max_quota_wait_seconds", "ocr_enabled",
             "max_window_raster_bytes", "max_render_pixels",
-            "chart_workers", "capture_rich_text",
+            "chart_workers", "capture_rich_text", "capture_form_widgets",
             "publish_unreviewed_vector_regions", "approved_image_manifest",
             "capture_table_structure", "max_table_source_json_bytes",
             "visual_processing", "max_visual_regions_per_page",
@@ -302,7 +303,7 @@ def validate_profile(profile: dict) -> None:
                 r"[a-z_][a-z0-9_]{0,45}",value,re.I,
             ):
                 raise ValueError("extraction." + required + " requires a safe table identifier")
-        for field in ("enabled", "ocr_enabled", "capture_rich_text",
+        for field in ("enabled", "ocr_enabled", "capture_rich_text", "capture_form_widgets",
                       "capture_table_structure",
                       "publish_unreviewed_vector_regions", "chart_descriptions_enabled",
                       "table_summaries_enabled"):

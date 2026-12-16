@@ -100,10 +100,12 @@ def check(spec, config):
             # injection on every selected physical page of the actual PDF.
             from diagnose_pdf_tables import validate_recovery
             tick=time.monotonic()
-            checked=validate_recovery(str(source),list(range(first,last+1)))
+            checked=validate_recovery(str(source),list(range(first,last+1)),capture_form_widgets=True)
             native_validation={"pages":len(checked),
                                "successful":sum(x["status"]=="SUCCESS" for x in checked),
                                "structured_tables":sum(x["structured_tables"] for x in checked),
+                               "form_widgets":sum(x["form_widgets"] for x in checked),
+                               "unresolved_form_widgets":sum(x["unresolved_form_widgets"] for x in checked),
                                "deferred_regions":sum(len(x["deferred_candidates"]) for x in checked),
                                "elapsed_seconds":round(time.monotonic()-tick,3),
                                "failures":[{"page":x["page"],"error":x["error"]}

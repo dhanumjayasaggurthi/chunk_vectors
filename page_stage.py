@@ -66,6 +66,7 @@ def settings(profile):
         "max_render_pixels":50_000_000,
         "ocr_enabled":True,
         "capture_rich_text":False,
+        "capture_form_widgets":False,
         "publish_unreviewed_vector_regions":False,
         "approved_image_manifest":"",
         "capture_table_structure":False,
@@ -81,7 +82,7 @@ def settings(profile):
         "retained_evidence":None,
     }
     result.update(opts)
-    for flag in ("native_table_prepass","native_open_grid_body"):
+    for flag in ("native_table_prepass","native_open_grid_body","capture_form_widgets"):
         if type(result[flag]) is not bool:
             raise ValueError(flag+" must be boolean")
     if (result["native_table_prepass"] or result["native_open_grid_body"]) and (
@@ -136,6 +137,8 @@ def extraction_fingerprint(profile) -> str:
         semantic["native_table_prepass_version"]=1
     if cfg["native_open_grid_body"]:
         semantic["native_open_grid_body_version"]=1
+    if cfg["capture_form_widgets"]:
+        semantic["form_widget_projection_version"]=1
     # Deferred visual preservation changes page content; version it independently.
     if cfg["empty_table_policy"]!="fail":
         semantic["empty_table_policy"]=cfg["empty_table_policy"]
@@ -404,6 +407,9 @@ def _page_row(page, struct, source, extraction_hash, *, forbid_vector_preview=Fa
             if getattr(element,"semantic_role",""):
                 entry["semantic_role"]=element.semantic_role
                 entry["heading_level"]=element.heading_level
+        if getattr(element, "semantic_role", "") == "form_widget":
+            entry["semantic_role"]="form_widget"
+            entry["heading_level"]=0
         if getattr(element, "language", ""):
             entry["language"]=element.language
         if getattr(element,"ocr_regions",None):
@@ -802,6 +808,7 @@ def stage_one(
             str(path),doc_id,path.name,strict=True,
             max_render_pixels=cfg["max_render_pixels"],
             capture_rich_text=cfg["capture_rich_text"],
+            capture_form_widgets=cfg["capture_form_widgets"],
             approved_image_assets=approved_images,
             capture_table_structure=cfg["capture_table_structure"],
             max_table_source_json_bytes=cfg["max_table_source_json_bytes"],

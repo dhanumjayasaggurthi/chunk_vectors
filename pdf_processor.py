@@ -426,6 +426,64 @@ _HEADING_PATTERNS = [
     re.compile(r"^(Executive Summary|Introduction|Conclusion|References)", re.I),
 ]
 
+def _form_widget_elements(page):
+    """Project visible AcroForm button fields without inferring clinical meaning.
+
+    Compare per-widget appearance and recorded field value. Preserve both
+    when the state is unresolved. Flattened and XFA forms are not interpreted.
+    """
+    import json
+    import math
+
+    fitz = _fitz()
+    result = []
+    for widget in page.widgets():
+        kind = widget.field_type
+        if kind not in (fitz.PDF_WIDGET_TYPE_CHECKBOX, fitz.PDF_WIDGET_TYPE_RADIOBUTTON):
+            continue
+        flags_type, flags_value = page.parent.xref_get_key(widget.xref, "F")
+        if flags_type not in ("int", "null"):
+            raise ValueError("Invalid PDF widget visibility flags")
+        if flags_type == "int" and int(flags_value) & (1 | 2 | 32):
+            continue
+        rect = widget.rect
+        coords = tuple(float(v) for v in rect)
+        if rect.is_empty or not all(math.isfinite(v) for v in coords):
+            raise ValueError("Invalid PDF widget geometry")
+        appearance_type, appearance_raw = page.parent.xref_get_key(widget.xref, "AS")
+        appearance = (appearance_raw[1:] if appearance_type == "name"
+                      and appearance_raw.startswith("/") else None)
+        normal = (widget.button_states() or {}).get("normal") or []
+        on_states = [v for v in normal if isinstance(v, str) and v != "Off"]
+        value = widget.field_value
+        state = "UNRESOLVED"
+        if len(on_states) == 1 and "Off" in normal and isinstance(value, str):
+            on = on_states[0]
+            if appearance == on and value == on:
+                state = "CHECKED"
+            elif appearance == "Off" and (
+                value == "Off" or
+                (kind == fitz.PDF_WIDGET_TYPE_RADIOBUTTON and value and value != on)
+            ):
+                state = "UNCHECKED"
+        payload = {
+            "type": "checkbox" if kind == fitz.PDF_WIDGET_TYPE_CHECKBOX else "radio_button",
+            "state": state,
+            "field_name": widget.field_name,
+            "field_label": widget.field_label,
+            "recorded_field_value": value,
+            "appearance_state": appearance,
+            "source_xref": widget.xref,
+        }
+        result.append(PageElement(
+            element_type=ElementType.TEXT, bbox=BBox(*coords),
+            text="PDF form widget " + json.dumps(payload, ensure_ascii=False,
+                                                 separators=(",", ":"), allow_nan=False),
+            semantic_role="form_widget", confidence=0.0 if state == "UNRESOLVED" else 1.0,
+        ))
+    return result
+
+
 def _looks_like_heading(text: str, font_size: float, page_median_size: float) -> bool:
     """Heuristic: is this text block a section heading?"""
     t = text.strip()
@@ -564,6 +622,7 @@ class PDFProcessor:
         profile_page_timings: bool = False,
         experimental_table_prepass: bool = False,
         recover_open_grid_body: bool = False,
+        capture_form_widgets: bool = False,
     ):
         if type(experimental_table_prepass) is not bool:
             raise ValueError("experimental_table_prepass must be a boolean")
@@ -577,6 +636,9 @@ class PDFProcessor:
         self.open_grid_stats = {}
         self.strict = strict
         self.capture_rich_text = capture_rich_text
+        if type(capture_form_widgets) is not bool:
+            raise ValueError("capture_form_widgets must be boolean")
+        self.capture_form_widgets = capture_form_widgets
         self.approved_image_assets = approved_image_assets or {}
         self.capture_table_structure = capture_table_structure
         self.max_table_source_json_bytes = max_table_source_json_bytes
@@ -1117,6 +1179,8 @@ class PDFProcessor:
 
         # ── 6. Blank page check ──────────────────────────────────────────────
         all_elements = text_elements + image_elements + table_elements + vector_elements
+        if self.capture_form_widgets and page.first_widget is not None:
+            all_elements.extend(_form_widget_elements(page))
         if not all_elements:
             pc.is_blank = True
             return pc
