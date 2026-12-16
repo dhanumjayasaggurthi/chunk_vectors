@@ -61,7 +61,7 @@ def physical_cells(chars, xs, ys):
     return cells
 
 
-def audit(path, annotation):
+def audit(path, annotation, *, probe_open_sided=False):
     import fitz
     import pdfplumber
     from pdf_processor import PDFProcessor
@@ -111,6 +111,36 @@ def audit(path, annotation):
                     result["annotated_cells_match"] = actual_cells == fixture["expected"]
                     if not result["annotated_cells_match"]:
                         raise ValueError("Independent physical-cell annotation mismatch")
+                if probe_open_sided:
+                    from open_sided_grid import recover_open_sided_grid
+                    status, candidate = recover_open_sided_grid(page)
+                    probe = {"status": status, "logical_rows_verified": False,
+                             "geometry_gate_met": False}
+                    if candidate is not None:
+                        bands = candidate["bands"]
+                        candidate_boxes = [cell["bbox"] for band in bands for cell in band["cells"]]
+                        coverage = audited_glyphs(page.chars, box, candidate_boxes)
+                        probe.update(coverage, candidate_bbox=candidate["bbox"],
+                                     column_boundaries=candidate["column_boundaries"],
+                                     physical_bands=len(bands),
+                                     spanning_bands=sum(b["kind"]=="spanning" for b in bands),
+                                     candidate_nonspace_glyphs=candidate["source_nonspace_glyphs"])
+                        matched = True
+                        if "physical_cell_annotation" in entry:
+                            fixture = entry["physical_cell_annotation"]
+                            candidate_cells = []
+                            for y0,y1 in zip(fixture["ys"],fixture["ys"][1:]):
+                                matching = [b for b in bands if y0 <=
+                                            (b["cells"][0]["bbox"][1]+b["cells"][0]["bbox"][3])/2 < y1]
+                                candidate_cells.append([c["text"] for c in matching[0]["cells"]]
+                                              if len(matching)==1 else None)
+                            matched = candidate_cells == fixture["expected"]
+                            probe.update(candidate_annotated_cells=candidate_cells,
+                                         candidate_annotated_cells_match=matched)
+                        probe["geometry_gate_met"] = (
+                            coverage["all_glyph_centers_uniquely_covered"] and matched
+                            and coverage["source_nonspace_glyphs"]==candidate["source_nonspace_glyphs"])
+                    result["open_sided_probe"] = probe
                 results.append(result)
             finally:
                 page.close()
@@ -118,6 +148,9 @@ def audit(path, annotation):
             "renderer": fitz.VersionBind, "regions": results,
             "geometry_coverage_gate_met": bool(results) and all(
                 r["all_glyph_centers_uniquely_covered"] for r in results),
+            **({"open_sided_probe_gate_met": bool(results) and all(
+                r["open_sided_probe"]["geometry_gate_met"] for r in results)}
+               if probe_open_sided else {}),
             "logical_row_semantics_verified": False,
             "source_to_chunk_verified": False,
             "scope": "Annotated original glyph-center coverage by structured source cells only. "
@@ -131,14 +164,23 @@ def main():
     parser.add_argument("--report", required=True, type=Path)
     parser.add_argument("--require-complete", action="store_true",
                         help="Fail the geometry coverage gate if any annotated glyph is missed or duplicated")
+    parser.add_argument("--probe-open-sided", action="store_true",
+                        help="Run experimental recovery independently of production cells")
+    parser.add_argument("--require-probe-complete", action="store_true",
+                        help="Fail if experimental candidate coverage or annotated text is incomplete")
     args = parser.parse_args()
+    if args.require_probe_complete and not args.probe_open_sided:
+        parser.error("--require-probe-complete requires --probe-open-sided")
     if args.report.resolve() in {args.pdf.resolve(), args.annotation.resolve()}:
         parser.error("Report cannot overwrite original or annotation")
-    result = audit(args.pdf, json.loads(args.annotation.read_text(encoding="utf-8")))
+    result = audit(args.pdf, json.loads(args.annotation.read_text(encoding="utf-8")),
+                   probe_open_sided=args.probe_open_sided)
     args.report.write_text(json.dumps(result, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False))
-    return 1 if args.require_complete and not result["geometry_coverage_gate_met"] else 0
+    return int((args.require_complete and not result["geometry_coverage_gate_met"]) or
+               (args.require_probe_complete and not result["open_sided_probe_gate_met"]))
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

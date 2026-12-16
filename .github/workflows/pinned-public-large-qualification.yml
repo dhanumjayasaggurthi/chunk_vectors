@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/pinned-public-large-qualification.yml
+      - open_sided_grid.py
+      - tests/test_open_sided_grid.py
       - tests/public_table_region_audit.py
       - tests/cfr_table_region_annotation.json
       - tests/public_form_widget_audit.py
@@ -45,7 +47,9 @@ jobs:
       - run: cp config.ini.example config.ini
       - name: Independent region audit regression tests
         if: matrix.case == 'cfr_title21_volume8_1171'
-        run: python -m unittest discover -s tests -p test_public_region_audits.py -v
+        run: |
+          python -m unittest discover -s tests -p test_public_region_audits.py -v
+          python -m unittest discover -s tests -p test_open_sided_grid.py -v
       - name: Acquire and verify original PDF
         shell: bash
         run: |
@@ -65,13 +69,17 @@ jobs:
           Path("public-original-manifest.json").write_text(json.dumps(manifest, indent=2))
           PY
       - name: Native extraction and table diagnostics (all physical pages)
+        id: native
         timeout-minutes: 165
         shell: bash
         run: |
           set -o pipefail
           python tests/online_public_regulatory_benchmark.py --documents 1 --min-pages 1 --max-pages 0 --workers 1 --process-pool --production-tables --max-download-mb 256 --local-pdf "$RUNNER_TEMP/original.pdf" --report public-native-report.json 2>&1 | tee public-native.log
-      - name: CFR annotated structured-cell coverage gate
+      - name: CFR experimental open-sided recovery gate
         if: matrix.case == 'cfr_title21_volume8_1171'
+        run: python tests/public_table_region_audit.py --pdf "$RUNNER_TEMP/original.pdf" --annotation tests/cfr_table_region_annotation.json --report cfr-open-sided-probe.json --probe-open-sided --require-probe-complete
+      - name: CFR annotated structured-cell coverage gate
+        if: ${{ !cancelled() && matrix.case == 'cfr_title21_volume8_1171' && steps.native.outcome == 'success' }}
         run: python tests/public_table_region_audit.py --pdf "$RUNNER_TEMP/original.pdf" --annotation tests/cfr_table_region_annotation.json --report cfr-table-coverage.json --require-complete
       - uses: actions/upload-artifact@v4
         if: always()
@@ -83,5 +91,7 @@ jobs:
             public-native-report.json.progress.jsonl
             public-native.log
             cfr-table-coverage.json
+            cfr-open-sided-probe.json
           if-no-files-found: warn
           retention-days: 14
+

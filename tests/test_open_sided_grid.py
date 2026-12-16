@@ -1,0 +1,57 @@
+import unittest
+from types import SimpleNamespace
+
+from open_sided_grid import recover_open_sided_grid
+
+
+def fixture():
+    def h(y):
+        return {"x0": 10, "x1": 90, "top": y}
+    def v(x,a,b):
+        return {"x0": x, "top": a, "bottom": b}
+    def char(text,x,y):
+        return {"text":text,"x0":x,"x1":x+2,"top":y-1,"bottom":y+1,
+                "doctop":y-1,"upright":True,"height":2,"width":2}
+    return SimpleNamespace(rotation=0, bbox=(0,0,100,100), width=100,height=100,
+        horizontal_edges=[h(10),h(20),h(30)],
+        vertical_edges=[v(x,a,b) for x in (30,60) for a,b in ((10,20),(30,40),(40,50))],
+        chars=[char("A",15,15),char("B",35,15),char("C",65,15),
+               char("S",29,25),char("D",15,35),char("E",65,45),char("Z",15,60)])
+
+
+class OpenSidedProbeTests(unittest.TestCase):
+    def test_source_bands_and_spanning_gap(self):
+        status,data = recover_open_sided_grid(fixture())
+        self.assertEqual(status,"PHYSICAL_BANDS_ONLY")
+        self.assertFalse(data["logical_rows_verified"])
+        self.assertEqual(data["source_nonspace_glyphs"],6)
+        self.assertEqual([[c["text"] for c in b["cells"]] for b in data["bands"]],
+                         [["A","B","C"],["S"],["D","",""],["","","E"]])
+
+    def test_missing_separator_rejected(self):
+        p=fixture(); p.vertical_edges.pop()
+        self.assertEqual(recover_open_sided_grid(p),("UNSYNCHRONIZED_SEGMENTS",None))
+
+    def test_unruled_gap_rejected(self):
+        p=fixture(); p.horizontal_edges.pop(1)
+        self.assertEqual(recover_open_sided_grid(p),("UNRULED_GAP",None))
+
+    def test_competing_rule_rejected(self):
+        p=fixture(); p.horizontal_edges.append({"x0":0,"x1":100,"top":60})
+        self.assertEqual(recover_open_sided_grid(p),("COMPETING_WIDE_RULES",None))
+
+    def test_crossing_glyph_rejected(self):
+        p=fixture(); p.chars[0].update(x0=28,x1=32)
+        self.assertEqual(recover_open_sided_grid(p),("GLYPH_CROSSES_COLUMN",None))
+
+    def test_rotation_rejected(self):
+        p=fixture(); p.rotation=90
+        self.assertEqual(recover_open_sided_grid(p),("UNSUPPORTED_PAGE_GEOMETRY",None))
+
+    def test_closed_side_rejected(self):
+        p=fixture(); p.vertical_edges.append({"x0":10,"top":10,"bottom":50})
+        self.assertEqual(recover_open_sided_grid(p),("CLOSED_OR_MIXED_SIDES",None))
+
+
+if __name__ == "__main__":
+    unittest.main()
