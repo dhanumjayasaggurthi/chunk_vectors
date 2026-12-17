@@ -48,3 +48,36 @@ python tests/public_table_continuation_audit.py --pdf /path/to/verified-cfr.pdf 
 ```
 
 Resume: inspect the containing commit's CI, then evaluate diverse negative/positive page layouts and determine how to carry source physical bands and provenance explicitly without misrepresenting them as logical source tables. Test source-to-element-to-chunk reconciliation, including duplicate codes and continuation header treatment. Keep existing production gate strict and preserve active defaults. No new production deployment, merge, or qualification is implied.
+
+
+## Follow-up — diverse layouts and bounded physical evidence (2026-12-16)
+
+Reviewed draft PR #9 head `1557b618c142cadbd0392c7815c276f9b0753ca0` (base `c4f75815fd9759e1006e64fc94752849bd7bcf11`). CI for this reviewed revision:
+
+- [Ingestion 49958790535](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49958790535) SUCCESS, all four OS/Python unit jobs and PostgreSQL integration.
+- [Pinned originals 49958790474](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49958790474) FAILURE overall. CFR [job 153988576449](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49958790474/job/153988576449) full native passed, experimental geometry and sampled continuation gates passed (261 data rows, 4 spanning labels, 30,829/30,829 glyph centers), production structured-cell coverage failed as before; HCQ [job 153988576886](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49958790474/job/153988576886) acquisition HTTP 404/curl exit 22, no full native result.
+- [Rich document 49958790562](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49958790562) FAILURE: EMA [job 153988670430](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49958790562/job/153988670430) ChunkedEncodingError (response ended prematurely); current FDA [job 153988670515](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/49958790562/job/153988670515) HTTP 404 redirect to FDA anti-abuse endpoint. Other executed jobs passed, standalone synthetic stress skipped.
+
+Reacquired checksum-exact CFR original. With PyMuPDF 1.28.2 and pdfplumber 0.11.10, inspected the 1,171-page document for vector drawings and evaluated all 78 vector-selected pages plus explicit visual control pages. **Exploratory selection, not a complete table census or precision/recall denominator.** [Exact report](public_open_sided_layout_evidence_2026-12-16.json).
+
+| Probe disposition (78 vector-selected pages) | Pages |
+|---|---:|
+| Physical bands only | 26 |
+| Insufficient internal rules | 26 |
+| No repeated wide rules | 20 |
+| Closed or mixed sides | 3 |
+| Unsupported page geometry | 2 |
+| Unsynchronized segments | 1 |
+
+All 13 visually reviewed layout cases passed the explicitly scoped eligibility / selected-cell checks (7 positive, 6 exclusions; exclusions include existing nested/closed grid, rotated grid, unequal column rule topology, cover, single-column lists and image/prose). Positive sample includes three-column prose (p210), five-column product-code listing (p856), short terminating continuation (p426), and hierarchical property tables (p990/995/1026/1031). **12 of 26 candidates contain nonempty bands with blank leading cells.** Those are not evidence of absent values or a confirmed logical row; visually spanning category labels/continuation can leave physical cells blank. Do not fill forward, infer row joins, deduplicate repeated IDs, or persist as ordinary source_table.
+
+Implemented a distinct read-only versioned envelope `open_sided_evidence.py` with original SHA-256, physical page/bounds, verbatim cells and band geometry, explicit unverified associations, empty-leading and empty-band diagnostics, canonical content digest and hard byte budget. Validates source binding, contiguous geometry, cell counts, and digest; rejected text/geometry/source/diagnostic tampering in focused regressions. All 26 recovered candidates passed JSON roundtrip and unique glyph-center membership **within their own candidate region**; this latter check does not validate independent region boundaries or semantic cells. No persistence/consumer wiring, no new physical schema, no active profile or fingerprint change. Current original source_table / physical_table_body formats remain unchanged. Envelope digest is an integrity check, not cryptographic attestation of origin; original digest must be independently verified.
+
+17 local focused tests passed (9 detector and 8 new evidence tests); exact pinned-source layout and sampled continuation commands both exited 0. New CI runs separate layout/evidence gate and uploads report, retains strict production coverage gate. New commit CI not yet observed.
+
+```bash
+python -m unittest discover -s tests -p test_open_sided_evidence.py -v
+python tests/public_open_sided_layout_audit.py --pdf /path/to/verified-cfr.pdf --annotation tests/cfr_open_sided_layout_annotation.json --report cfr-layout-evidence.json
+```
+
+Next: validate explicit evidence integration into the existing native page JSON alongside original text, with versioned opt-in and source identity; assess overlap/duplicate risks and bounded access by page/region without asserting logical rows. Establish independently annotated span/continued-category boundaries before any row association or chunk projection. Verify source-to-chunk coverage and no loss of unrelated prose, table formats or successful publication. Do not enable production defaults or weaken existing qualification gate. Full HCQ benchmark and other existing gates remain unresolved.

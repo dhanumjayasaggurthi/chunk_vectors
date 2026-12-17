@@ -5,6 +5,10 @@ on:
     paths:
       - .github/workflows/pinned-public-large-qualification.yml
       - open_sided_grid.py
+      - open_sided_evidence.py
+      - tests/test_open_sided_evidence.py
+      - tests/cfr_open_sided_layout_annotation.json
+      - tests/public_open_sided_layout_audit.py
       - tests/test_open_sided_grid.py
       - tests/public_table_region_audit.py
       - tests/cfr_table_region_annotation.json
@@ -53,6 +57,7 @@ jobs:
         run: |
           python -m unittest discover -s tests -p test_public_region_audits.py -v
           python -m unittest discover -s tests -p test_open_sided_grid.py -v
+          python -m unittest discover -s tests -p test_open_sided_evidence.py -v
           python -m unittest discover -s tests -p test_public_table_continuation_audit.py -v
       - name: Acquire and verify original PDF
         shell: bash
@@ -85,6 +90,9 @@ jobs:
       - name: CFR sampled continuation and row association gate
         if: ${{ !cancelled() && matrix.case == 'cfr_title21_volume8_1171' && steps.native.outcome == 'success' }}
         run: python tests/public_table_continuation_audit.py --pdf "$RUNNER_TEMP/original.pdf" --annotation tests/cfr_continuation_annotation.json --report cfr-continuation-report.json
+      - name: CFR sampled layout and physical evidence gate
+        if: ${{ !cancelled() && matrix.case == 'cfr_title21_volume8_1171' && steps.native.outcome == 'success' }}
+        run: python tests/public_open_sided_layout_audit.py --pdf "$RUNNER_TEMP/original.pdf" --annotation tests/cfr_open_sided_layout_annotation.json --report cfr-layout-evidence.json
       - name: CFR annotated structured-cell coverage gate
         if: ${{ !cancelled() && matrix.case == 'cfr_title21_volume8_1171' && steps.native.outcome == 'success' }}
         run: python tests/public_table_region_audit.py --pdf "$RUNNER_TEMP/original.pdf" --annotation tests/cfr_table_region_annotation.json --report cfr-table-coverage.json --require-complete
@@ -100,7 +108,9 @@ jobs:
             cfr-table-coverage.json
             cfr-open-sided-probe.json
             cfr-continuation-report.json
+            cfr-layout-evidence.json
           if-no-files-found: warn
           retention-days: 14
+
 
 
