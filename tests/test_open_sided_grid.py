@@ -44,6 +44,17 @@ class OpenSidedProbeTests(unittest.TestCase):
         p=fixture(); p.chars[0].update(x0=28,x1=32)
         self.assertEqual(recover_open_sided_grid(p),("GLYPH_CROSSES_COLUMN",None))
 
+    def test_near_overlap_cannot_create_nonpositive_band(self):
+        p=fixture()
+        for edge in p.vertical_edges:
+            if edge["top"] == 40:
+                edge.update(top=39.8,bottom=39.9)
+        self.assertEqual(recover_open_sided_grid(p),("NONPOSITIVE_NORMALIZED_BAND",None))
+
+    def test_partial_internal_rule_rejected(self):
+        p=fixture(); p.horizontal_edges.append({"x0":30,"x1":60,"top":35})
+        self.assertEqual(recover_open_sided_grid(p),("COMPETING_INTERNAL_RULE",None))
+
     def test_rotation_rejected(self):
         p=fixture(); p.rotation=90
         self.assertEqual(recover_open_sided_grid(p),("UNSUPPORTED_PAGE_GEOMETRY",None))
@@ -55,3 +66,4 @@ class OpenSidedProbeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -80,6 +80,8 @@ def recover_open_sided_grid(page):
                 return "UNRULED_GAP", None
             bands.append((previous, start, [left, right], "spanning"))
             previous = start
+        if end <= previous:
+            return "NONPOSITIVE_NORMALIZED_BAND", None
         bands.append((previous, end, xs, "segmented"))
         previous = end
     if any(not any(_near(r,a) or _near(r,b) for a,b,_,_ in bands) for r in rules):
@@ -123,3 +125,4 @@ def recover_open_sided_grid(page):
         "column_boundaries": xs, "bands": result,
         "source_nonspace_glyphs": source_count, "logical_rows_verified": False,
     }
+

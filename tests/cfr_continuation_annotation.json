@@ -1,0 +1,54 @@
+{
+  "source_sha256": "617775273dda0dfd951a920d3b073a0b11517ffeab23990f0831711d747ab7f4",
+  "source_pages": 1171,
+  "annotation_scope": "Visual inspection of rendered physical pages 416–419. Ordered body code tokens and spanning section labels, repeated header and caption, selected wrapped and duplicate-code rows. Not full-cell transcription.",
+  "header": ["Allergen code", "Allergen product", "Source (taxonomical name)"],
+  "caption": "TABLE 1—CLASS II EXEMPT ALLERGENS UNDER § 866.5750—RADIOALLERGOSORBENT (RAST) IMMUNOLOGICAL TEST SYSTEMS—Continued",
+  "pages": [
+    {
+      "physical_page": 416,
+      "bbox": [131.9, 199, 480.1, 707.5],
+      "caption_bbox": [132, 172, 480, 199],
+      "ordered_rows": "g4 g5 g7 g8 g9 g11 g12 g13 g14 g15 g16 g17 g24 g30 g70 g71 g201 g202 g203 g204 g216 g701 g702 g703 |Weed Pollens| w2 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w27 w28 w33 w35 w36 w37 w39 w41 w42 w43 w45 w46 w53 w67 w69 w70 w75 w82 w90 w203",
+      "selected_rows": [
+        {"code": "g9", "occurrence": 1, "product": "Redtop, Bentgrass", "source": "Agrostis stolonifera, Agrostis gigantea (Agrostis alba).", "source_lines": 2},
+        {"code": "w203", "occurrence": 1, "product": "Rape (rape pollen)", "source": "Brassica napus."}
+      ]
+    },
+    {
+      "physical_page": 417,
+      "bbox": [131.9, 199, 480.1, 707.5],
+      "caption_bbox": [132, 172, 480, 199],
+      "ordered_rows": "w204 w206 w207 w210 w211 w231 w232 w233 w234 w235 w236 a753 |Tree Pollens| t1 t2 t4 t5 t6 t8 t9 t10 t11 t61 t12 t14 t15 t16 t18 t19/t26 t20 t21 t22 t23 t24 t25 t27 t29 t30 t32 t33 t35 t37 t38 t40 t41 t42 t43 t44 t45 t47 t48 t49 t50 t51 t52 t54 t55 t56 t57 t60 t61 t70 t71 t72 t73 t77 t80 t81",
+      "selected_rows": [
+        {"code": "w204", "occurrence": 1, "product": "Sunflower", "source": "Helianthus annuus."},
+        {"code": "t61", "occurrence": 1, "product": "Sycamore", "source": "Platanus occidentalis."},
+        {"code": "t61", "occurrence": 2, "product": "Sycamore", "source": "Platanus occidentalis."}
+      ]
+    },
+    {
+      "physical_page": 418,
+      "bbox": [131.9, 199, 480.1, 707.5],
+      "caption_bbox": [132, 172, 480, 199],
+      "ordered_rows": "t83 t90 t96 t103/t218 t105 t110 t201 t202 t203 t205 t206 t207 t208 t209 t210 t211 t212 t213 t214 t215 t217 t217 t218 t218 t219 t219 t220 t221 t222 t223 t224 t225 t226 t227 t228 t229 t230 t232 t240 t241 t242 t243 t244 t245 t246 t280 t401 t402 t404 t406 a482 |Mites| d207 d208 |Microorganisms, Molds, Yeast| m1 m2 m3 m4 m5 m7 m8 m9 m10",
+      "selected_rows": [
+        {"code": "t217", "occurrence": 1, "product": "Pepper tree", "source": "Schinus molle."},
+        {"code": "t217", "occurrence": 2, "product": "Red alder", "source": "Alnus rubra."},
+        {"code": "m8", "occurrence": 1, "product": "Drechslera halodes (Setomelanomma rostrata, Helminthosporium halodes, Helminthosporium interseminatum).", "source": "Drechslera halodes (Setomelanomma rostrata, Helminthosporium halodes.", "product_lines": 3, "source_lines": 2}
+      ]
+    },
+    {
+      "physical_page": 419,
+      "bbox": [131.9, 199, 480.1, 707.5],
+      "caption_bbox": [132, 172, 480, 199],
+      "ordered_rows": "m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m24 m25 m25 m26 m26 m27 m29 m30 m32 m34 m36 m37 m40 m43 m44 m45 m46 m47 m48 m49 m50 m51 m53 m54 m63 m66 m67 m68 m69 m70 m71 m72 m73 m80 m80 m81 m88 m93 m94 m201 m202 m203 m204 m205 m207 m208 m209 m209 m210 m211 m211 m212",
+      "selected_rows": [
+        {"code": "m22", "occurrence": 1, "product": "Micropolyspora faeni", "source": "Saccharopolyspora rectivirgula (Micropolyspora faeni).", "source_lines": 2},
+        {"code": "m209", "occurrence": 1, "product": "Penicillium frequentans", "source": "Penicillium glabrum (Penicillium frequentans)."},
+        {"code": "m209", "occurrence": 2, "product": "Stachybotrys chartarum", "source": "Stachybotrys chartarum (Stachybotrys atra)."},
+        {"code": "m211", "occurrence": 1, "product": "Trichophyton mentagrophytes var. interdigitale", "source": "Trichophyton mentagrophytes var. interdigitale."},
+        {"code": "m211", "occurrence": 2, "product": "Oat smut", "source": "Ustilago avenae."}
+      ]
+    }
+  ]
+}
