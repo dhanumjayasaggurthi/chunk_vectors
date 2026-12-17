@@ -125,6 +125,8 @@ def resolve_configuration(path="config.ini", *, command=None):
         raise ValueError("Configure evidence paths only in [RETENTION], not processing policy")
     if any(k in retrieval["extraction"] for k in ("native_table_prepass","native_open_grid_body","capture_form_widgets")):
         raise ValueError("Configure native table/form options only in [DEPLOYMENT], not processing policy")
+    if "native_open_sided_evidence" in retrieval["extraction"] or dep.getboolean("native_open_sided_evidence",fallback=False):
+        raise ValueError("Open-sided physical evidence is a qualification-only staging option")
     prepass=dep.getboolean("native_table_prepass",fallback=False)
     open_grid=dep.getboolean("native_open_grid_body",fallback=False)
     form_widgets=dep.getboolean("capture_form_widgets",fallback=False)
@@ -1595,3 +1597,4 @@ if __name__=="__main__":
             logging.exception("Recoverable ingestion process failure; checkpoint resume eligible")
             raise SystemExit(RETRYABLE) from exc
         raise
+

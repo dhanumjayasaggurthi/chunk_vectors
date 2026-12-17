@@ -1,8 +1,8 @@
 """Versioned, read-only physical-band evidence for a pinned original PDF.
 
 Separate from source_table and physical_table_body: those formats assert
-different topology. This envelope is not wired into production persistence
-or chunk generation. It can be validated independently before integration.
+different topology. The opt-in staged page JSON record preserves evidence
+without projecting it into text elements or chunks.
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import math
 import re
 
 FORMAT = "open_sided_band_evidence_v1"
+PAGE_RECORD_TYPE = "open_sided_band_evidence"
 MAX_BYTES = 8_000_000
 CANDIDATE_FORMAT = "open_sided_physical_bands_probe_v1"
 
@@ -121,3 +122,4 @@ def validate_evidence(data, *, source_sha256, physical_page, page_bbox, max_byte
             or hashlib.sha256(_canonical(supplied)).hexdigest()!=data["sha256"]):
         raise ValueError("Physical evidence integrity mismatch")
     return rebuilt
+

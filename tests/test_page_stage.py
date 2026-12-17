@@ -213,6 +213,64 @@ class TestPageStageIntegration(unittest.TestCase):
         self.assertEqual(len(visual),1)
         self.assertEqual(visual[0].vector_png,png)
 
+    def test_open_sided_evidence_publishes_and_replays_only_in_disposable_db(self):
+        import fitz
+        from page_stage import init, stage_one, names, extraction_fingerprint
+        from extracted_source import load_extracted_document
+        from open_sided_evidence import PAGE_RECORD_TYPE
+
+        path=Path(self.dir.name)/"open-sided-evidence.pdf"
+        with fitz.open() as pdf:
+            page=pdf.new_page(width=200,height=220)
+            for y in (30,50,70):
+                page.draw_line((20,y),(180,y))
+            for x in (65,120):
+                for a,b in ((30,50),(70,90),(90,110)):
+                    page.draw_line((x,a),(x,b))
+            for x,y,text in ((25,43,"Code"),(70,43,"Product"),(125,43,"Source"),
+                             (75,63,"Group"),(25,83,"A"),(70,83,"Product A"),
+                             (125,83,"Source A"),(70,103,"Property"),
+                             (25,145,"Existing prose")):
+                page.insert_text((x,y),text,fontsize=7)
+            pdf.save(path)
+        p=staging_profile()
+        p["extraction"].update(worker_backend="processes",visual_processing="preserve_defer",
+                               capture_table_structure=True,ocr_enabled=False,
+                               chart_descriptions_enabled=False,table_summaries_enabled=False,
+                               empty_table_policy="preserve_defer")
+        p["extracted_content"]["source_hash_column"]="source_hash"
+        n=names(p)
+        init(p,apply=True)
+        doc_id="open_sided_evidence_disposable_case"
+
+        def published_row():
+            conn=self.connection()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("""SELECT chunk_text,elements,extraction_hash
+                        FROM intake_ci.ci_pdf_pages WHERE doc_id=%s""",(doc_id,))
+                    return cur.fetchone()
+            finally:
+                conn.close()
+
+        baseline=stage_one(str(path),p,n,doc_id=doc_id)
+        self.assertEqual(baseline["status"],"SUCCESS")
+        before=published_row()
+        p["extraction"]["native_open_sided_evidence"]=True
+        self.assertNotEqual(extraction_fingerprint(p),before[2])
+        candidate=stage_one(str(path),p,n,doc_id=doc_id)
+        self.assertEqual(candidate["status"],"SUCCESS")
+        after=published_row()
+        self.assertEqual(before[0],after[0])
+        self.assertEqual(before[1],after[1][:-1])
+        self.assertEqual(after[1][-1]["type"],PAGE_RECORD_TYPE)
+        self.assertEqual(after[2],extraction_fingerprint(p))
+        struct,_=load_extracted_document(p,doc_id)
+        self.assertEqual(struct.pages[0].open_sided_band_evidence,after[1][-1]["evidence"])
+        self.assertEqual(struct.pages[0].open_sided_band_evidence["diagnostics"]["empty_leading_bands"],[3])
+        self.assertEqual(stage_one(str(path),p,n,doc_id=doc_id)["status"],"SKIPPED")
+        self.assertEqual(published_row(),after)
+
     def test_real_native_table_cells_keep_matching_bbox(self):
         import fitz
         from page_stage import stage_one,names
@@ -492,3 +550,4 @@ class TestStageValidation(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+

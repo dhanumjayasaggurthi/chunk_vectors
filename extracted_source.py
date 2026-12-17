@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 
 from db import get_conn
@@ -27,7 +28,7 @@ def validate_source(profile: dict) -> dict:
             "position_column", "section_column", "page_end_column",
             "element_json_column", "width_column",
             "height_column", "rotation_column",
-            "source_columns",
+            "source_columns", "source_hash_column",
         }:
             raise ValueError("Unknown extracted_content mapping: " + key)
         if key == "source_columns":
@@ -84,7 +85,7 @@ def load_extracted_document(profile: dict, document_key):
     extras = ["page_column", "page_end_column", "file_path_column",
               "file_name_column", "position_column", "section_column",
               "element_json_column", "width_column", "height_column",
-              "rotation_column"]
+              "rotation_column", "source_hash_column"]
     cols.extend(cfg[k] for k in extras if cfg.get(k))
     cols.extend(cfg.get("source_columns", {}).values())
     cols = list(dict.fromkeys(cols))
@@ -121,6 +122,11 @@ def load_extracted_document(profile: dict, document_key):
                 "Ambiguous extracted row order; configure a unique non-null "
                 "position_column (e.g. chunk_index) for each document"
             )
+    if cfg.get("source_hash_column"):
+        hashes=[row.get(cfg["source_hash_column"]) for row in parsed]
+        if (any(not isinstance(h,str) or not re.fullmatch(r"[0-9a-f]{64}",h) for h in hashes)
+                or len(set(hashes))!=1):
+            raise ValueError("Invalid or mixed original source hashes in extracted document")
     file_path = next(
         (str(row[cfg["file_path_column"]]) for row in parsed
          if cfg.get("file_path_column") and row[cfg["file_path_column"]]),
@@ -136,6 +142,9 @@ def load_extracted_document(profile: dict, document_key):
     heading = None
     toc = []
     digest = hashlib.sha256()
+    from open_sided_evidence import PAGE_RECORD_TYPE
+    if cfg.get("source_hash_column"):
+        digest.update(hashes[0].encode("ascii")+b"\x00")
     for index, row in enumerate(parsed):
         text = row[cfg["text_column"]]
         if text is None:
@@ -167,6 +176,7 @@ def load_extracted_document(profile: dict, document_key):
         digest.update(title.encode("utf-8") + b"\x00")
         digest.update(text.encode("utf-8") + b"\x00")
         elements = None
+        page_evidence = None
         if cfg.get("element_json_column"):
             payload = row.get(cfg["element_json_column"])
             if isinstance(payload, str):
@@ -174,7 +184,15 @@ def load_extracted_document(profile: dict, document_key):
             if not isinstance(payload, list) or len(payload) > 50000:
                 raise ValueError("Invalid page geometry JSON array")
             elements = []
-            for item in payload:
+            for index_in_payload,item in enumerate(payload):
+                if isinstance(item,dict) and item.get("type")==PAGE_RECORD_TYPE:
+                    if (set(item)!={"type","evidence"} or page_evidence is not None
+                            or index_in_payload!=len(payload)-1):
+                        raise ValueError("Invalid or duplicate open-sided page evidence record")
+                    page_evidence=item["evidence"]
+                    if not isinstance(page_evidence,dict):
+                        raise ValueError("Invalid open-sided page evidence")
+                    continue
                 if not isinstance(item, dict) or item.get("type") not in {
                     kind.value for kind in ElementType
                 }:
@@ -314,6 +332,14 @@ def load_extracted_document(profile: dict, document_key):
             raw_text=text, is_blank=not text.strip(), elements=elements,
         )
         page_entry.rotation = rotation
+        if page_evidence is not None:
+            if (last!=pg or rotation!=0 or not width or not height
+                    or page_entry.is_blank or not cfg.get("source_hash_column")):
+                raise ValueError("Open-sided page evidence requires source-bound physical page metadata")
+            from open_sided_evidence import validate_evidence
+            page_entry.open_sided_band_evidence=validate_evidence(
+                page_evidence,source_sha256=row.get(cfg["source_hash_column"]),
+                physical_page=pg,page_bbox=[0,0,float(width),float(height)])
         digest.update(f"{width}:{height}:{rotation}".encode("utf-8"))
         page_entry.source_section_title = title
         page_entry.source_page_end = last
@@ -330,3 +356,4 @@ def load_extracted_document(profile: dict, document_key):
         json.dumps(source_metadata, sort_keys=True, default=str).encode("utf-8")
     )
     return doc, digest.hexdigest()
+

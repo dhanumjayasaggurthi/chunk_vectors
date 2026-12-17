@@ -641,6 +641,7 @@ class PDFProcessor:
         experimental_table_prepass: bool = False,
         recover_open_grid_body: bool = False,
         capture_form_widgets: bool = False,
+        capture_open_sided_evidence: bool = False,
     ):
         if type(experimental_table_prepass) is not bool:
             raise ValueError("experimental_table_prepass must be a boolean")
@@ -652,6 +653,11 @@ class PDFProcessor:
             raise ValueError("Physical grid recovery requires strict structured native preservation")
         self.recover_open_grid_body = recover_open_grid_body
         self.open_grid_stats = {}
+        if type(capture_open_sided_evidence) is not bool:
+            raise ValueError("capture_open_sided_evidence must be boolean")
+        if capture_open_sided_evidence and not (strict and capture_table_structure and preserve_uninterpreted_visuals):
+            raise ValueError("Open-sided evidence requires strict structured native preservation")
+        self.capture_open_sided_evidence = capture_open_sided_evidence
         self.strict = strict
         self.capture_rich_text = capture_rich_text
         if type(capture_form_widgets) is not bool:
@@ -894,6 +900,8 @@ class PDFProcessor:
             height=height,
         )
         pc.rotation = int(page.rotation)
+        if self.capture_open_sided_evidence and plumb_page is None:
+            raise ValueError("Open-sided evidence requires the staged pdfplumber page")
         # Fail a pathological render before allocating a multi-GB pixmap.
         if self.max_render_pixels is not None and not self.preserve_uninterpreted_visuals:
             scale = OCR_RENDER_DPI / 72.0
@@ -1195,6 +1203,14 @@ class PDFProcessor:
                 el.physical_table_body=physical_body
             table_elements.append(el)
 
+        # Capture evidence without replacing or augmenting ordinary elements.
+        if self.capture_open_sided_evidence and not page.rotation and page.cropbox==page.mediabox:
+            if list(plumb_page.bbox)==[0,0,width,height]:
+                from open_sided_grid import recover_open_sided_grid
+                _, candidate = recover_open_sided_grid(plumb_page)
+                if candidate is not None:
+                    pc.open_sided_candidate = candidate
+
         # ── 6. Blank page check ──────────────────────────────────────────────
         all_elements = text_elements + image_elements + table_elements + vector_elements
         if self.capture_form_widgets and page.first_widget is not None:
@@ -1417,4 +1433,5 @@ def process_pdf(
             page_count=0,
             error=str(e),
         )
+
 
