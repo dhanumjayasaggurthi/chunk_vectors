@@ -23,6 +23,11 @@ pool_max_connections = 5
 pool_acquire_timeout_seconds = 30
 
 [DEPLOYMENT]
+; Provider-free PDF run; requires all provider authorization/enable flags false.
+; Native-only checkpoints are separate from full OCR/visual completion.
+native_only = false
+auto_tune = true
+auto_worker_cap = 32
 policy = profiles/deployment_policy.example.yml
 ; Optional legacy inventory; leave empty to discover files automatically.
 inventory =
