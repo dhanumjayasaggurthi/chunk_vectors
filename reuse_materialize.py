@@ -800,7 +800,7 @@ def _native_publication_version(cur, profile, doc_id, *, lock=False):
     return cur.fetchone()
 
 
-def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_version=None, source_binding=None,pending_marker=None):
+def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_version=None, source_binding=None,pending_marker=None,protect_existing_vectors=False):
     from db import get_conn
     from psycopg2.extras import execute_values
     if not rows or any(row[1] != doc_id for row in rows):
@@ -849,6 +849,10 @@ def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_
                 cur.execute(f"SELECT 1 FROM {names['status']} WHERE doc_id=%s",(doc_id,))
                 if cur.fetchone():
                     raise ValueError("Pending promotion cannot overwrite English publication")
+            if protect_existing_vectors:
+                cur.execute(f"SELECT chunk_vector IS NOT NULL FROM {names['table']} WHERE doc_id=%s FOR UPDATE",(doc_id,))
+                if any(row[0] for row in cur.fetchall()):
+                    raise ValueError("Refusing native-only replacement of existing vectors")
             # A document is replaced only after every new chunk has passed
             # deterministic chunking, metadata and embedding-input validation.
             cur.execute(f"DELETE FROM {names['table']} WHERE doc_id=%s", (doc_id,))
@@ -986,7 +990,7 @@ def _reject_translation_loss(doc_id,names,source_binding=None):
         conn.close()
 
 
-def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,translator=None,expected_capture_id=None,expected_extraction_hash=None,defer_translation=False):
+def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,translator=None,expected_capture_id=None,expected_extraction_hash=None,defer_translation=False,protect_existing_vectors=False):
     from profile_store import profile_document_lock
     from extracted_source import load_extracted_document
     try:
@@ -1074,7 +1078,8 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                 rows=native_publication_rows(rows)
             tick=time.monotonic()
             save_document(str(doc_id),digest,profile,names,rows,
-                          expected_native_version=native_version,source_binding=source_binding)
+                          expected_native_version=native_version,source_binding=source_binding,
+                          **({"protect_existing_vectors":True} if protect_existing_vectors else {}))
             LOG.info("materialize doc=%s stage=publish elapsed_seconds=%.3f",
                      str(doc_id)[:12],time.monotonic()-tick)
             return {"doc_id":str(doc_id),"status":"SUCCESS","chunks":len(rows)}
