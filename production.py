@@ -68,6 +68,14 @@ def resolve_configuration(path="config.ini", *, command=None):
     db=cfg["POSTGRES"]
     dep=cfg["DEPLOYMENT"]
     ret=cfg["RETENTION"]
+    native_only=dep.getboolean("native_only",fallback=False)
+    if native_only:
+        if any(dep.getboolean(key,fallback=False) for key in ("authorized_ocr","authorized_visual_llm","authorized_translation","authorized_embedding","shared_ocr_runtime","shared_visual_runtime","overlap_embeddings")):
+            raise ValueError("native_only requires all provider authorizations and shared provider runtimes disabled")
+        if any(cfg["PIPELINE"].getboolean(key,fallback=(key=="enable_translation")) for key in ("enable_translation","enable_embeddings","table_summaries_enabled")) or cfg.getboolean("ENRICHMENT","enabled",fallback=False):
+            raise ValueError("native_only requires translation, embeddings and optional enrichment disabled")
+        if command in ("translate","translate-embed","embed","embed-preview","finish","ocr-init","ocr-enqueue","ocr-run","enrich"):
+            raise ValueError("Disable native_only before requesting a provider or full finishing stage")
     for key in ("host","database","user","password"):
         if not db.get(key,"").strip() or db[key].startswith("REPLACE_WITH_"):
             raise ValueError("Configure [POSTGRES] "+key)
@@ -104,6 +112,8 @@ def resolve_configuration(path="config.ini", *, command=None):
     ocr_retained={k:v for k,v in retained.items() if k!="authorized_page_derivatives"}
     ocr_retained["read_workers"]=read_workers
     text_contract=cfg["PIPELINE"].get("text_contract","multilingual_v1")
+    if native_only and text_contract!="multilingual_v1":
+        raise ValueError("native_only requires multilingual_v1")
     if remote and text_contract!="multilingual_v1":
         raise ValueError("Remote ingestion requires multilingual_v1")
     if text_contract not in ("multilingual_v1","english_v1"):
@@ -121,17 +131,23 @@ def resolve_configuration(path="config.ini", *, command=None):
     # The materialization identity excludes host-specific capture/reader paths.
     # Both profiles retain the common configured semantic policy.
     retrieval=load({})
+    if native_only and any(retrieval["extraction"].get(key) is not False for key in ("ocr_enabled","table_summaries_enabled","chart_descriptions_enabled")):
+        raise ValueError("native_only requires native extraction without inline providers")
     if retrieval["extraction"].get("retained_evidence") is not None or retrieval.get("deferred_ocr",{}).get("retained_evidence") is not None:
         raise ValueError("Configure evidence paths only in [RETENTION], not processing policy")
-    if any(k in retrieval["extraction"] for k in ("native_table_prepass","native_open_grid_body")):
-        raise ValueError("Configure native table options only in [DEPLOYMENT], not processing policy")
+    if any(k in retrieval["extraction"] for k in ("native_table_prepass","native_open_grid_body","capture_form_widgets")):
+        raise ValueError("Configure native table/form options only in [DEPLOYMENT], not processing policy")
+    if "native_open_sided_evidence" in retrieval["extraction"] or dep.getboolean("native_open_sided_evidence",fallback=False):
+        raise ValueError("Open-sided physical evidence is a qualification-only staging option")
     prepass=dep.getboolean("native_table_prepass",fallback=False)
     open_grid=dep.getboolean("native_open_grid_body",fallback=False)
+    form_widgets=dep.getboolean("capture_form_widgets",fallback=False)
     capture=load({"extraction.retained_evidence":retained,
                   "deferred_ocr.render_dpi":visual["dpi"],
                   "deferred_ocr.retained_evidence":ocr_retained,
                   **({"extraction.native_table_prepass":True} if prepass else {}),
-                  **({"extraction.native_open_grid_body":True} if open_grid else {})})
+                  **({"extraction.native_open_grid_body":True} if open_grid else {}),
+                  **({"extraction.capture_form_widgets":True} if form_widgets else {})})
     batch=_json_profile(dep["batch_profile"])
     batch["authorized_receipt_storage"]=ret.getboolean("authorized_receipt_storage")
     batch["authorized_docx_derivatives"]=ret.getboolean("authorized_docx_derivatives")
@@ -228,7 +244,7 @@ def resolve_configuration(path="config.ini", *, command=None):
             and dep.getboolean("auto_tune",fallback=True)):
         from adaptive_resources import configure
         resource_plan=configure(batch,limits,source_config,cap=dep.getint("auto_worker_cap",fallback=32))
-    return {"resource_plan":resource_plan,"optional_enrichment":optional,"overlap_enrichment":overlap,"enable_embeddings":enable_embeddings,"enable_translation":enable_translation,"translation":translation,"visual_llm":vision,"capture":capture,"retrieval":retrieval,"batch":batch,"docx":docx,
+    return {"native_only":native_only,"resource_plan":resource_plan,"optional_enrichment":optional,"overlap_enrichment":overlap,"enable_embeddings":enable_embeddings,"enable_translation":enable_translation,"translation":translation,"visual_llm":vision,"capture":capture,"retrieval":retrieval,"batch":batch,"docx":docx,
             "evidence":evidence,"source":source,"receipts":receipts,"inventory":inventory,"source_config":source_config,
             "limits":limits,"relations":relations,
             "authorized_ocr":dep.getboolean("authorized_ocr"),
@@ -251,9 +267,11 @@ def plan(d):
             "png_encoding":d["capture"]["extraction"]["retained_evidence"]["visual_settings"].get("png_encoding","mupdf"),
             "native_table_prepass_requested":d["capture"]["extraction"].get("native_table_prepass",False),
             "native_open_grid_body_requested":d["capture"]["extraction"].get("native_open_grid_body",False),
+            "capture_form_widgets_requested":d["capture"]["extraction"].get("capture_form_widgets",False),
             "native_table_prepass_qualified_runtime":__import__("native_table_prepass").qualified_runtime(),
             "retrieval_profile_hash":d["retrieval"]["_fingerprint"],
             "resource_plan":d.get("resource_plan"),
+            "native_only":d.get("native_only",False),
             "workers_max":d["batch"]["workers"],
             "finish_documents_max":d["limits"].get("finish_workers",1),
             "finish_materialize_workers":d["limits"].get("finish_materialize_workers",1),
@@ -414,6 +432,9 @@ def preflight(d,*,before_init=False):
         _,available,group=LinuxMetrics()()
         report["host"].update(available_memory_gib=round(available/1024**3,2),
                               current_cgroup_memory_gib=round(group/1024**3,2) if group is not None else None)
+    if d.get("native_only") and d.get("source_config",{}).get("type")=="postgres" and not before_init:
+        from source_intake import require_reference_store
+        require_reference_store(d["retrieval"])
     report.update(storage=_storage_and_inventory(d),database=_database(d,before_init=before_init),
                   status="PREFLIGHT_PASSED",purge_safe=False)
     return report
@@ -502,6 +523,7 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
     from reuse_materialize import run_one,run_docx,verify_output
     from visual_enrichment import run_pages,LocalQuota,safe_failure_code,visual_runtime
     p,q=d["capture"],d["retrieval"]
+    native_only=d.get("native_only",False)
     quota=LocalQuota(d["visual_llm"][1]) if d["visual_llm"] else None
     names=verify_output(q)
     from translation_stage import GoogleTranslation
@@ -525,7 +547,7 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
         from deferred_ocr import settings as ocr_settings
         # Each materializer holds an advisory-lock lease and may need a
         # second lease to load/publish; keep one additional coordinator lease.
-        required=ocr_settings(p)["workers"]+2*materializers+(workers if shared_ocr else 1)
+        required=(0 if native_only else ocr_settings(p)["workers"])+2*materializers+(workers if shared_ocr else 1)
         if d["pool_max_connections"]<required:
             raise ValueError(f"Parallel finish requires at least {required} pool connections")
     if workers>1 and admit is None and d.get("batch",{}).get("resource_guard"):
@@ -580,7 +602,12 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
         try:
             if stopped.is_set():
                 return "NOT_ADMITTED_SYSTEMIC"
+            if native_only and row["format"]!="pdf":
+                row.update(failure_stage="native_only",failure_code="NATIVE_ONLY_PDF_REQUIRED")
+                return "REVIEW_REQUIRED"
             if row.get("translate_existing"):
+                if native_only:
+                    raise ValueError("Translation is disabled in native-only mode")
                 from published_translation import translate_one
                 return translate_one(q,names,doc,translator)
             if row["format"]=="docx":
@@ -604,6 +631,15 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
                         raise ValueError("PDF receipt capture identity mismatch")
                     source_kw={"expected_capture_id":expected_capture,
                                "expected_extraction_hash":extraction_fingerprint(p)}
+                if native_only:
+                    stage="native_materialize"
+                    if not source_kw:
+                        raise ValueError("Native-only publication requires source binding")
+                    with stage_gate(materialize_gate,doc,stage):
+                        result=run_one(doc,q,names,enrichment=None,expected_source_hash=row["source_sha256"],protect_existing_vectors=True,**source_kw)
+                    log.info("finish doc=%s stage=%s status=%s total_elapsed=%.2fs",
+                             doc[:12],stage,result["status"],time.monotonic()-started)
+                    return result["status"]
                 stage="ocr_discovery"
                 tick=time.monotonic()
                 with stage_gate(ocr_gate,doc,stage):
@@ -1267,6 +1303,8 @@ def main(argv=None):
             parser.error("On-demand embeddings require uncapped reuse-existing mode")
         _database(d)
         print(json.dumps(run_embeddings(d,dry_run=True),indent=2,default=str),flush=True)
+    if d.get("native_only") and args.dispose_evidence:
+        parser.error("Native-only mode requires native text disposal, not full evidence disposal")
     multilingual=d["retrieval"].get("output",{}).get("text_contract")=="multilingual_v1"
     if multilingual and args.command=="run" and not args.dispose_evidence:
         args.dispose_after_text=True
@@ -1342,10 +1380,11 @@ def _execute_command(parser,args,d):
                 require_initialized(q)
             if d.get("enable_translation",True) and not d["translation"]:
                 parser.error("English retrieval requires authorized_translation=true; use capture for evidence only")
-            if not d["authorized_ocr"]:
-                parser.error("run requires authorized_ocr=true; use capture for native-only capture")
-            if not _database(d)["ocr_table_exists"]:
-                parser.error("Run init --apply once with authorized_ocr=true")
+            if not d.get("native_only",False):
+                if not d["authorized_ocr"]:
+                    parser.error("run requires authorized_ocr=true; set native_only=true for provider-free PDF ingestion")
+                if not _database(d)["ocr_table_exists"]:
+                    parser.error("Run init --apply once with authorized_ocr=true")
         run_id=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")+"-"+uuid.uuid4().hex
         receipt=d["receipts"]/(run_id+".jsonl")
         if cmd=="run" and q["output"]["text_contract"]=="multilingual_v1" and args.dispose_after_text:
@@ -1387,7 +1426,7 @@ def _execute_command(parser,args,d):
             # Native-first text disposal is independent of the optional vector
             # phase; overlap mode may already have completed its vector work.
             if result.get("streaming"):
-                code=int(bool(result["failed"] or result.get("invalid",0) or result.get("deferred",0) or result["discovery_errors"]))
+                code=int(bool(result["failed"] or result.get("invalid",0) or result.get("deferred",0) or result["discovery_errors"] or (d.get("native_only") and not result.get("all_native_publications_current",False))))
                 if result.get("stop_requested"):
                     from ingestion_control import STOPPED
                     stop_deferred=result["outcomes"].get("NOT_ADMITTED_STOP_REQUESTED",0)
@@ -1592,3 +1631,4 @@ if __name__=="__main__":
             logging.exception("Recoverable ingestion process failure; checkpoint resume eligible")
             raise SystemExit(RETRYABLE) from exc
         raise
+

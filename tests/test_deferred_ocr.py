@@ -152,6 +152,69 @@ class DeferredOcrUnitTests(unittest.TestCase):
         self.assertEqual(counts,{"TEXT_READY":1})
         self.assertEqual(claims,[4,4])
 
+    def test_form_widget_appearance_and_field_value_projection(self):
+        import fitz
+        from pdf_processor import _form_widget_elements, PageContent
+        from page_stage import _page_row, extraction_fingerprint
+        from types import SimpleNamespace
+        with fitz.open() as doc:
+            page=doc.new_page()
+            for i, value in enumerate((True, False, True)):
+                w=fitz.Widget()
+                w.field_type=fitz.PDF_WIDGET_TYPE_CHECKBOX
+                w.field_name=f"Test{i}"
+                w.rect=fitz.Rect(40,40+i*30,55,55+i*30)
+                w.field_value=value
+                page.add_widget(w)
+            page=doc.reload_page(page)
+            last=list(page.widgets())[-1]
+            doc.xref_set_key(last.xref,"AS","/Unknown")
+            page=doc.reload_page(page)
+            elements=_form_widget_elements(page)
+            payloads=[json.loads(e.text.removeprefix("PDF form widget ")) for e in elements]
+            self.assertEqual([p["state"] for p in payloads],
+                             ["CHECKED","UNCHECKED","UNRESOLVED"])
+            self.assertEqual([p["field_name"] for p in payloads],
+                             ["Test0","Test1","Test2"])
+            self.assertEqual(elements[-1].confidence,0.0)
+            content=PageContent(page_number=1,width=page.rect.width,height=page.rect.height,
+                                elements=elements)
+            struct=SimpleNamespace(doc_id="d",toc=[],file_path="test.pdf",file_name="test.pdf")
+            row=_page_row(content,struct,"source","version")
+            self.assertIn("UNCHECKED",row[8])
+            self.assertTrue(all(e["semantic_role"]=="form_widget" for e in json.loads(row[9])))
+        off=profile()
+        on=profile()
+        on["extraction"]["capture_form_widgets"]=True
+        self.assertNotEqual(extraction_fingerprint(off),extraction_fingerprint(on))
+
+    def test_explicit_empty_checkbox_value_with_off_appearance(self):
+        import fitz
+        from pdf_processor import _form_widget_elements
+        with fitz.open() as doc:
+            page = doc.new_page()
+            for i in range(3):
+                w = fitz.Widget()
+                w.field_type = fitz.PDF_WIDGET_TYPE_CHECKBOX
+                w.field_name = f"Empty{i}"
+                w.rect = fitz.Rect(40, 40+i*30, 55, 55+i*30)
+                w.field_value = False
+                page.add_widget(w)
+            page = doc.reload_page(page)
+            xrefs = [w.xref for w in page.widgets()]
+            doc.xref_set_key(xrefs[0], "V", "/")
+            doc.xref_set_key(xrefs[1], "V", "/Yes")
+            doc.xref_set_key(xrefs[2], "V", "null")
+            page = doc.reload_page(page)
+            data = [json.loads(e.text.removeprefix("PDF form widget "))
+                    for e in _form_widget_elements(page)]
+            self.assertEqual([x["state"] for x in data],
+                             ["UNCHECKED", "UNRESOLVED", "UNRESOLVED"])
+            self.assertEqual(data[0]["state_basis"], "off_appearance_explicit_empty_value")
+            self.assertEqual(data[0]["recorded_field_value"], "")
+            self.assertEqual(data[0]["direct_value_raw"], "/")
+            self.assertEqual(data[0]["appearance_state"], "Off")
+
     def test_retained_crop_normalizes_only_subpixel_boundary_noise(self):
         from visual_evidence import capture, read_region
         with tempfile.TemporaryDirectory() as folder:
@@ -169,8 +232,23 @@ class DeferredOcrUnitTests(unittest.TestCase):
             self.assertEqual(actual,expected)
             self.assertEqual(meta["pixel_bbox"],expected_meta["pixel_bbox"])
             self.assertEqual(meta["requested_bbox_pt"],requested)
-            for bbox in ([7.8,-0.01,604.2,792],[7.8,0,613,792],
-                         [-0.01,0,604.2,792],[7.8,0,604.2,793]):
+            # At 300 DPI, 0.24 pt is one rendered pixel. Verify that
+            # the crop is byte-identical to its visible page intersection
+            # and that the original requested geometry is retained.
+            for requested, visible in (
+                ([-0.24,0,604.2,792],[0,0,604.2,792]),
+                ([7.8,-0.24,604.2,792],[7.8,0,604.2,792]),
+                ([7.8,0,612.24,792],[7.8,0,612,792]),
+                ([7.8,0,604.2,792.24],[7.8,0,604.2,792]),
+                ([-0.24,-0.24,612.24,792.24],[0,0,612,792]),
+            ):
+                actual, meta = read_region(root/"retained",cid,1,requested,settings=visual)
+                expected, expected_meta = read_region(root/"retained",cid,1,visible,settings=visual)
+                self.assertEqual(actual,expected)
+                self.assertEqual(meta["pixel_bbox"],expected_meta["pixel_bbox"])
+                self.assertEqual(meta["requested_bbox_pt"],requested)
+            for bbox in ([7.8,-0.25,604.2,792],[7.8,0,613,792],
+                         [-0.25,0,604.2,792],[7.8,0,604.2,793]):
                 with self.assertRaisesRegex(ValueError,"outside retained page"):
                     read_region(root/"retained",cid,1,bbox,settings=visual)
 
@@ -631,7 +709,7 @@ class DeferredOcrPostgresTests(unittest.TestCase):
                             ("crop-recover",[7.8,-0.00006103515625,604.2,792],"FAILED_TERMINAL",reason),
                             ("crop-unrelated",[20,20,50,50],"FAILED_TERMINAL","Unrelated"),
                             ("crop-success",[20,20,50,50],"TEXT_READY",None),
-                            ("crop-bad",[7.8,-0.01,604.2,792],"FAILED_TERMINAL",reason),
+                            ("crop-bad",[7.8,-0.37,604.2,792],"FAILED_TERMINAL",reason),
                         ):
                             cur.execute(f"""INSERT INTO {self.n['ocr']} (
                                 asset_id,doc_id,source_hash,extraction_hash,ocr_hash,page_number,
@@ -890,3 +968,4 @@ class DeferredOcrPostgresTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+

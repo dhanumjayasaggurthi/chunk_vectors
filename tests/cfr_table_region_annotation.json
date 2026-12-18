@@ -1,0 +1,21 @@
+{
+  "source_url": "https://www.govinfo.gov/content/pkg/CFR-2025-title21-vol8/pdf/CFR-2025-title21-vol8.pdf",
+  "source_sha256": "617775273dda0dfd951a920d3b073a0b11517ffeab23990f0831711d747ab7f4",
+  "source_pages": 1171,
+  "annotation_scope": "Independently inspected table geometry, physical pages 415–417, excluding preceding caption and printed page number; two visible body rows transcribed from page 415. No logical-row ground truth for pages 416–417.",
+  "regions": [
+    {
+      "physical_page": 415, "bbox": [131.9, 654.4, 480.1, 707.5],
+      "physical_cell_annotation": {
+        "xs": [131.9, 184.54, 333.84, 480.1],
+        "ys": [689, 699.2, 707.5],
+        "expected": [
+          ["g1........................", "Sweet vernal grass.....................................................", "Anthoxanthum odoratum."],
+          ["g3........................", "Cocksfoot grass, Orchard grass.................................", "Dactylis glomerata."]
+        ]
+      }
+    },
+    {"physical_page": 416, "bbox": [131.9, 199, 480.1, 707.5]},
+    {"physical_page": 417, "bbox": [131.9, 199, 480.1, 707.5]}
+  ]
+}

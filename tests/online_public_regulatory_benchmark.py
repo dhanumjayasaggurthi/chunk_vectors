@@ -131,8 +131,14 @@ def extract(item, *, max_pages, batch_size, production_tables=False):
                 break
             processed += 1
             if processed%500==0:
-                LOG.info("Native benchmark pages attempted=%s/%s elapsed=%.2fs errors=%s",
-                         processed,item["pages"],time.monotonic()-start,len(errors))
+                # Spawned process workers do not necessarily inherit the
+                # caller's logging handlers. Flush bounded, evidence-linked
+                # progress to stdout so long runs remain observable.
+                print("NATIVE_PROGRESS="+json.dumps({
+                    "source_sha256":item["sha256"],"attempted_pages":processed,
+                    "source_pages":item["pages"],"elapsed_seconds":round(time.monotonic()-start,3),
+                    "errors_so_far":len(errors),"scope":"attempted pages, not completion"},
+                    separators=(",",":")),flush=True)
             if page.error:
                 errors.append({"page": page.page_number, "error": page.error[:250]})
                 continue
@@ -465,3 +471,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

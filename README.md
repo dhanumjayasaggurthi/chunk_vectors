@@ -2,9 +2,9 @@
 
 One configuration-driven Python pipeline for PDF/DOCX ingestion and existing PostgreSQL text-column embeddings. Sources: PostgreSQL inventory of S3 paths, direct S3 listing, or NAS. Destination: PostgreSQL + pgvector. No external queue or mandatory translation.
 
-**Start here:** this README is the deployment entry point. [Architecture and retrieval contract](docs/ARCHITECTURE.md) is the team handoff. [Operations and recovery](docs/OPERATIONS.md) covers troubleshooting, retention, monitoring and qualification.
+**Start here:** this README is the deployment entry point. For resuming engineering work across sessions, read [current qualification status and handoff](docs/PROJECT_STATUS.md) first on the active PR branch; verify its recorded revision against live CI. [Architecture and retrieval contract](docs/ARCHITECTURE.md) is the team handoff. [Operations and recovery](docs/OPERATIONS.md) covers troubleshooting, retention, monitoring and qualification.
 
-> Release status: implementation candidate under live deployment validation. A full 50-document public regulatory benchmark, five distinct 3,000+ page PDFs, and semantic accuracy/throughput qualification have not been demonstrated for this revision. Successful publication is a mechanical check, not scientific validation.
+> Production use does not establish semantic accuracy or throughput qualification for every document class. Successful publication is a mechanical check, not scientific validation. See [production fidelity and release qualification](docs/PRODUCTION_QUALIFICATION.md) and [confirmed GCP project quotas](docs/GCP_QUOTAS.md) before changing extraction semantics or provider allocations.
 
 ## 1. Install and configure once
 
@@ -265,7 +265,7 @@ Output namespaces (example profile name regulatory_identifiers):
 - chunk_metadata.metadata_extensions.regulatory_identifiers: local values and evidence
 - metadata_evidence.metadata_extensions.regulatory_identifiers: document evidence, independent rule fingerprint and source publication marker
 
-Existing scalar generated columns, profile_hash, ingestion checkpoint, native_text, chunk_text and chunk_vector remain unchanged. Profile names are namespaces; distinct names coexist and updating the same name replaces only that namespace. New fields are JSONB keys, not physical columns. If required, project them in SELECT queries; physical columns and indexes are separate DBA decisions. No automatic changes to embeddings or primary metadata fields. The backfill is a separate workload, not an inline ingestion hook.
+Existing scalar generated columns, profile_hash, ingestion checkpoint, native_text, chunk_text and chunk_vector remain unchanged. For fields with multiple source values use match_policy=all in this existing extension path; retain paired identifiers together and evidence per distinct value. Never overload scalar columns with comma-separated lists or JSON arrays. The retrieval team can use JSONB predicates on the existing fields without a physical schema change. Profile names are namespaces; distinct names coexist and updating the same name replaces only that namespace. New fields are JSONB keys, not physical columns. If required, project them in SELECT queries; physical columns and indexes are separate DBA decisions. No automatic changes to embeddings or primary metadata fields. The backfill is a separate workload, not an inline ingestion hook.
 
 ```sql
 SELECT DISTINCT doc_id, document_metadata #> '{metadata_extensions,regulatory_identifiers,protocol_numbers}' AS protocol_numbers
@@ -302,3 +302,7 @@ tail -f ingestion.log
 Inspect `resource_plan` in plan/preflight and `adaptive admission` / `guard_metrics` in ingestion logs for effective cores, memory headroom, thresholds and actual admission limit. The supervisor restarts explicitly classified transient failures (exit 76), including source admission timeout and selected source/SQLSTATE errors, up to five retries by default with 60, 120, 240, 480, 900 second delays. It keeps the existing lock, refuses restart if previous children remain, and resumes existing checkpoints. Override via `INGEST_RESTART_MAX_ATTEMPTS`, `INGEST_RESTART_INITIAL_SECONDS`, `INGEST_RESTART_MAX_SECONDS` (zero attempts disables). Generic exit 1, configuration errors, terminal OCR asset failures and intentional stop (75) are not automatically retried. Stop during backoff cancels the next attempt. Retries are bounded; permanent pressure still requires operator action. This is process-level recovery, not automatic host reboot or dynamic cross-server shard takeover.
 
 No changes to semantic profiles, persisted fingerprints, database tables, source content, rendering DPI or quality gates. The 2 GiB bootstrap estimate and worker scaling require real large-document load qualification; they do not guarantee optimal throughput or eliminate OOM risk.
+
+### Native interactive form qualification
+
+Candidate option: `[DEPLOYMENT] capture_form_widgets = true` (default false). Preserves existing native element and retrieval schema; no DDL. Qualify source states and retrieval first: the option changes native capture identity and can require controlled recapture/republication. Not a flattened/scanned checkbox recognizer. See [production qualification](docs/PRODUCTION_QUALIFICATION.md) for limitations and real-source benchmark results.

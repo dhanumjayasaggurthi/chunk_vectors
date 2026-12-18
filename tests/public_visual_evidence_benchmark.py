@@ -1,13 +1,16 @@
 """Public PDF evidence acceptance test; no databases, credentials or cloud AI.
 
-Downloads configured public PDFs, captures selected page
+Downloads configured public PDFs (or copies a checksum-pinned local public
+original for one named case), captures selected page
 ranges using configured DPI, checks exact rendered pixels, simulates interrupted capture,
 verifies no rendering on replay, then removes only the temporary public copy.
 This measures retained page evidence, NOT figure segmentation or OCR accuracy.
 """
 from __future__ import annotations
 
+import argparse
 import json
+import re
 import sys
 import tempfile
 import time
@@ -54,34 +57,57 @@ def benchmark_png_codecs(source, first, last, visual_settings):
             "codecs":totals,"renderer":str(fitz.VersionBind)}
 
 
-def check(spec, config):
+def copy_verified_public_pdf(original, destination, max_bytes, expected_sha256):
+    """Copy a public original to disposable workspace, never remove the input."""
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256 or ""):
+        raise ValueError("Local public fixture requires a recorded SHA-256")
+    size = 0
+    with Path(original).open("rb") as src, Path(destination).open("xb") as dst:
+        for block in iter(lambda: src.read(1024 * 1024), b""):
+            size += len(block)
+            if size > max_bytes:
+                raise ValueError("Public fixture exceeds download limit")
+            dst.write(block)
+    actual = digest_file(destination)
+    if actual != expected_sha256.lower():
+        raise ValueError("Local public fixture SHA-256 mismatch")
+    return actual
+
+
+def check(spec, config, *, local_pdf=None, source_sha256=None):
     import fitz
-    import requests
-    from requests.adapters import HTTPAdapter
-    from urllib3.util.retry import Retry
 
     name, url, first, last = spec
     with tempfile.TemporaryDirectory(prefix="public-visual-") as tmp:
         root = Path(tmp)
         source = root / "source.pdf"
         retained = root / "retained"
-        with requests.Session() as session:
-            session.mount("https://", HTTPAdapter(max_retries=Retry(
-                total=config['download_retries'], backoff_factor=1, status_forcelist=[429, 500, 502, 503, 504],
-                allowed_methods=["GET"])))
-            with session.get(url, stream=True, timeout=(config['connect_timeout'], config['read_timeout']),
-                             headers={"User-Agent": "Public regulatory extraction benchmark/1.0"}) as response:
-                response.raise_for_status()
-                size = 0
-                with source.open("wb") as stream:
-                    for block in response.iter_content(1024*1024):
-                        size += len(block)
-                        if size > config['max_download_bytes']:
-                            raise ValueError("Public fixture exceeds download limit")
-                        stream.write(block)
-        source_hash = digest_file(source)
+        if local_pdf is not None:
+            source_hash = copy_verified_public_pdf(
+                local_pdf, source, config["max_download_bytes"], source_sha256)
+        else:
+            import requests
+            from requests.adapters import HTTPAdapter
+            from urllib3.util.retry import Retry
+            with requests.Session() as session:
+                session.mount("https://", HTTPAdapter(max_retries=Retry(
+                    total=config['download_retries'], backoff_factor=1, status_forcelist=[429, 500, 502, 503, 504],
+                    allowed_methods=["GET"])))
+                with session.get(url, stream=True, timeout=(config['connect_timeout'], config['read_timeout']),
+                                 headers={"User-Agent": "Public regulatory extraction benchmark/1.0"}) as response:
+                    response.raise_for_status()
+                    size = 0
+                    with source.open("wb") as stream:
+                        for block in response.iter_content(1024*1024):
+                            size += len(block)
+                            if size > config['max_download_bytes']:
+                                raise ValueError("Public fixture exceeds download limit")
+                            stream.write(block)
+            source_hash = digest_file(source)
         native_validation = None
         with fitz.open(source) as pdf:
+            if not pdf.is_pdf or pdf.needs_pass:
+                raise ValueError("Public fixture must be an accessible PDF")
             count = pdf.page_count
             last = last or count
             if not first <= last <= count :
@@ -100,10 +126,17 @@ def check(spec, config):
             # injection on every selected physical page of the actual PDF.
             from diagnose_pdf_tables import validate_recovery
             tick=time.monotonic()
-            checked=validate_recovery(str(source),list(range(first,last+1)))
+            checked=validate_recovery(str(source),list(range(first,last+1)),capture_form_widgets=True)
+            widget_states = {}
+            for row in checked:
+                for state, count_in_row in row["form_widget_states"].items():
+                    widget_states[state] = widget_states.get(state, 0) + count_in_row
             native_validation={"pages":len(checked),
                                "successful":sum(x["status"]=="SUCCESS" for x in checked),
                                "structured_tables":sum(x["structured_tables"] for x in checked),
+                               "form_widgets":sum(x["form_widgets"] for x in checked),
+                               "form_widget_states":widget_states,
+                               "unresolved_form_widgets":sum(x["unresolved_form_widgets"] for x in checked),
                                "deferred_regions":sum(len(x["deferred_candidates"]) for x in checked),
                                "elapsed_seconds":round(time.monotonic()-tick,3),
                                "failures":[{"page":x["page"],"error":x["error"]}
@@ -116,6 +149,15 @@ def check(spec, config):
                 print("PUBLIC_NATIVE_FAILURE_DIAGNOSTICS="+json.dumps(
                     {"source":name,"candidates":diagnose(str(source),numbers)}),flush=True)
             assert native_validation["successful"]==last-first+1, native_validation
+            # Independently inspected blank CIOMS template, one immutable
+            # source version. Do not let a changed download silently replace
+            # the real-source checkbox regression.
+            if name == "cioms_suspect_reaction":
+                assert source_hash == "e6f6bad7ad09225e30d8b0e4dec1f033732260db0464439ff94d0e17e8a805dc", "CIOMS source changed; re-adjudicate widget truth"
+                assert first == last == count == 1, "Unexpected CIOMS page range"
+                assert native_validation["form_widgets"] == 15, native_validation
+                assert native_validation["unresolved_form_widgets"] == 0, native_validation
+                assert native_validation["form_widget_states"] == {"UNCHECKED": 15}, native_validation
         kw = dict(settings=config["visual_evidence"], policy_id="public-benchmark", authorized_page_derivatives=True)
         # Exercise the exact native-worker open-handle path on complete public
         # documents, comparing with independently scheduled parallel capture.
@@ -463,6 +505,7 @@ def check(spec, config):
             assert not disposal["purge_safe"]
         return {
             "source": name, "url": url, "source_sha256": source_hash,
+            "source_acquisition": "local_checksum_verified" if local_pdf is not None else "live_download",
             "mock_proof_filesystem_disposal":disposal,
             "source_pages": count, "tested_pages": n, "first": first, "last": last,
             "strict_native_validation":native_validation,
@@ -560,12 +603,28 @@ def check_long(config):
 
 
 def main():
-    if len(sys.argv) not in (3,4):
-        raise SystemExit("usage: public_visual_evidence_benchmark.py CONFIG REPORT [CASE]")
-    config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    output = Path(sys.argv[2])
-    if len(sys.argv)==4:
-        case=sys.argv[3]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("report", type=Path)
+    parser.add_argument("case", nargs="?")
+    parser.add_argument("--local-pdf", type=Path,
+                        help="Approved original for one named public case")
+    parser.add_argument("--source-sha256", help="Previously recorded hash of the original")
+    args = parser.parse_args()
+    if args.local_pdf is not None:
+        if (not args.case or args.case == "synthetic_long_document"
+                or not re.fullmatch(r"[0-9a-fA-F]{64}", args.source_sha256 or "")):
+            parser.error("--local-pdf requires one named public case and --source-sha256")
+        if (args.report.resolve() == args.local_pdf.resolve()
+                or (args.report.exists() and args.local_pdf.exists()
+                    and args.report.samefile(args.local_pdf))):
+            parser.error("Report must not overwrite the local public original")
+    elif args.source_sha256 is not None:
+        parser.error("--source-sha256 requires --local-pdf")
+    config = json.loads(args.config.read_text(encoding="utf-8"))
+    output = args.report
+    if args.case is not None:
+        case = args.case
         if case=="synthetic_long_document":
             if "long_document_stress" not in config:
                 raise ValueError("Missing configured long-document test")
@@ -580,7 +639,8 @@ def main():
     # per document, measuring serial vs parallel on the same runner.
     for spec in config["sources"]:
         try:
-            result = check(spec,config)
+            result = check(spec, config, local_pdf=args.local_pdf,
+                           source_sha256=args.source_sha256)
             serialized = json.dumps(result, allow_nan=False)
             results.append(result)
             print(serialized, flush=True)
@@ -605,3 +665,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

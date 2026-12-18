@@ -257,7 +257,8 @@ def iter_assets(profile,doc):
             threshold=cfg["full_page_ocr_min_native_chars"]
             candidates=any(el.get("visual_asset") or el.get("unresolved_region") for el in elements)
             native_chars=sum(len(el.get("text") or "") for el in elements
-                             if el.get("type")=="text")
+                             if el.get("type")=="text"
+                             and el.get("semantic_role")!="form_widget")
             if threshold and candidates and native_chars<threshold:
                 if cfg["retained_evidence"] is None:
                     raise ValueError("Full page OCR requires retained evidence")

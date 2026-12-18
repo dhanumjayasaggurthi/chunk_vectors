@@ -554,11 +554,13 @@ def _read_loaded_region(loaded, bbox):
         page_rect = fitz.Rect(record["page_rect"])
         rotated = box * rotation
         if not page_rect.contains(rotated):
-            # Image transforms in PDF float32 coordinates can overshoot a
-            # page edge by a fraction of a point. Only normalize numerical
-            # noise (0.001 pt = 0.0042 px at 300 DPI); never accept a materially
-            # off-page crop. Keep the original requested bbox in provenance.
-            epsilon = 0.001
+            # A PDF image can extend fractionally beyond the visible page.
+            # Permit at most one rendered pixel of overflow on each edge,
+            # plus the historical floating-point allowance. Intersect with
+            # the rendered page only; no visible in-page pixels are discarded.
+            # Larger overflows, empty intersections and invalid pixel bounds
+            # remain errors. Preserve the original requested bbox in provenance.
+            epsilon = 72.0 / dpi + 0.001
             overflow = max(page_rect.x0-rotated.x0, page_rect.y0-rotated.y0,
                            rotated.x1-page_rect.x1, rotated.y1-page_rect.y1)
             if overflow > epsilon:

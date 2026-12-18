@@ -66,6 +66,7 @@ def settings(profile):
         "max_render_pixels":50_000_000,
         "ocr_enabled":True,
         "capture_rich_text":False,
+        "capture_form_widgets":False,
         "publish_unreviewed_vector_regions":False,
         "approved_image_manifest":"",
         "capture_table_structure":False,
@@ -77,14 +78,15 @@ def settings(profile):
         "profile_stage_timings":False,
         "native_table_prepass":False,
         "native_open_grid_body":False,
+        "native_open_sided_evidence":False,
         "empty_table_policy":"fail",
         "retained_evidence":None,
     }
     result.update(opts)
-    for flag in ("native_table_prepass","native_open_grid_body"):
+    for flag in ("native_table_prepass","native_open_grid_body","native_open_sided_evidence","capture_form_widgets"):
         if type(result[flag]) is not bool:
             raise ValueError(flag+" must be boolean")
-    if (result["native_table_prepass"] or result["native_open_grid_body"]) and (
+    if (result["native_table_prepass"] or result["native_open_grid_body"] or result["native_open_sided_evidence"]) and (
             result["worker_backend"]!="processes"
             or result["visual_processing"]!="preserve_defer"
             or not result["capture_table_structure"]
@@ -136,6 +138,10 @@ def extraction_fingerprint(profile) -> str:
         semantic["native_table_prepass_version"]=1
     if cfg["native_open_grid_body"]:
         semantic["native_open_grid_body_version"]=1
+    if cfg["native_open_sided_evidence"]:
+        semantic["native_open_sided_evidence_version"]=1
+    if cfg["capture_form_widgets"]:
+        semantic["form_widget_projection_version"]=2
     # Deferred visual preservation changes page content; version it independently.
     if cfg["empty_table_policy"]!="fail":
         semantic["empty_table_policy"]=cfg["empty_table_policy"]
@@ -404,12 +410,25 @@ def _page_row(page, struct, source, extraction_hash, *, forbid_vector_preview=Fa
             if getattr(element,"semantic_role",""):
                 entry["semantic_role"]=element.semantic_role
                 entry["heading_level"]=element.heading_level
+        if getattr(element, "semantic_role", "") == "form_widget":
+            entry["semantic_role"]="form_widget"
+            entry["heading_level"]=0
         if getattr(element, "language", ""):
             entry["language"]=element.language
         if getattr(element,"ocr_regions",None):
             entry["ocr_regions"]=element.ocr_regions
             entry["ocr_render_dpi"]=OCR_RENDER_DPI
         geometry.append(entry)
+    candidate=getattr(page,"open_sided_candidate",None)
+    if candidate is not None:
+        if page.is_blank or getattr(page,"rotation",0):
+            raise ValueError("Open-sided evidence requires a nonblank unrotated physical page")
+        from open_sided_evidence import build_evidence, PAGE_RECORD_TYPE
+        evidence=build_evidence(candidate,source_sha256=source,physical_page=page.page_number,
+                                page_bbox=[0,0,float(page.width),float(page.height)])
+        # Append last so existing deferred-OCR element positions remain stable.
+        # No text, element bbox, or logical source_table is added.
+        geometry.append({"type":PAGE_RECORD_TYPE,"evidence":evidence})
     payload=json.dumps(geometry,ensure_ascii=False,separators=(",",":"),
                        allow_nan=False)
     return (
@@ -802,6 +821,7 @@ def stage_one(
             str(path),doc_id,path.name,strict=True,
             max_render_pixels=cfg["max_render_pixels"],
             capture_rich_text=cfg["capture_rich_text"],
+            capture_form_widgets=cfg["capture_form_widgets"],
             approved_image_assets=approved_images,
             capture_table_structure=cfg["capture_table_structure"],
             max_table_source_json_bytes=cfg["max_table_source_json_bytes"],
@@ -811,6 +831,7 @@ def stage_one(
             profile_page_timings=cfg["profile_stage_timings"],
             experimental_table_prepass=cfg["native_table_prepass"],
             recover_open_grid_body=cfg["native_open_grid_body"],
+            capture_open_sided_evidence=cfg["native_open_sided_evidence"],
         )
         # Existing native publication and evidence checkpoints are independent.
         evidence=None
@@ -1131,3 +1152,5 @@ def main(argv=None):
 
 if __name__=="__main__":
     raise SystemExit(main())
+
+

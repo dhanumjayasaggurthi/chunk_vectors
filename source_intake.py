@@ -340,6 +340,21 @@ def reference_relation(profile):
     return schema + "." + _safe_identifier(name.strip('"') + "_source_refs")
 
 
+def require_reference_store(profile):
+    """Native-only qualification reuses the existing inventory reference relation without DDL."""
+    from db import get_conn
+    relation=reference_relation(profile)
+    conn=get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass(%s)",(relation,))
+            if cur.fetchone()[0] is None:
+                raise ValueError("Source reference table absent; DBA must provision the existing source reference store before native-only ingestion")
+    finally:
+        conn.rollback()
+        conn.close()
+
+
 def init_reference_store(profile):
     from db import get_conn
     relation = reference_relation(profile)

@@ -42,6 +42,7 @@ on:
       - profiles/visual_enrichment_example.json
       - profiles/visual_enrichment_execution_example.json
       - tests/public_visual_evidence_benchmark.py
+      - tests/test_public_visual_evidence_benchmark.py
       - tests/public_visual_evidence_sources.json
       - profiles/visual_evidence_example.json
       - source_evidence_archive.py
@@ -127,6 +128,7 @@ jobs:
       - run: python -m py_compile rich_document.py translation_stage.py pdf_processor.py page_stage.py extracted_source.py processing_profile.py figure_recovery.py source_evidence_archive.py logger.py
       - run: python -m py_compile db.py db_pool.py configurable_chunking.py semantic_chunking_v2.py table_continuity.py metadata_extractor.py
       - run: python -m unittest discover -s tests -p test_rich_document.py -v
+      - run: python -m unittest discover -s tests -p test_public_visual_evidence_benchmark.py -v
       - run: python -m unittest discover -s tests -p test_figure_recovery.py -v
       - run: python -m unittest discover -s tests -p test_visual_enrichment.py -v
       - run: python -m unittest discover -s tests -p test_docx_evidence.py -v

@@ -29,6 +29,17 @@ class MetadataRefreshTests(unittest.TestCase):
         self.assertEqual(values["applications"],[{"type":"IND","number":"123456"},{"type":"NDA","number":"234567"}])
         self.assertEqual([e["page"] for e in evidence["protocol_numbers"]],[1,5000])
 
+    def test_fda_application_labels_and_multiple_pairs_on_one_line(self):
+        # Small transcription fixtures from FDA NDA 214120 and 204677 reviews.
+        c=Collector(self.p["document"],256)
+        c.add("Application Number NDA 214120",{"page":2})
+        c.add("NDA # and Supplement # NDA 204677 (sequence 031, 032), IND 78868",{"page":3})
+        values,evidence=c.result()
+        self.assertEqual(values["applications"],[
+            {"type":"NDA","number":"214120"},{"type":"NDA","number":"204677"},
+            {"type":"IND","number":"78868"}])
+        self.assertEqual([e["page"] for e in evidence["applications"]],[2,3,3])
+
     def test_same_number_different_application_type_keeps_pair(self):
         c=Collector(self.p["document"],256)
         c.add("IND 123456\nNDA 123456",{"page":1})

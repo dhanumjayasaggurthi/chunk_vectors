@@ -152,7 +152,7 @@ def identity(d,row):
 def semantics(d):
     from page_stage import extraction_fingerprint
     from deferred_ocr import ocr_fingerprint,settings
-    return _hash({"version":1,"retrieval":d["retrieval"]["_fingerprint"],
+    return _hash({"version":1,**({"mode":"native_only"} if d.get("native_only") else {}),"retrieval":d["retrieval"]["_fingerprint"],
                   "native":extraction_fingerprint(d["capture"]),
                   "ocr":ocr_fingerprint(settings(d["capture"])),
                   "visual_model":d["visual_llm"][0] if d["visual_llm"] else None,
@@ -337,6 +337,8 @@ def _mark_path(d,row,semantic,*,complete):
     n=identifiers(d["retrieval"])
     metadata={"source_relative_path":row["source_relative_path"],"source_format":row["format"],
               "ingestion_checkpoint":semantic if complete else None,
+              "ingestion_mode":"native_only" if d.get("native_only") else "full",
+              "ocr_visual_status":"NOT_REQUESTED" if d.get("native_only") else ("PROCESSED" if complete else "REVIEW_REQUIRED"),
               "source_type":row.get("source_type","nas"),"canonical_source_uri":row["path"]}
     for field in ("source_version","source_table","r_object_id","reference_id","inventory_row_id"):
         if field in row:
@@ -377,7 +379,8 @@ def run(d,receipt,*,policy,published=None):
     validate_isolation(d,policy,fresh=False,text_only=True)
     # Always bound the handoff: even when legacy overlap_enrichment was off,
     # stream to finish rather than staging the entire corpus.
-    if d["overlap_enrichment"]:
+    native_only=d.get("native_only",False)
+    if d["overlap_enrichment"] and not native_only:
         try:
             cfg,readers=_overlap_batch(d)
         except ValueError:
@@ -397,7 +400,7 @@ def run(d,receipt,*,policy,published=None):
     capacity=cfg["workers"]+d["limits"]["finish_workers"]
     active=set()
     pending={}
-    sequential=not bool(readers)
+    sequential=not bool(readers or native_only)
     capture_buffer=[]
     inbox=queue.Queue(maxsize=capacity)
     condition=threading.Condition()
@@ -415,7 +418,11 @@ def run(d,receipt,*,policy,published=None):
     from source_spool import DownloadSpool
     spool=None
     if source_config["type"]=="postgres":
-        init_reference_store(d["retrieval"])
+        if native_only:
+            from source_intake import require_reference_store
+            require_reference_store(d["retrieval"])
+        else:
+            init_reference_store(d["retrieval"])
     active_docs=set()
     receipt=Path(receipt)
     with receipt.open("x",encoding="utf-8") as output:
@@ -425,7 +432,9 @@ def run(d,receipt,*,policy,published=None):
                 record_reference(d["retrieval"],row,final,result)
             fmt=row.get("format") or Path(row["path"]).suffix.lower()[1:]
             with condition:
-                record={**result,"format":fmt,"publication_status":final}
+                record={**result,"format":fmt,"publication_status":final,
+                        "ingestion_mode":"native_only" if native_only else "full",
+                        "ocr_visual_status":"NOT_REQUESTED" if native_only else ("PROCESSED" if final in ("SUCCESS","SKIPPED") else "REVIEW_REQUIRED")}
                 if row.get("doc_id"):
                     record.update(doc_id=row["doc_id"],capture_id=row.get("capture_id"),
                                   source_sha256=row.get("source_sha256"))
@@ -921,7 +930,8 @@ def run(d,receipt,*,policy,published=None):
     summary={**{k:counts[k] for k in ("discovered","processed","successful","skipped","invalid","unsupported","failed","deferred","discovery_errors")},
              "by_format":{fmt:{k:by_format[fmt][k] for k in ("discovered","processed","successful","skipped","invalid","unsupported","failed","deferred")}
                           for fmt in ("pdf","docx")}}
-    return {**summary,"streaming":True,"stop_requested":stopped,"discovery_complete":not stopped,
+    current=not stopped and not counts["failed"] and not counts["invalid"] and not counts["deferred"] and not counts["discovery_errors"]
+    return {**summary,"streaming":True,"native_only":native_only,"stop_requested":stopped,"discovery_complete":not stopped,
             "inventory_documents":counts["discovered"],"receipts":counts["processed"],
             "outcomes":dict(outcomes),"retrieval":dict(retrieval),"max_in_flight_observed":peak,
             "in_flight_capacity":capacity,"elapsed_seconds":round(time.monotonic()-started,3),
@@ -930,7 +940,8 @@ def run(d,receipt,*,policy,published=None):
                        "enrichment_documents_in_flight":d["limits"]["finish_workers"]},
             "all_local_capture_verified":bool(not stopped and counts["discovered"] and outcomes["LOCAL_CAPTURE_VERIFIED"]==counts["discovered"]),
             "all_documents_accounted":not counts["discovery_errors"] and counts["processed"]==counts["discovered"],
-            "all_publications_current":not stopped and not counts["failed"] and not counts["invalid"] and not counts["deferred"] and not counts["discovery_errors"],
+            "all_publications_current":current and not native_only,
+            "all_native_publications_current":bool(current and counts["discovered"] and not counts["unsupported"]) if native_only else None,
             "temporary_downloads":spool.report() if spool is not None else None,
             "disposal":{"status":"INCREMENTAL","outcomes":dict(disposal),"reclaimed_bytes":owners.reclaimed_bytes,"purge_safe":False},
             "purge_safe":False,"durable_storage_verified":False}

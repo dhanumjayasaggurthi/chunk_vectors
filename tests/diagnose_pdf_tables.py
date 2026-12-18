@@ -138,7 +138,7 @@ def open_grid_probe(page,table):
             'nonspace_characters':sum(sum(c.values()) for c in expected.values()),'logical_rows_verified':False}
 
 
-def validate_recovery(file_path: str, pages: list[int]) -> list[dict]:
+def validate_recovery(file_path: str, pages: list[int], *, capture_form_widgets=False) -> list[dict]:
     """Run the production native page path on selected pages, without DB/API."""
     import fitz
     import pdfplumber
@@ -148,6 +148,7 @@ def validate_recovery(file_path: str, pages: list[int]) -> list[dict]:
         file_path,"diagnostic",Path(file_path).name,strict=True,
         capture_rich_text=True,capture_table_structure=True,
         preserve_uninterpreted_visuals=True,empty_table_policy="preserve_defer",
+        capture_form_widgets=capture_form_widgets,
     )
     results=[]
     with fitz.open(file_path) as pdf, pdfplumber.open(file_path) as plumb:
@@ -164,12 +165,21 @@ def validate_recovery(file_path: str, pages: list[int]) -> list[dict]:
                             page.elements,page.staged_table_results,strict=True)
                     except (ValueError,RuntimeError) as exc:
                         error=str(exc)
+                widget_states = {}
+                for element in page.elements:
+                    if element.semantic_role == "form_widget":
+                        state = json.loads(element.text.removeprefix("PDF form widget "))["state"]
+                        widget_states[state] = widget_states.get(state, 0) + 1
                 results.append({
                     "page":number,"status":"FAILED" if error else "SUCCESS",
                     "error":error,
                     "native_chars":sum(len(e.text) for e in page.elements
                                        if e.element_type==ElementType.TEXT),
                     "structured_tables":sum(e.source_table is not None for e in page.elements),
+                    "form_widgets":sum(e.semantic_role=="form_widget" for e in page.elements),
+                    "form_widget_states":widget_states,
+                    "unresolved_form_widgets":sum(e.semantic_role=="form_widget" and e.confidence==0.0
+                                                  for e in page.elements),
                     "deferred_candidates":[e.unresolved_region["candidate_index"]
                         for e in page.elements if e.unresolved_region],
                 })
@@ -218,3 +228,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

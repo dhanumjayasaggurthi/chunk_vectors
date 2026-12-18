@@ -21,6 +21,41 @@ def _crash():
 
 
 class StreamingResilienceTests(unittest.TestCase):
+    def test_native_only_checkpoint_is_distinct_from_full(self):
+        d={"retrieval":{"_fingerprint":"profile"},"capture":{},"visual_llm":None,"docx":{}}
+        modules={"page_stage":SimpleNamespace(extraction_fingerprint=lambda _:"native"),
+                 "deferred_ocr":SimpleNamespace(settings=lambda _:{},ocr_fingerprint=lambda _:"ocr")}
+        with patch.dict(sys.modules,modules):
+            self.assertEqual(stream.semantics(d),stream.semantics({**d,"native_only":False}))
+            self.assertNotEqual(stream.semantics(d),stream.semantics({**d,"native_only":True}))
+
+    def test_native_only_finisher_never_calls_providers(self):
+        import production
+        publish=Mock(return_value={"status":"SUCCESS"})
+        ocr=Mock()
+        visual=Mock()
+        translate=Mock()
+        modules={
+            "deferred_ocr":SimpleNamespace(enqueue=ocr,run=ocr,retrieval_results=ocr),
+            "reuse_materialize":SimpleNamespace(run_one=publish,run_docx=Mock(),verify_output=lambda _:{"source_binding":True}),
+            "visual_enrichment":SimpleNamespace(run_pages=visual,LocalQuota=Mock(),safe_failure_code=lambda exc:type(exc).__name__,visual_runtime=Mock()),
+            "translation_stage":SimpleNamespace(GoogleTranslation=translate),
+            "page_stage":SimpleNamespace(extraction_fingerprint=lambda _:"fingerprint"),
+            "visual_evidence":SimpleNamespace(capture_identity=lambda *a:{},_capture_id=lambda _:"c"*64)}
+        d={"native_only":True,"capture":{"extraction":{"retained_evidence":{"visual_settings":{},"policy_id":"test","renderer":"test"}}},
+           "retrieval":{"output":{"text_contract":"multilingual_v1"}},"visual_llm":None,
+           "enable_translation":False,"authorized_ocr":False,"limits":{}}
+        row={"doc_id":"d"*64,"format":"pdf","source_sha256":"a"*64,"capture_id":"c"*64,"status":"LOCAL_CAPTURE_VERIFIED"}
+        with patch.dict(sys.modules,modules):
+            self.assertEqual(production.finish_captured(d,None,records=[json.dumps(row)]),{"SUCCESS":1})
+        publish.assert_called_once()
+        self.assertIsNone(publish.call_args.kwargs["enrichment"])
+        self.assertTrue(publish.call_args.kwargs["protect_existing_vectors"])
+        self.assertEqual(publish.call_args.kwargs["expected_capture_id"],"c"*64)
+        ocr.assert_not_called()
+        visual.assert_not_called()
+        translate.assert_not_called()
+
     def test_finishing_longer_than_timeout_starts_fresh_idle_budget(self):
         wait=stream._AdmissionWait(10)
         for now in (0,10,100,1000):

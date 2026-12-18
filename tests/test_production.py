@@ -143,6 +143,22 @@ class EvidenceLifecycleTests(unittest.TestCase):
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_native_only_configuration_requires_all_providers_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path,c=fixture(Path(tmp))
+            c["PIPELINE"].update(text_contract="multilingual_v1",enable_translation="false",enable_embeddings="false")
+            c["DEPLOYMENT"].update(native_only="true",authorized_ocr="false",authorized_visual_llm="false",authorized_translation="false",authorized_embedding="false",auto_tune="false")
+            save(path,c)
+            d=resolve_configuration(path,command="run")
+            self.assertTrue(d["native_only"])
+            self.assertFalse(d["authorized_ocr"])
+            self.assertFalse(d["enable_translation"])
+            self.assertFalse(d["enable_embeddings"])
+            c["DEPLOYMENT"]["authorized_ocr"]="true"
+            save(path,c)
+            with self.assertRaisesRegex(ValueError,"native_only requires"):
+                resolve_configuration(path,command="run")
+
     def test_uncapped_recursive_discovery_and_census(self):
         from retention_batch import iter_source_files,settings
         from corpus_census import run

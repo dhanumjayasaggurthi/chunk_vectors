@@ -72,7 +72,7 @@
     ],
     [
       "fda_medwatch_3500a",
-      "https://www.fda.gov/media/69876/download?attachment=",
+      "https://www.fda.gov/media/69876/download",
       1,
       0
     ]
@@ -162,3 +162,4 @@
     "fda_medwatch_3500a_2015_layout_proof"
   ]
 }
+

@@ -115,7 +115,7 @@ Example destination regulatory.regulatory_chunks; actual relation from POSTGRES.
 | report_date | text GENERATED STORED | Publish | document_metadata projection; nullable, even though semantic rule may be date |
 | study_identifier | text GENERATED STORED | Publish | chunk_metadata projection; nullable |
 
-Total: 26 columns. Additional metadata keys are JSONB, not automatically generated SQL columns. Do not write generated columns directly.
+Total: 26 columns. This physical schema is the established retrieval contract and must remain unchanged for production fidelity improvements. Do not write generated columns directly. Additional or repeated metadata values belong in the existing metadata_extensions namespaces, not new columns or tables. Use the existing metadata_refresh.py rule profile with match_policy=all for distinct arrays and groups for paired identifiers; preserve scalar projections and their semantics. See [metadata-only extensions and historical backfill](../README.md#metadata-only-extensions-and-historical-backfill).
 
 ### Field lifecycle (recommended independent workloads)
 
@@ -177,6 +177,8 @@ flowchart LR
 Each host reads inventory lazily; active capacity is bounded by configured worker/finish budgets. Downloads reserve source bytes and disk floor; full page renders may be much larger than the PDF. Successful temporary evidence is removed only after mechanical completion audit and ownership checks if retention disabled. Failed/shared/unmanaged evidence may remain. Soft disk free-space checks are not hard filesystem quotas. Static sharding hashes normalized path for valid rows; no automatic failover/rebalancing. Some admission operations and receipt commits remain serial. GCP/Azure quotas, page complexity, DB I/O, disk and failed-evidence accumulation bound throughput. Per-document capture timeout is cooperative on POSIX, not an end-to-end hard deadline.
 
 ## 8. Acceptance and open items
+
+Source fidelity and sustained processing speed are both mandatory. Measure successful publication throughput and resource use against the same corpus and baseline; agree minimum throughput and latency targets before release. A 6,000+ page qualification case is a stress-test floor, not an application page limit. See [production qualification](PRODUCTION_QUALIFICATION.md) and [confirmed GCP quotas](GCP_QUOTAS.md).
 
 - Full public corpus: at least 50 distinct full regulatory PDFs plus five distinct 3,000+ page PDFs; benchmark tooling exists, results for this release not established.
 - Representative scans, native tables, multi-page tables, charts and non-text images: compare to source and adjudicate numeric/cell/label accuracy, metadata precision/coverage and retrieval recall.

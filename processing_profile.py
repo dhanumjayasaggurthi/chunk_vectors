@@ -90,6 +90,8 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
             "embedding.lease_seconds", "embedding.enqueue_page_size",
             "extraction.schema", "extraction.table", "extraction.retained_evidence",
             "extraction.native_table_prepass", "extraction.native_open_grid_body",
+            "extraction.native_open_sided_evidence", "extracted_content.source_hash_column",
+            "extraction.capture_form_widgets",
             "output.schema", "output.table", "output.text_contract", "embedding.dimensions",
             "deferred_ocr.render_dpi", "deferred_ocr.retained_evidence",
             "extracted_content.schema", "extracted_content.table",
@@ -142,7 +144,7 @@ def validate_profile(profile: dict) -> None:
                               "page_column", "position_column", "file_path_column",
                               "file_name_column", "element_json_column", "width_column",
                               "height_column", "rotation_column", "section_column",
-                              "page_end_column", "source_columns"},
+                              "page_end_column", "source_columns", "source_hash_column"},
         "output": {"schema", "table", "text_contract"},
     }
     if "deferred_ocr" in profile:
@@ -158,12 +160,13 @@ def validate_profile(profile: dict) -> None:
             "chart_descriptions_enabled", "table_summaries_enabled",
             "max_quota_wait_seconds", "ocr_enabled",
             "max_window_raster_bytes", "max_render_pixels",
-            "chart_workers", "capture_rich_text",
+            "chart_workers", "capture_rich_text", "capture_form_widgets",
             "publish_unreviewed_vector_regions", "approved_image_manifest",
             "capture_table_structure", "max_table_source_json_bytes",
             "visual_processing", "max_visual_regions_per_page",
             "worker_backend", "worker_recycle_documents", "profile_stage_timings",
             "empty_table_policy", "retained_evidence", "native_table_prepass", "native_open_grid_body",
+            "native_open_sided_evidence",
         }
     for section, allowed in allowed_nested.items():
         unexpected = set(profile[section]) - allowed
@@ -283,6 +286,9 @@ def validate_profile(profile: dict) -> None:
             if not isinstance(value, str) or not re.fullmatch(r"[a-z_][a-z0-9_]{0,49}", value, re.I):
                 raise ValueError("Invalid output table identifier")
     source = profile["extracted_content"]
+    if "source_hash_column" in source and (not isinstance(source["source_hash_column"],str)
+            or not re.fullmatch(r"[a-z_][a-z0-9_]*",source["source_hash_column"],re.I)):
+        raise ValueError("Invalid extracted_content.source_hash_column")
     if "source_columns" in source:
         mapping = source["source_columns"]
         if not isinstance(mapping, dict) or len(mapping) > 50:
@@ -302,7 +308,7 @@ def validate_profile(profile: dict) -> None:
                 r"[a-z_][a-z0-9_]{0,45}",value,re.I,
             ):
                 raise ValueError("extraction." + required + " requires a safe table identifier")
-        for field in ("enabled", "ocr_enabled", "capture_rich_text",
+        for field in ("enabled", "ocr_enabled", "capture_rich_text", "capture_form_widgets",
                       "capture_table_structure",
                       "publish_unreviewed_vector_regions", "chart_descriptions_enabled",
                       "table_summaries_enabled"):
@@ -337,16 +343,24 @@ def validate_profile(profile: dict) -> None:
         worker_backend=extract.get("worker_backend","threads")
         if worker_backend not in ("threads","processes"):
             raise ValueError("extraction.worker_backend must be threads or processes")
-        for flag in ("native_table_prepass","native_open_grid_body"):
+        for flag in ("native_table_prepass","native_open_grid_body","native_open_sided_evidence"):
             if type(extract.get(flag,False)) is not bool:
                 raise ValueError("extraction."+flag+" must be boolean")
-        if (extract.get("native_table_prepass",False) or extract.get("native_open_grid_body",False)) and (worker_backend!="processes"
+        if (extract.get("native_table_prepass",False) or extract.get("native_open_grid_body",False)
+                or extract.get("native_open_sided_evidence",False)) and (worker_backend!="processes"
                         or extract.get("visual_processing","blocking")!="preserve_defer"
                         or not extract.get("capture_table_structure",False)
                         or extract.get("ocr_enabled",True)
                         or extract.get("chart_descriptions_enabled",True)
                         or extract.get("table_summaries_enabled",False)):
             raise ValueError("Native table options require structured native preserve_defer process extraction")
+        if extract.get("native_open_sided_evidence",False):
+            required={"source_hash_column":"source_hash","page_column":"page_number",
+                      "page_end_column":"page_end","element_json_column":"elements",
+                      "width_column":"page_width","height_column":"page_height",
+                      "rotation_column":"page_rotation"}
+            if any(source.get(key)!=value for key,value in required.items()):
+                raise ValueError("Open-sided evidence requires explicit native-page reader mappings")
         recycled=extract.get("worker_recycle_documents",0)
         if type(recycled) is not int or not 0<=recycled<=10000:
             raise ValueError("extraction.worker_recycle_documents must be 0..10000")
@@ -438,3 +452,4 @@ def validate_profile(profile: dict) -> None:
     for area in ("output", "existing_chunks", "extracted_content"):
         if not isinstance(profile[area], dict):
             raise ValueError(area + " must be an object")
+
