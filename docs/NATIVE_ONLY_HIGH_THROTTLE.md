@@ -53,12 +53,14 @@ python production.py plan
 python production.py preflight
 python production.py status
 # Only after review of source/destination identities and existing table readiness:
-nohup bash start.sh --ingest > ingestion.log 2>&1 < /dev/null &
-tail -f ingestion.log
+nohup bash start.sh --ingest > ingestion-launcher.log 2>&1 < /dev/null &
 bash start.sh --status
+# Tail the actual console.log path printed by the launcher/status, not ingestion-launcher.log.
 # Graceful stop when necessary:
 bash start.sh --stop
 ```
 Confirm plan native_only=true, translations/embeddings false and intended source/destination. The source inventory is streamed completely, so 92-document scope depends on the configured source relation containing those 92 records, not materialize_max_docs. Never run against an accidentally broader inventory. Success counts native PDFs; image-only documents yielding no native chunks fail and must be retained/reviewed. PDFs with native chunks may have unprocessed visuals: receipt and document metadata mark OCR/visual NOT_REQUESTED. Current native checkpoint is distinct from full mode; setting native_only=false does not treat native-only text as full OCR/visual publication. Existing enriched/translated output replacement protection is retained and existing vector rows are protected against native-only replacement. Do not run a separate embed/translate launcher during native-only ingestion. Original objects are not deleted. Temporary evidence disposal follows existing approved retention policy and native mechanical proof; this is not purge authorization or proof of full visual completeness.
+
+Local qualification: modified Python modules compile; all 12 streaming resilience tests passed (including provider-free finishing and distinct checkpoints). GitHub CI and real Linux/PostgreSQL/S3 ingestion remain pending; external Bitbucket has a different reported revision and must receive this change through the approved source transfer process. Do not bypass the older qualification revision guard or turn on provider authorization to make a test pass.
 
 Return redacted plan/preflight, successful/skipped/failed/unsupported and native pages/chunks, elapsed time, adaptive limits and DB capacity. Exact source repository and CI status must be verified before rolling out to a 100k inventory. No production DDL, provider or quota change is implied by this document.
