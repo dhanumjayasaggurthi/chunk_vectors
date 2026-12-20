@@ -79,6 +79,7 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
             "chunking.table_x_tolerance", "chunking.merge_cross_page_paragraphs",
             "chunking.page_join_edge_fraction",
             "chunking.small_chunk_max_pages", "chunking.small_chunk_max_tables",
+            "chunking.ocr_context_mode",
             "embedding.enabled", "embedding.batch_size",
             "embedding.dimensions", "embedding.deployment", "embedding.model",
             "existing_chunks.schema", "existing_chunks.table",
@@ -131,7 +132,7 @@ def validate_profile(profile: dict) -> None:
                      "boundary_mode", "table_continuation", "table_row_mode",
                      "max_table_pages", "table_edge_fraction", "table_x_tolerance",
                      "table_summary_mode", "physical_table_body_mode", "merge_cross_page_paragraphs", "page_join_edge_fraction",
-                     "small_chunk_max_pages", "small_chunk_max_tables"},
+                     "small_chunk_max_pages", "small_chunk_max_tables", "ocr_context_mode"},
         "embedding": {"enabled", "reuse_existing", "batch_size",
                       "dimensions", "deployment", "model", "progress_every_batches",
                       "batch_tokens", "rpm", "tpm", "max_attempts",
@@ -187,6 +188,11 @@ def validate_profile(profile: dict) -> None:
     mode=chunking.get("boundary_mode","v1")
     if mode not in {"v1","semantic_v2"}:
         raise ValueError("chunking.boundary_mode must be v1 or semantic_v2")
+    ocr_context=chunking.get("ocr_context_mode","regions")
+    if ocr_context not in ("regions","page_regions_v1"):
+        raise ValueError("Invalid chunking.ocr_context_mode")
+    if ocr_context=="page_regions_v1" and mode!="semantic_v2":
+        raise ValueError("OCR context packing requires semantic_v2")
     continuation=chunking.get("table_continuation","none")
     row_mode=chunking.get("table_row_mode","legacy")
     if continuation not in {"none","conservative"}:

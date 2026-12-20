@@ -668,12 +668,18 @@ def execute_with_targeted_recovery(root,prepared,config,cfg,quota,locks,*,sessio
     except VisualRecoveryContractError as exc:
         if exc.reason!="EMPTY_OBSERVATIONS":
             raise
-        if metrics is not None:
-            metrics["targeted_recovery_transitions"]=metrics.get("targeted_recovery_transitions",0)+1
-        # One additional call only. Empty, numeric or otherwise invalid prose
-        # is still a failure, never an invented observation or success.
-        return _execute_page(root,alternative,model,{**cfg,"max_attempts":1},
-                             quota,locks,session=session,metrics=metrics)
+    except VisualObservationContractError as exc:
+        # Numeric prose may be a model copying a printed identifier. Make one
+        # strictly validated qualitative retry; never strip digits or accept
+        # the rejected response as evidence.
+        if safe_failure_code(exc)!="VISUAL_NUMERIC_OBSERVATION":
+            raise
+    if metrics is not None:
+        metrics["targeted_recovery_transitions"]=metrics.get("targeted_recovery_transitions",0)+1
+    # One additional call only. Empty, numeric or otherwise invalid prose
+    # is still a failure, never an invented observation or success.
+    return _execute_page(root,alternative,model,{**cfg,"max_attempts":1},
+                         quota,locks,session=session,metrics=metrics)
 
 
 def safe_failure_code(exc):

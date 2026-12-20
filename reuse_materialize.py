@@ -909,6 +909,85 @@ def record_failure(doc_id, profile, names, exc):
         conn.close()
 
 
+def _pack_ocr_page_regions(parts, budget, count):
+    """Pack nearby small OCR regions on one page; never infer logical cells.
+
+    Each component retains exact source text offsets and its own OCR provenance.
+    Physical ordering is approximate, not verified table or form reading order.
+    Missing/invalid geometry and oversized regions keep their original contract.
+    """
+    import math
+    from itertools import groupby
+
+    def box(part):
+        b=part.get("provenance",{}).get("bbox")
+        if (isinstance(b,(list,tuple)) and len(b)==4
+                and all(type(v) in (int,float) and math.isfinite(v) for v in b)
+                and b[0]<b[2] and b[1]<b[3]):
+            return b
+        return None
+
+    def eligible(part):
+        return (part["kind"]=="ocr" and box(part) is not None
+                and part["text"].strip()
+                and part["provenance"].get("asset_id")
+                and part["provenance"].get("ocr_hash")
+                and count(part["text"])<=budget)
+
+    def nearby(a,b):
+        # Only adjacent/overlapping physical regions, not a guessed table grid.
+        xgap=max(0,a[0]-b[2],b[0]-a[2])
+        ygap=max(0,a[1]-b[3],b[1]-a[3])
+        return ((xgap<=12 and ygap<=2) or (ygap<=12 and xgap<=2))
+
+    def emit(group):
+        if len(group)==1:
+            return group[0]
+        components=[]
+        offset=0
+        for part in group:
+            length=len(part["text"])
+            components.append({"provenance":part["provenance"],
+                               "char_start":0,"char_end":length,
+                               "chunk_char_start":offset,
+                               "chunk_char_end":offset+length})
+            offset+=length+1
+        return {"page":group[0]["page"],"kind":"ocr",
+                "text":"\n".join(p["text"] for p in group),
+                "provenance":{"ocr_hash":group[0]["provenance"]["ocr_hash"],
+                              "ocr_components":components,
+                              "layout_order":"bbox_top_left_unverified",
+                              "source_facts_verified":False,
+                              "logical_rows_verified":False}}
+
+    # The production finisher already sorts by page/kind. Sort again by page
+    # only (stable), so callers cannot accidentally group across pages.
+    for _, page_parts in groupby(sorted(parts,key=lambda p:p["page"]),
+                                  key=lambda p:p["page"]):
+        candidates=[]
+        other=[]
+        for part in page_parts:
+            (candidates if eligible(part) else other).append(part)
+        candidates.sort(key=lambda p:(box(p)[1],box(p)[0],
+                                      p["provenance"]["asset_id"]))
+        group=[]
+        body=""
+        for part in candidates:
+            joined=body+"\n"+part["text"] if group else part["text"]
+            if group and (len(group)>=64
+                    or group[0]["provenance"]["ocr_hash"]!=part["provenance"]["ocr_hash"]
+                    or not nearby(box(group[-1]),box(part))
+                    or count(joined)>budget):
+                yield emit(group)
+                group=[]
+                joined=part["text"]
+            group.append(part)
+            body=joined
+        if group:
+            yield emit(group)
+        yield from other
+
+
 def append_enrichment_rows(struct,profile,rows,parts):
     """Same existing publication contract, independent source-linked text.
 
@@ -933,6 +1012,12 @@ def append_enrichment_rows(struct,profile,rows,parts):
                 raise ValueError("Conflicting source metadata "+key)
             meta[key]=value
     sources=getattr(struct,"source_metadata",{})
+    # Validate before packing so malformed input cannot disappear in a group.
+    if policy.get("ocr_context_mode")=="page_regions_v1":
+        for part in parts:
+            if part["kind"] not in ("ocr","visual_model") or not 1<=part["page"]<=struct.page_count:
+                raise ValueError("Invalid enriched source")
+        parts=_pack_ocr_page_regions(parts,policy["max_tokens"],count)
     for part in parts:
         if part["kind"] not in ("ocr","visual_model") or not 1<=part["page"]<=struct.page_count:
             raise ValueError("Invalid enriched source")
@@ -946,6 +1031,13 @@ def append_enrichment_rows(struct,profile,rows,parts):
             cm={"source_format":"pdf","source_kind":part["kind"],"source_facts_verified":False,
                 "section_id":hashlib.sha256((struct.doc_id+":"+str(page)).encode()).hexdigest(),
                 "source_provenance":part["provenance"],"char_start":start,"char_end":end}
+            if "ocr_components" in part["provenance"]:
+                # The packer guarantees one complete in-budget composite.
+                # Never publish offsets which address only part of a composite.
+                if start!=0 or end!=len(text):
+                    raise ValueError("Unexpected split of packed OCR regions")
+                cm["ocr_context_mode"]="page_regions_v1"
+                cm["char_offsets"]="composite_text"
             if part["kind"]=="visual_model":
                 # Label every split, including continuations. The input
                 # model result is not a transcription of the original page.

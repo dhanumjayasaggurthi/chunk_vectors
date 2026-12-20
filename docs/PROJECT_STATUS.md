@@ -1,11 +1,21 @@
 # Project continuity and qualification checkpoint
 
-**Last updated:** 2026-12-16 (America/New_York)  
+**Last updated:** 2026-12-20 (America/New_York)  
 **Status:** IN PROGRESS — NOT RELEASE QUALIFIED. No production deployment or merge authorized by this checkpoint.
 
 This document is the resumption entry point for future sessions. It is a dated snapshot of evidence, not a substitute for checking the live PR and current code. For design/contracts read [ARCHITECTURE.md](ARCHITECTURE.md); for commands and recovery read [OPERATIONS.md](OPERATIONS.md); for fidelity/release criteria read [PRODUCTION_QUALIFICATION.md](PRODUCTION_QUALIFICATION.md); for operator-observed quota ceilings read [GCP_QUOTAS.md](GCP_QUOTAS.md). Update this checkpoint at the end of each work session.
 
-## Latest checkpoint — independently measured structured-cell coverage (2026-12-16)
+## Latest checkpoint — OCR fragmentation and delivery capacity (2026-12-20)
+
+Operator-provided test inventory: 103 source references, 99 SUCCESS, four FAILED (UntranslatableCharacter, VISUAL_NUMERIC_OBSERVATION, two ValueError). The native page and retrieval error tables shown were empty; inspect failure-stage receipts and local logs, not just those tables. Published chunk totals: native 27,492 (1,399 under 50 chars), table_summary 6,523, OCR 736 (211 under 50 chars, 169 under 10 chars), visual_model 54. These are operator observations, not independent semantic validation.
+
+Baseline branch head `a35f797ca6af6cc9628fb87d4441ffb1f384693c`: ingestion CI [50355136703](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50355136703) SUCCESS; rich-document [50355136669](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50355136669) and pinned-original [50355136843](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50355136843) FAILURE. No qualification pass inferred. Candidate: opt-in chunking.ocr_context_mode=page_regions_v1 packs nearby OCR regions within one page and token budget, retaining each asset's original offsets and provenance in existing JSONB. No new schema, no inferred table associations or checkbox states. Legacy profiles unchanged. One additional bounded visual recovery attempt for numeric contract rejection; numeric guard unchanged. Regression tests added; candidate CI and live DB/provider verification pending. Existing profile hash gate intentionally remains: do not enable packing against a populated incompatible destination. A coordinated same-table migration/backfill with downstream approval is still required; never drop or truncate existing publications. No new physical tables requested.
+
+Public CIOMS form visually inspected: field labels, blank boxes and marks require explicit evidence and not inferred state. Public CFR and FDA PDF retrieval unavailable in this session; no new real-source extraction or speed benchmark performed. Continue existing full-original workflows and validate on approved production examples before rollout.
+
+48-hour delivery objective: 200,000 docs / 48h = 4,167 successful publications/hour (69.44/min). At roughly 4.4 publications/min observed in the short operator test, theoretical minimum ~16 equivalent hosts; capacity and OCR/vision shared quotas, DB throughput, representative page mix and tail latency must be measured. No quotas changed. Prioritize exact failure-stage diagnostics, independent source-to-chunk coverage, scanned table/form tests and adaptive OCR routing (not implemented here). No production deployment authorized by this checkpoint.
+
+## Previous checkpoint — independently measured structured-cell coverage (2026-12-16)
 
 This checkpoint supersedes earlier status for the same items. Reviewed exact candidate head `370d3e2df7d2d902029de64866df1173fcda2263`.
 
