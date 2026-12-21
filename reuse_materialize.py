@@ -563,6 +563,7 @@ def quality_summary(rows, policy):
     last_pdf_start = None
     whole_rows=0
     over_budget=0
+    preserved_oversized=0
     for index,row in enumerate(rows):
         chunk_id,doc_id,profile_hash,position=row[:4]
         text=row[6]
@@ -601,6 +602,14 @@ def quality_summary(rows, policy):
                and meta.get("table_storage_mode")=="whole_v1"
                and meta.get("embedding_eligible") is False
                and json.loads(row[14])==["table"])
+        preserved=(policy.get("prose_policy")=="strict_section_v1"
+                   and meta.get("semantic_boundary")=="strict_section_v1"
+                   and meta.get("oversized_paragraph_preserved") is True
+                   and meta.get("paragraph_token_count")==size and size>limit
+                   and len(meta.get("prose_source_units",[]))==1
+                   and json.loads(row[14])==["text"])
+        if preserved:
+            preserved_oversized+=1
         if whole:
             whole_rows+=1
             if len(text.encode("utf-8"))>policy["whole_table_max_bytes"]:
@@ -615,7 +624,7 @@ def quality_summary(rows, policy):
                     issues.append(f"invalid adjacent table summary chunk {index}")
         elif size>limit:
             over_budget+=1
-        if not text.strip() or (size>limit and not whole):
+        if not text.strip() or (size>limit and not whole and not preserved):
             issues.append(f"invalid token budget chunk {index}")
         prev=ids[index-1] if index else None
         nxt=ids[index+1] if index+1<len(ids) else None
@@ -685,6 +694,8 @@ def quality_summary(rows, policy):
         "token_max":ordered[-1],
         "chunks_below_min_tokens":sum(x<floor for x in lengths),
         "chunks_above_budget":over_budget,
+        **({"oversized_paragraphs_preserved":preserved_oversized}
+           if policy.get("prose_policy")=="strict_section_v1" else {}),
         "whole_tables_excluded_from_embedding_budget":whole_rows,
         "short_chunk_categories":dict(short_reasons),
         "exceptional_split_categories":dict(exceptional),

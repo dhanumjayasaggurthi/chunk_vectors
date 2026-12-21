@@ -36,11 +36,13 @@ class Unit:
     physical_body_info: dict | None = None
     physical_line_index: int = 0  # positive=body, negative=detected header row
     whole_table: bool = False
+    source_locator: tuple | None = None
+    section_boundary: bool = False
 
 
 
 def _paragraph_units(page, el, headings, known_titles, source_end,
-                     edge_fraction=0.20):
+                     edge_fraction=0.20, strict_levels=None):
     # Page adjacency and missing punctuation alone can merge unrelated
     # regulatory text. Require the source block to touch the page edge.
     top = bool(page.height and el.bbox.y0 <= page.height * edge_fraction)
@@ -54,7 +56,11 @@ def _paragraph_units(page, el, headings, known_titles, source_end,
             stripped=line.strip()
             if not stripped:
                 continue
-            matched=_heading(stripped,known_titles)
+            if strict_levels is None:
+                matched=_heading(stripped,known_titles)
+            else:
+                depth=strict_levels.get(stripped.casefold())
+                matched=(depth,stripped) if depth is not None else None
             if matched:
                 if text_lines:
                     yield Unit(" ".join(text_lines),page.page_number,
@@ -65,7 +71,8 @@ def _paragraph_units(page, el, headings, known_titles, source_end,
                 headings[:]=headings[:max(0,depth-1)]+[title]
                 yield Unit(title,page.page_number,source_end,
                            tuple(headings),"text",
-                           near_top=top,near_bottom=bottom)
+                           near_top=top,near_bottom=bottom,
+                           section_boundary=strict_levels is not None)
             else:
                 text_lines.append(stripped)
         if text_lines:
@@ -311,6 +318,7 @@ def _whole_grid_summary(fragments, policy, count, section):
 
 
 def _units(struct,policy,links=None):
+    strict=policy.get("prose_policy")=="strict_section_v1"
     known_titles={t.title.strip().casefold() for t in struct.toc}
     toc_by_page={}
     for item in struct.toc:
@@ -321,9 +329,17 @@ def _units(struct,policy,links=None):
         if page.is_blank or page.error:
             continue
         toc_entries=toc_by_page.get(page.page_number,[])
+        strict_levels={item.title.strip().casefold():item.level for item in toc_entries} if strict else None
         if toc_entries:
             first=toc_entries[0]
-            headings=headings[:max(0,first.level-1)]+[first.title]
+            # When the first TOC title is visible on its declared page,
+            # change sections at that source line, not at the page start.
+            visible= strict and any(
+                line.strip().casefold()==first.title.strip().casefold()
+                for el in page.elements if getattr(el.element_type,"value","")=="text"
+                for line in el.text.splitlines())
+            if not visible:
+                headings=headings[:max(0,first.level-1)]+[first.title]
         source_title=getattr(page,"source_section_title","")
         if source_title:
             headings=[source_title]
@@ -335,12 +351,19 @@ def _units(struct,policy,links=None):
             )),key=lambda el:getattr(el,"reading_order",0),
         )
         if not elements and page.raw_text:
-            yield Unit(page.raw_text.strip(),page.page_number,source_end,
-                       tuple(headings),"text")
+            if strict:
+                for n,paragraph in enumerate(re.split(r"\n\s*\n",page.raw_text)):
+                    if paragraph.strip():
+                        yield Unit(" ".join(paragraph.splitlines()).strip(),page.page_number,
+                                   source_end,tuple(headings),"text",
+                                   source_locator=(page.page_number,None,None,n))
+            else:
+                yield Unit(page.raw_text.strip(),page.page_number,source_end,
+                           tuple(headings),"text")
         redundant = _redundant_native_cells(page, elements, policy)
         proved,_=grid_text_duplicate_evidence(page,elements,policy)
         redundant.update(proved)
-        for el in elements:
+        for element_index,el in enumerate(elements):
             if id(el) in redundant:
                 continue
             kind=getattr(el.element_type,"value",str(el.element_type))
@@ -370,6 +393,9 @@ def _units(struct,policy,links=None):
                         yield Unit(_whole_grid(links[table_id],policy),
                                    info["page_start"],info["page_end"],tuple(headings),"table",
                                    table_id,"",info,whole_table=True)
+                    elif strict:
+                        # A continuation still interrupts adjacent prose.
+                        yield Unit("",page.page_number,source_end,tuple(headings),"table_boundary")
                     continue
                 from table_extractor import normalized_source_cells
                 rows=normalized_source_cells(source)
@@ -407,10 +433,12 @@ def _units(struct,policy,links=None):
                 yield Unit(el.text.strip(),page.page_number,source_end,
                            tuple(headings),kind)
                 continue
-            yield from _paragraph_units(
+            units=_paragraph_units(
                 page,el,headings,known_titles,source_end,
-                policy.get("page_join_edge_fraction",0.20),
+                policy.get("page_join_edge_fraction",0.20),strict_levels,
             )
+            for n,unit in enumerate(units):
+                yield replace(unit,source_locator=(page.page_number,el.reading_order,element_index,n)) if strict else unit
 
 
 def _coalesce_cross_page_paragraphs(units):
@@ -667,6 +695,46 @@ def _pack_short_chunks(chunks, policy, count):
     return output
 
 
+def _strict_groups(units,maximum,count):
+    """One contiguous prose run if it fits; otherwise each original unit.
+
+    Once a run exceeds budget, flush all buffered paragraphs individually
+    and stream the rest. A table (including a continuation), non-prose unit,
+    verified heading, or physical page gap is a hard boundary.
+    """
+    pending=[]
+    large=False
+    previous=None
+    for unit in units:
+        boundary=(previous is None or unit.kind!="text"
+                  or previous.path!=unit.path or unit.section_boundary
+                  or unit.page_start>previous.page_end+1)
+        if boundary:
+            if pending:
+                yield pending
+            pending=[]
+            large=False
+        if unit.kind!="text":
+            if unit.text:
+                yield [unit]
+            previous=None
+            continue
+        if not unit.text:
+            continue
+        if large:
+            yield [unit]
+        else:
+            pending.append(unit)
+            if count("\n\n".join(p.text for p in pending))>maximum:
+                for part in pending:
+                    yield [part]
+                pending=[]
+                large=True
+        previous=unit
+    if pending:
+        yield pending
+
+
 def chunk_semantic_v2(struct,policy):
     import tiktoken
     encoding=policy.get("tokenizer","cl100k_base")
@@ -676,6 +744,11 @@ def chunk_semantic_v2(struct,policy):
     maximum=policy["max_tokens"]
     overlap=policy["overlap_tokens"]
     preserve=policy.get("preserve_headers",True)
+    strict=policy.get("prose_policy")=="strict_section_v1"
+    if strict and (overlap or preserve or policy.get("small_section_policy","keep")!="keep"
+                   or policy.get("merge_cross_page_paragraphs",False)
+                   or policy.get("table_storage_mode")!="whole_v1"):
+        raise ValueError("Strict prose requires whole tables, no overlap, no header copies, no packing or heuristic page joins")
     if maximum<16 or overlap>=maximum//2:
         raise ValueError("Invalid token budget")
     links=link_tables(struct,policy)
@@ -689,7 +762,7 @@ def chunk_semantic_v2(struct,policy):
 
     def render(parts):
         first=parts[0]
-        body="\n".join(x.text for x in parts)
+        body=("\n\n" if strict else "\n").join(x.text for x in parts)
         prefix=[]
         if preserve and first.path:
             heading=first.path[-1]
@@ -721,7 +794,7 @@ def chunk_semantic_v2(struct,policy):
         if first.whole_table:
             if len(parts)!=1 or len(value.encode("utf-8"))>policy["whole_table_max_bytes"]:
                 raise ValueError("WHOLE_TABLE_BYTE_LIMIT")
-        elif count(value)>maximum:
+        elif count(value)>maximum and not (strict and len(parts)==1 and first.kind=="text"):
             raise ValueError("Chunk exceeded configured max_tokens")
         last=parts[-1]
         headers=list(dict.fromkeys(h for p in parts for h in p.path))
@@ -745,6 +818,21 @@ def chunk_semantic_v2(struct,policy):
             "overlap_copied":any(x.overlap_copy for x in parts),
             "cross_page_paragraph_joined":any(x.page_joined for x in parts),
         }
+        if strict and first.kind=="text":
+            sources=[]
+            for part in parts:
+                if part.source_locator is None:
+                    raise ValueError("Strict prose missing source locator")
+                page,order,element_index,unit_index=part.source_locator
+                sources.append({"physical_page":page,"reading_order":order,
+                                "element_index":element_index,"unit_index":unit_index,
+                                "text_sha256":hashlib.sha256(part.text.encode("utf-8")).hexdigest()})
+            item.chunk_metadata.update(semantic_boundary="strict_section_v1",
+                                       prose_source_units=sources)
+            size=count(value)
+            if size>maximum:
+                item.chunk_metadata.update(oversized_paragraph_preserved=True,
+                                           paragraph_token_count=size)
         reasons=sorted(set(x.split_reason for x in parts if x.split_reason))
         if reasons:
             item.chunk_metadata["exceptional_splits"]=reasons
@@ -786,39 +874,45 @@ def chunk_semantic_v2(struct,policy):
     source_units=_units(struct,policy,links)
     if policy.get("merge_cross_page_paragraphs",False):
         source_units=_coalesce_cross_page_paragraphs(source_units)
-    for unit in source_units:
-        if not unit.text:
-            continue
-        if unit.whole_table:
-            emit(pending)
-            pending=[]
-            emit([unit])
-            continue
-        empty=replace(unit,text="")
-        budget=maximum-count(render([empty]))-4
-        if budget<4:
-            raise ValueError("Chunk prefix exceeds token budget")
-        for part in _split(unit,budget,count):
-            overflow=bool(pending and count(render(pending+[part]))>maximum)
-            new_context=bool(pending and context_key(pending[-1])!=context_key(part))
-            if pending and (new_context or overflow):
-                old=pending
-                emit(old)
+    if strict:
+        default=(policy.get("default_section_title","Default section"),)
+        source_units=(replace(unit,path=unit.path or default) for unit in source_units)
+        for group in _strict_groups(source_units,maximum,count):
+            emit(group)
+    else:
+        for unit in source_units:
+            if not unit.text:
+                continue
+            if unit.whole_table:
+                emit(pending)
                 pending=[]
-                if overflow and not new_context and not part.table_id and not part.physical_body_info and overlap:
-                    # Carry a COMPLETE sentence only. Never copy a partial
-                    # tokenizer slice or duplicate a table row.
-                    tail=_sentences(old[-1].text)[-1]
-                    if tail and count(tail)<=overlap:
-                        carry=replace(old[-1],text=tail,overlap_copy=True,
-                                      split_reason="")
-                        if count(render([carry,part]))<=maximum:
-                            pending=[carry]
-            pending.append(part)
-            if count(render(pending))>maximum:
-                raise ValueError("Single semantic unit exceeded token budget")
-    emit(pending)
-    chunks=_pack_short_chunks(chunks,policy,count)
+                emit([unit])
+                continue
+            empty=replace(unit,text="")
+            budget=maximum-count(render([empty]))-4
+            if budget<4:
+                raise ValueError("Chunk prefix exceeds token budget")
+            for part in _split(unit,budget,count):
+                overflow=bool(pending and count(render(pending+[part]))>maximum)
+                new_context=bool(pending and context_key(pending[-1])!=context_key(part))
+                if pending and (new_context or overflow):
+                    old=pending
+                    emit(old)
+                    pending=[]
+                    if overflow and not new_context and not part.table_id and not part.physical_body_info and overlap:
+                        # Carry a COMPLETE sentence only. Never copy a partial
+                        # tokenizer slice or duplicate a table row.
+                        tail=_sentences(old[-1].text)[-1]
+                        if tail and count(tail)<=overlap:
+                            carry=replace(old[-1],text=tail,overlap_copy=True,
+                                          split_reason="")
+                            if count(render([carry,part]))<=maximum:
+                                pending=[carry]
+                pending.append(part)
+                if count(render(pending))>maximum:
+                    raise ValueError("Single semantic unit exceeded token budget")
+        emit(pending)
+        chunks=_pack_short_chunks(chunks,policy,count)
     summary_mode=policy.get("table_summary_mode","structural")
     if summary_mode=="none":
         for chunk in chunks:

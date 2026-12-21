@@ -8,6 +8,7 @@ on:
       - tests/public_chunk_preview.py
       - tests/public_table_retrieval_sources.json
       - profiles/regulatory_whole_tables.example.yml
+      - profiles/regulatory_strict_prose.example.yml
       - pdf_processor.py
       - table_extractor.py
       - table_continuity.py
@@ -45,6 +46,9 @@ jobs:
       - name: Full original native staged chunk preview (no DB or embeddings)
         if: matrix.case == 'balaton_soa'
         run: python tests/public_chunk_preview.py --case balaton_soa --output-dir full-chunk-preview
+      - name: Strict prose full original preview (no writes)
+        if: matrix.case == 'balaton_soa'
+        run: python tests/public_chunk_preview.py --case balaton_soa --profile profiles/regulatory_strict_prose.example.yml --output-dir strict-chunk-preview
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -53,6 +57,7 @@ jobs:
             public-table-report.json
             selected-chunk-preview/
             full-chunk-preview/
+            strict-chunk-preview/
           retention-days: 14
   public-docx:
     runs-on: ubuntu-latest

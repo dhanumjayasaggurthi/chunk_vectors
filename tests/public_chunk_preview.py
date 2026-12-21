@@ -254,6 +254,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest",default="tests/public_table_retrieval_sources.json")
     parser.add_argument("--case",required=True)
+    parser.add_argument("--profile",help="Explicit qualification profile; defaults to manifest profile")
     parser.add_argument("--local-pdf",type=Path)
     parser.add_argument("--output-dir",type=Path,required=True)
     args=parser.parse_args()
@@ -269,7 +270,7 @@ def main():
             path=args.local_pdf or Path(tmp)/"original.pdf"
             if args.local_pdf is None:
                 acquire(spec["url"],path,settings)
-            report=full_preview(path,spec,load_profile(settings["profile"]),args.output_dir)
+            report=full_preview(path,spec,load_profile(args.profile or settings["profile"]),args.output_dir)
         return 0
     except Exception as exc:
         report["error"]=type(exc).__name__+": "+str(exc)

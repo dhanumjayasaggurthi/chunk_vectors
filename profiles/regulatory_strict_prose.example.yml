@@ -1,0 +1,86 @@
+# Qualification only. Use existing approved destination mapping; do not initialize production.
+name: regulatory_strict_prose_validation
+version: 1
+extraction:
+  enabled: true
+  schema: qualification
+  table: regulatory_pages
+  capture_table_structure: true
+  capture_rich_text: true
+  ocr_enabled: false
+  chart_descriptions_enabled: false
+  table_summaries_enabled: false
+  visual_processing: preserve_defer
+  empty_table_policy: preserve_defer
+  empty_table_boundary_word_evidence: true
+  worker_backend: processes
+  table_cell_x_tolerance: 1.0
+  # Unicode Consortium Adobe Symbol encoding, table 1.0:
+  # https://www.unicode.org/Public/MAPPINGS/VENDORS/ADOBE/symbol.txt
+  # Restrict to the verified Symbol font and selected unambiguous codepoints.
+  table_symbol_maps:
+    Symbol:
+      "F02D": "2212"
+      "F03D": "003D"
+      "F0B1": "00B1"
+      "F0B3": "2265"
+extracted_content:
+  schema: qualification
+  table: regulatory_pages
+  doc_id_column: doc_id
+  text_column: chunk_text
+  page_column: page_number
+  page_end_column: page_end
+  position_column: page_number
+  file_path_column: file_path
+  file_name_column: file_name
+  section_column: section_title
+  element_json_column: elements
+  width_column: page_width
+  height_column: page_height
+  rotation_column: page_rotation
+  source_hash_column: source_hash
+chunking:
+  strategy: toc_then_semantic
+  boundary_mode: semantic_v2
+  table_row_mode: rows
+  table_storage_mode: whole_v1
+  table_text_dedup_mode: grid_glyph_parity_v1
+  table_text_dedup_tolerance_pt: 1.0
+  whole_table_max_bytes: 524288
+  table_summary_mode: extractive
+  table_continuation: captioned_multirow_v1
+  # Explicit continuation evidence; qualification only, not filename-specific.
+  table_caption_pattern: '(?im)^\s*Table\s+\d+\s*:?\s*[^\n]+$'
+  table_continued_pattern: '(?i)\bcont(?:inued)?\.?\b'
+  table_max_header_rows: 6
+  max_table_pages: 8
+  table_edge_fraction: 0.30
+  table_x_tolerance: 0.02
+  min_tokens: 120
+  max_tokens: 800
+  overlap_tokens: 0
+  small_section_policy: keep
+  preserve_headers: false
+  prose_policy: strict_section_v1
+  default_section_title: Default section
+  tokenizer: cl100k_base
+  ocr_context_mode: page_regions_v1
+metadata:
+  inherit_document_fields: true
+  document: {}
+  chunk: {}
+embedding:
+  enabled: false
+  reuse_existing: true
+  batch_size: 128
+  dimensions: 1536
+  input_max_tokens: 6000
+  input_fields: [chunk_text]
+existing_chunks:
+  note_column: embedding_processing_note
+  exclude_note_value: RAW_TABLE_NO_EMBEDDING
+output:
+  schema: qualification
+  table: regulatory_chunks
+  text_contract: multilingual_v1

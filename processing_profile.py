@@ -137,7 +137,8 @@ def validate_profile(profile: dict) -> None:
                      "table_summary_mode", "physical_table_body_mode", "merge_cross_page_paragraphs", "page_join_edge_fraction",
                      "small_chunk_max_pages", "small_chunk_max_tables", "ocr_context_mode",
                      "table_storage_mode", "whole_table_max_bytes", "table_caption_pattern",
-                     "table_continued_pattern", "table_max_header_rows", "table_text_dedup_mode", "table_text_dedup_tolerance_pt"},
+                     "table_continued_pattern", "table_max_header_rows", "table_text_dedup_mode", "table_text_dedup_tolerance_pt",
+                     "prose_policy", "default_section_title"},
         "embedding": {"enabled", "reuse_existing", "batch_size",
                       "dimensions", "deployment", "model", "progress_every_batches",
                       "batch_tokens", "rpm", "tpm", "max_attempts",
@@ -314,6 +315,18 @@ def validate_profile(profile: dict) -> None:
             if not isinstance(value, str) or not re.fullmatch(r"[a-z_][a-z0-9_]{0,49}", value, re.I):
                 raise ValueError("Invalid output table identifier")
     storage=chunking.get("table_storage_mode","row_chunks")
+    prose=chunking.get("prose_policy","legacy")
+    if prose not in ("legacy","strict_section_v1"):
+        raise ValueError("Invalid chunking.prose_policy")
+    if prose=="strict_section_v1":
+        title=chunking.get("default_section_title","Default section")
+        if (mode!="semantic_v2" or storage!="whole_v1" or overlap
+                or chunking["preserve_headers"] or chunking["small_section_policy"]!="keep"
+                or chunking.get("merge_cross_page_paragraphs",False)
+                or not isinstance(title,str) or not title.strip() or len(title)>150):
+            raise ValueError("Strict prose requires semantic-v2 whole tables, no overlap, header copies, packing or heuristic page joins and a valid default section")
+    elif "default_section_title" in chunking:
+        raise ValueError("default_section_title requires strict_section_v1")
     dedup=chunking.get("table_text_dedup_mode","exact_cell")
     tolerance=chunking.get("table_text_dedup_tolerance_pt",1.0)
     if dedup not in ("exact_cell","grid_glyph_parity_v1"):

@@ -54,6 +54,64 @@ def config(**overrides):
 
 
 class SemanticChunkV2Tests(unittest.TestCase):
+    def test_strict_prose_whole_or_standalone_and_exact_source_ownership(self):
+        from semantic_chunking_v2 import chunk_semantic_v2
+        import hashlib
+        paragraphs=["First short paragraph.", "Second short paragraph.",
+                    " ".join("long original paragraph" for _ in range(100)),
+                    "Final short paragraph."]
+        def document(values):
+            return DocumentStructure(file_path="strict.pdf",file_name="strict.pdf",
+                doc_id="c"*64,page_count=1,pages=[PageContent(page_number=1,
+                width=612,height=792,elements=[PageElement(ElementType.TEXT,
+                    BBox(1,10+i*20,500,25+i*20),text=p,reading_order=i)
+                    for i,p in enumerate(values)])])
+        policy=config(prose_policy="strict_section_v1",table_storage_mode="whole_v1",
+                      overlap_tokens=0,preserve_headers=False,max_tokens=100)
+        small=chunk_semantic_v2(document(paragraphs[:2]),policy)
+        self.assertEqual([c.chunk_text for c in small],["\n\n".join(paragraphs[:2])])
+        self.assertEqual(small[0].section_title,"Default section")
+        large=chunk_semantic_v2(document(paragraphs),policy)
+        self.assertEqual([c.chunk_text for c in large],paragraphs)
+        self.assertEqual([c.chunk_index for c in large],list(range(4)))
+        self.assertTrue(large[2].chunk_metadata["oversized_paragraph_preserved"])
+        self.assertEqual([c.chunk_metadata["prose_source_units"][0]["text_sha256"]
+                          for c in large],[hashlib.sha256(p.encode()).hexdigest() for p in paragraphs])
+        self.assertTrue(all(not c.chunk_metadata["overlap_copied"] for c in large))
+        with self.assertRaises(ValueError):
+            chunk_semantic_v2(document(paragraphs),dict(policy,overlap_tokens=1))
+
+    def test_strict_prose_table_gap_and_heading_are_boundaries(self):
+        from semantic_chunking_v2 import Unit, _strict_groups
+        units=[Unit("first",1,1,("A",),"text"),
+               Unit("",1,1,("A",),"table_boundary"),
+               Unit("second",1,1,("A",),"text"),
+               Unit("heading",1,1,("A",),"text",section_boundary=True),
+               Unit("body",1,1,("A",),"text"),
+               Unit("after gap",3,3,("A",),"text")]
+        self.assertEqual([[u.text for u in g] for g in _strict_groups(units,100,len)],
+                         [["first"],["second"],["heading","body"],["after gap"]])
+
+    def test_strict_profile_is_opt_in_and_embedding_limit_is_explicit(self):
+        from processing_profile import load_profile, validate_profile
+        from reuse_materialize import compose_embedding_text
+        from copy import deepcopy
+        from types import SimpleNamespace
+        old=load_profile("profiles/regulatory_whole_tables.example.yml")
+        strict=load_profile("profiles/regulatory_strict_prose.example.yml")
+        self.assertNotIn("prose_policy",old["chunking"])
+        self.assertNotEqual(old["_fingerprint"],strict["_fingerprint"])
+        for changes in ({"overlap_tokens":1},{"preserve_headers":True},
+                        {"small_section_policy":"merge_forward"},
+                        {"merge_cross_page_paragraphs":True},{"prose_policy":"unknown"}):
+            invalid=deepcopy(strict)
+            invalid["chunking"].update(changes)
+            with self.assertRaises(ValueError):
+                validate_profile(invalid)
+        with self.assertRaisesRegex(ValueError,"Composed embedding input exceeds"):
+            compose_embedding_text(SimpleNamespace(chunk_text="word "*300),
+                                   ["chunk_text"],{},max_tokens=100)
+
     def test_captioned_multirow_continuation_requires_caption_marker_and_geometry(self):
         from table_continuity import link_tables, iter_logical_table_rows
         from processing_profile import load_profile
