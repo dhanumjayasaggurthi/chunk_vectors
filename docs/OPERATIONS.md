@@ -253,3 +253,16 @@ At tested `0d3a730` the public BALATON note definition candidate recovered 23 la
 Only hash-pinned public originals; optional `--local-pdf` still requires matching source hash. Output: native_chunk_rows.json (materializer rows plus marker and null vector), legacy16_preview.csv and JSON (read-only legacy shape, not insert-ready, ID convention not migrated), source_table_grids.json and preview_manifest.json. CSV content_types encoded as JSON arrays; use JSON to inspect typed arrays. No DB timestamp/embedding generation; no API. Inspect manifest for actual scope, unresolved evidence and status before drawing conclusions.
 
 Full public native preview at tested `fe589c3`: 145 pages, 179 prepared chunks; download [actual native/legacy16 export](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50858956164/artifacts/17461958161), see [durable row sample](CHUNK_PREVIEW_BALATON.md). Five visual/unresolved regions and 13 of 27 dedup review grids remain. Do not insert CSV into production; it is an inspection projection only. Raw table vectors/timestamps intentionally unset in preview. No production deployment or API changes.
+
+### Strict profile full-document qualification — read only
+
+Use the existing hash-pinned public source and separate output dirs. Exact CI commands (verified on `06e2c9ed32ccb0c4a35c9eb043b95414fdbd09d9`; local shell execution not claimed):
+
+```bash
+python -m unittest discover -s tests -p 'test_semantic_chunking_v2.py' -v
+python -m unittest discover -s tests -p test_table_note_evidence.py -v
+python tests/public_chunk_preview.py --case balaton_soa --output-dir full-chunk-preview
+python tests/public_chunk_preview.py --case balaton_soa --profile profiles/regulatory_strict_prose.example.yml --output-dir strict-chunk-preview
+```
+
+Inspect `strict-chunk-preview/prose_source_audit.json`, actual native/legacy16 rows, source grids, residual duplicate evidence and manifest. The new opt-in profile validates printed TOC settings, JSON row projection and nested note evidence configuration, includes them in its processing fingerprint, and preserves the older profile/fingerprint. It is not an active production setting. On the verified public original, 801 actual rows; note association and heading oracles passed. A passing audit only proves retained-source ownership, not independent original recall or complete paragraph semantics. Do not deploy, write preview rows to DB, bypass embedding exclusion, alter schemas or merge PR #10. See PROJECT_STATUS.md.

@@ -4,7 +4,28 @@ Qualification only. No database writes, embeddings, translation, production iden
 
 Source: [BALATON official protocol](https://cdn.clinicaltrials.gov/large-docs/05/NCT04740905/Prot_000.pdf), `Prot_000.pdf`, 145 physical pages. Source SHA-256 `3f05089d21bbb632d07c43f24b42182132b3feec555748d2d2738959d9ba933d`. Tested code `fe589c33cb85ce5d3405dfd089e9ec9f497e1c50`, [actual public CI job](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50858956164/job/156975366878), [download actual row artifact](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50858956164/artifacts/17461958161) (GitHub access and retention apply).
 
-## Actual full native run
+## Latest verified strict-profile preview — 06e2c9e
+
+[Actual full artifact](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50896192890/artifacts/17479536175) contains both old `full-chunk-preview/` and current `strict-chunk-preview/`, including all 801 legacy16 CSV/JSON rows, native_chunk_rows.json, source_table_grids.json, table_duplicate_evidence.json, prose_source_audit.json and preview_manifest.json. Exact code `06e2c9ed32ccb0c4a35c9eb043b95414fdbd09d9`, source SHA unchanged; 145/145 pages staged/replayed (mock DB), no live writes. 753 text, 24 raw tables, 24 summaries, 619 short, 0 unexpected budget errors, 0 structural errors. The old profile remains 179 rows and is byte-identical to ae63184 exports. All strict row texts/IDs/indexes checked against CSV and JSON.
+
+| index | content | physical pages | tokens | exclusion |
+|---:|---|---|---:|---|
+| 730 | text caption | 111 | 25 | null |
+| 731 | raw Table 1 + source notes | 111–117 | 6439 | RAW_TABLE_NO_EMBEDDING |
+| 732 | extractive summary | 111–113 | 394 | null |
+
+Raw row 731 ID `365a82bc711644e17452ac12a58849d61859c541871e45ee7238dddc91db4e78`; summary 732 exact source_chunk_id. Grid source pages remain [111,112,113] in rich metadata, note pages [114,115,116,117] separately, physical raw end 117. Actual first source rows (JSON lines, no filled blanks):
+
+```json
+{"physical_page":111,"source_row_index":0,"cells":["Visit Window (days)","Screening a","Visit Day",null,"Visit Week",null,null,null,null,null,"ET\nVisit c"]}
+{"physical_page":111,"source_row_index":1,"cells":[null,null,"1a","7b","4","8","12","16","20","24",null]}
+{"physical_page":111,"source_row_index":2,"cells":[null,"–28 to −1","NA","(± 3)","(± 7)","(± 7)","(± 7)","(± 7)","(± 7)","(± 7)","(≥ 28)"]}
+{"physical_page":111,"source_row_index":3,"cells":["Main informed consent d","x","","","","","","","","",""]}
+```
+
+After all 41 source grid rows, the raw chunk contains `[SOURCE TABLE NOTES — JSON BLOCKS]` followed by 24 records (general note plus 23 definitions), 40 exact source blocks with physical page/reading order/text/hash; 55 detected marker links in rich metadata. No note source locator appears in ordinary prose. All 1,686 retained prose blocks owned exactly, 140 JSON table rows checked; no independent full rendered source recall or full note semantics certification. Raw row is not embedded even though above input limit. 619 short chunks, 13 grid-review cases, five unresolved regions, cross-page paragraph and remaining note associations still open. Use the actual artifact for complete rows; do not insert the inspection CSV into production.
+
+## Historical full native run (fe589c3)
 
 145/145 physical pages, 179 prepared chunks (131 text, 24 raw table, 24 table summary), 27 detected physical grids, two linked multi-page tables; zero structural errors and ordinary token-budget violations. 17.198s full native preview, no OCR/embeddings. Two visual assets and three unresolved regions remain pending; 14/27 grid duplicate checks matched exactly, 13 require review. These are not semantic certification or throughput evidence.
 

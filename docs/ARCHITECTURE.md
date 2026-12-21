@@ -187,3 +187,7 @@ Source fidelity and sustained processing speed are both mandatory. Measure succe
 - No independently verified numeric chart reconstruction, complete scanned grid recovery, or universal visual accuracy. Generic embedding input_columns is a proposed enhancement only. Source deletion/purge safety is not certified; retain originals under policy.
 
 For deployment and demo SQL, see [README](../README.md) and [Operations](OPERATIONS.md).
+
+## 9. Qualification-only strict prose and raw-grid projection
+
+The optional `strict_section_v1` policy uses existing semantic materialization with contiguous section grouping, standalone native paragraph units for oversized sections, explicit default section, no arbitrary splits/overlap/copied headings, and source-unit hashes. Printed TOC fallback is profile-configured and corroborated against source headings. `json_rows_v1` in existing raw-table chunk_text retains source row position, null/empty slots, Unicode and line breaks; `table_note_publication` may move uniquely source-owned, glyph-parity-confirmed note blocks into the owning raw table, extending physical page_end while retaining separate grid/note provenance in existing JSONB. Raw tables remain non-embedding-eligible, one adjacent extractive summary. Existing profiles/IDs/schema unchanged; strict profile fingerprint includes policy config and strict implementation revision. Verified selected BALATON evidence is revision-scoped, not semantic or production qualification. See PROJECT_STATUS.md for current blockers.
