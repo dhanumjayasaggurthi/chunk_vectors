@@ -366,3 +366,116 @@ def link_marker_candidates(references,definitions,profile):
     if len(json.dumps(result,ensure_ascii=False).encode("utf-8"))>cfg["max_evidence_bytes"]:
         raise ValueError("TABLE_REFERENCE_LINK_EVIDENCE_BYTE_LIMIT")
     return result
+
+NOTE_BLOCKS_HEADER="[SOURCE TABLE NOTES — JSON BLOCKS]"
+
+
+def build_note_projection(scope,references,profile):
+    """Promote only completely source-owned, unambiguous note associations.
+
+    Source strings remain exact staged text. Structural association is not
+    independent rendered-PDF verification or a claim of universal marker recall.
+    Return None on insufficient evidence; callers must keep all ordinary prose.
+    """
+    import hashlib
+    cfg=settings(profile)
+    definitions=definition_candidates(scope,cfg)
+    if (definitions["status"]!="STRUCTURAL_CANDIDATE"
+            or not definitions["all_source_blocks_accounted"] or not references):
+        return None
+    linked=link_marker_candidates(references,definitions,cfg)
+    if (linked["unresolved"] or {x["marker"] for x in linked["links"]}
+            != {x["marker"] for x in definitions["definitions"]}):
+        return None
+    blocks={}
+    for page in scope["note_pages"]:
+        for block in page["source_blocks"]:
+            key=(page["physical_page"],block["reading_order"])
+            if key in blocks:
+                return None
+            blocks[key]=block
+    claimed=set()
+    records=[]
+    def compact(value):
+        return "".join(value.split())
+    def add(marker,keys,definition_text=None):
+        values=[]
+        if not keys:
+            return False
+        for key in keys:
+            block=blocks.get(key)
+            if (block is None or key in claimed or not block["runs"]
+                    or not block["text"].strip()
+                    or compact(_raw_run_text(block))!=compact(block["text"])):
+                return False
+            claimed.add(key)
+            values.append({"physical_page":key[0],"reading_order":key[1],
+                           "text":block["text"],
+                           "text_sha256":hashlib.sha256(block["text"].encode("utf-8")).hexdigest()})
+        if definition_text is not None and compact(definition_text)!=compact(
+                "\n".join(v["text"] for v in values)):
+            return False
+        records.append({"kind":"table_note","marker":marker,"source_blocks":values})
+        return True
+    for general in definitions["general_note_blocks"]:
+        if not add(None,[(general["physical_page"],general["reading_order"])]):
+            return None
+    for definition in definitions["definitions"]:
+        if not add(definition["marker"],[(definition["physical_page"],n)
+                    for n in definition["source_block_orders"]],definition["source_text"]):
+            return None
+    footers={(x["physical_page"],x["reading_order"]) for x in definitions["footer_candidates"]}
+    if claimed & footers or claimed|footers!=set(blocks):
+        return None
+    metadata={"status":"SOURCE_ASSOCIATION_VERIFIED","source_pages":sorted({p for p,_ in claimed}),
+              "definition_count":len(definitions["definitions"]),
+              "reference_token_count":len(linked["links"]),"source_block_count":len(claimed),
+              "reference_links":linked["links"],"independent_note_semantics_verified":False,
+              "full_printed_reference_recall_verified":False}
+    if len(json.dumps({"records":records,"metadata":metadata},ensure_ascii=False).encode("utf-8"))>cfg["max_evidence_bytes"]:
+        raise ValueError("TABLE_NOTE_PUBLICATION_EVIDENCE_BYTE_LIMIT")
+    return {"records":records,"metadata":metadata,"locators":claimed}
+
+
+def note_publications(struct,groups,profile):
+    """Find exclusive note owners before projection; conflicts remain prose."""
+    from collections import Counter
+    cfg=settings(profile)
+    pages={p.page_number:p for p in struct.pages}
+    if len(pages)!=len(struct.pages):
+        raise ValueError("Ambiguous source physical page inventory")
+    proposed={}
+    for tid,fragments in groups.items():
+        info=fragments[0].table_continuity
+        numbers=info["source_pages"]
+        if (not numbers or any(n not in pages for n in numbers)
+                or any(not el.source_table.get("cell_bboxes") for el in fragments)):
+            continue
+        nearby=[pages[n] for n in numbers]
+        for n in range(numbers[-1]+1,numbers[-1]+cfg["max_following_pages"]+1):
+            if n in pages:
+                nearby.append(pages[n])
+        scope=collect_note_scope(nearby,fragments,cfg)
+        if scope.get("status")!="NEXT_DIFFERENT_CAPTION" or not scope["note_pages"]:
+            continue
+        references=[]
+        for n,fragment in zip(numbers,fragments):
+            references.extend(cell_marker_evidence(pages[n],fragment,cfg)["references"])
+        projection=build_note_projection(scope,references,cfg)
+        if projection is None:
+            continue
+        # A reading-order locator must identify exactly one source text element.
+        unique=True
+        for n in projection["metadata"]["source_pages"]:
+            counts=Counter(el.reading_order for el in pages[n].elements)
+            if any(counts[o]!=1 for p,o in projection["locators"] if p==n):
+                unique=False
+                break
+        if unique:
+            proposed[tid]=projection
+    counts=Counter(key for value in proposed.values() for key in value["locators"])
+    accepted={tid:value for tid,value in proposed.items()
+              if all(counts[key]==1 for key in value["locators"])}
+    owners={key for value in accepted.values() for key in value["locators"]}
+    return accepted,owners
+

@@ -14,6 +14,10 @@
         113
       ],
       "source_sha256": "3f05089d21bbb632d07c43f24b42182132b3feec555748d2d2738959d9ba933d",
+      "strict_note_oracles": [
+        {"grid_pages": [111,112,113], "note_pages": [114,115,116,117],
+         "definition_count": 23, "reference_token_count": 55}
+      ],
       "strict_heading_oracles": [
         {"physical_page": 25, "title": "1. BACKGROUND"},
         {"physical_page": 26, "title": "1.2 BACKGROUND ON FARICIMAB"},

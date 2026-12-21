@@ -142,7 +142,7 @@ def validate_profile(profile: dict) -> None:
                      "small_chunk_max_pages", "small_chunk_max_tables", "ocr_context_mode",
                      "table_storage_mode", "whole_table_max_bytes", "table_caption_pattern",
                      "table_continued_pattern", "table_max_header_rows", "table_text_dedup_mode", "table_text_dedup_tolerance_pt",
-                     "prose_policy", "default_section_title", "printed_toc", "table_grid_projection"},
+                     "prose_policy", "default_section_title", "printed_toc", "table_grid_projection", "table_note_publication"},
         "embedding": {"enabled", "reuse_existing", "batch_size",
                       "dimensions", "deployment", "model", "progress_every_batches",
                       "batch_tokens", "rpm", "tpm", "max_attempts",
@@ -356,6 +356,11 @@ def validate_profile(profile: dict) -> None:
     if projection not in ("markdown_v1","json_rows_v1") or (
             projection=="json_rows_v1" and storage!="whole_v1"):
         raise ValueError("Invalid table_grid_projection or incompatible storage mode")
+    if "table_note_publication" in chunking:
+        if prose!="strict_section_v1" or projection!="json_rows_v1" or storage!="whole_v1":
+            raise ValueError("Table note publication requires strict JSON whole-table projection")
+        from table_note_evidence import settings as validate_note_settings
+        validate_note_settings(chunking["table_note_publication"])
     dedup=chunking.get("table_text_dedup_mode","exact_cell")
     tolerance=chunking.get("table_text_dedup_tolerance_pt",1.0)
     if dedup not in ("exact_cell","grid_glyph_parity_v1"):

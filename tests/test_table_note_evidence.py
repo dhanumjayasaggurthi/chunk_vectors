@@ -54,7 +54,7 @@ class TableNoteEvidenceTests(unittest.TestCase):
 
 class DefinitionCandidateTests(unittest.TestCase):
     def test_small_separate_labels_indent_and_repeated_footer(self):
-        from table_note_evidence import definition_candidates,link_marker_candidates
+        from table_note_evidence import definition_candidates,link_marker_candidates,build_note_projection
         def block(order,text,y,x=20,size=10,marker=None):
             runs=[]
             if marker is not None:
@@ -81,6 +81,16 @@ class DefinitionCandidateTests(unittest.TestCase):
         linked=link_marker_candidates([{"marker":"a, b"}],result,PROFILE)
         self.assertEqual([x["definition_page"] for x in linked["links"]],[2,3])
         self.assertFalse(linked["note_semantics_verified"])
+        projection=build_note_projection(scope,[{"marker":"a, b"}],PROFILE)
+        self.assertEqual(projection["metadata"]["definition_count"],2)
+        self.assertEqual(projection["metadata"]["reference_token_count"],2)
+        self.assertEqual(projection["locators"],{(2,0),(2,1),(2,2),(3,1),(3,2)})
+        self.assertEqual(projection["records"][1]["source_blocks"][1]["text"],"end.")
+        self.assertIsNone(build_note_projection(scope,[{"marker":"a"}],PROFILE))
+        self.assertIsNone(build_note_projection(scope,[{"marker":"a, b, c"}],PROFILE))
+        scope["note_pages"][0]["source_blocks"][1]["text"]="altered source"
+        self.assertIsNone(build_note_projection(scope,[{"marker":"a, b"}],PROFILE))
+        scope["note_pages"][0]["source_blocks"][1]["text"]="a Start"
         scope["note_pages"][1]["source_blocks"].insert(2,block(9,"Unrelated",70,x=4))
         result=definition_candidates(scope,PROFILE)
         self.assertEqual(result["status"],"REVIEW_REQUIRED")

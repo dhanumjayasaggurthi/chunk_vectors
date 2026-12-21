@@ -352,7 +352,7 @@ def grid_text_duplicate_evidence(page,elements,policy):
     return duplicates,report
 
 
-def _whole_grid(fragments, policy):
+def _whole_grid(fragments, policy, notes=None):
     """Render every detected cell in one rectangular Markdown projection.
 
     Original source JSON remains authoritative for merged/null cells and
@@ -381,6 +381,11 @@ def _whole_grid(fragments, policy):
             # null and "" remain distinct; row length is original, no padding.
             add(json.dumps({"physical_page":page,"source_row_index":row_index,"cells":row},
                            ensure_ascii=False,separators=(",",":")))
+        if notes:
+            from table_note_evidence import NOTE_BLOCKS_HEADER
+            add(NOTE_BLOCKS_HEADER)
+            for record in notes["records"]:
+                add(json.dumps(record,ensure_ascii=False,separators=(",",":")))
         return "\n".join(lines)
 
     # Always retain all physical header rows, including multi-level spans.
@@ -449,7 +454,7 @@ def _whole_grid_summary(fragments, policy, count, section):
             "text":text,"limitations":limitation}
 
 
-def _units(struct,policy,links=None):
+def _units(struct,policy,links=None,note_groups=None,note_owners=None):
     strict=policy.get("prose_policy")=="strict_section_v1"
     toc=struct.toc
     printed=bool(strict and policy.get("printed_toc") and not toc)
@@ -501,6 +506,11 @@ def _units(struct,policy,links=None):
         proved,_=grid_text_duplicate_evidence(page,elements,policy)
         redundant.update(proved)
         for element_index,el in enumerate(elements):
+            if (page.page_number,el.reading_order) in (note_owners or ()):
+                # Note ownership is exclusive and verified before publication.
+                # It also forms a hard prose boundary; never pack around it.
+                yield Unit("",page.page_number,source_end,tuple(headings),"table_note_boundary")
+                continue
             if id(el) in redundant:
                 continue
             kind=getattr(el.element_type,"value",str(el.element_type))
@@ -527,9 +537,15 @@ def _units(struct,policy,links=None):
                     if links is None or table_id not in links:
                         raise ValueError("Whole table requires linked source fragments")
                     if info.get("fragment_index",0)==0:
-                        yield Unit(_whole_grid(links[table_id],policy),
-                                   info["page_start"],info["page_end"],tuple(headings),"table",
-                                   table_id,"",info,whole_table=True)
+                        notes=(note_groups or {}).get(table_id)
+                        projection_info=info
+                        page_end=info["page_end"]
+                        if notes:
+                            projection_info={**info,"table_note_association":notes["metadata"]}
+                            page_end=max(page_end,*notes["metadata"]["source_pages"])
+                        yield Unit(_whole_grid(links[table_id],policy,notes),
+                                   info["page_start"],page_end,tuple(headings),"table",
+                                   table_id,"",projection_info,whole_table=True)
                     elif strict:
                         # A continuation still interrupts adjacent prose.
                         yield Unit("",page.page_number,source_end,tuple(headings),"table_boundary")
@@ -889,6 +905,12 @@ def chunk_semantic_v2(struct,policy):
     if maximum<16 or overlap>=maximum//2:
         raise ValueError("Invalid token budget")
     links=link_tables(struct,policy)
+    note_groups,note_owners={},set()
+    if "table_note_publication" in policy:
+        if not strict or policy.get("table_grid_projection")!="json_rows_v1":
+            raise ValueError("Table note publication requires strict JSON whole-table projection")
+        from table_note_evidence import note_publications
+        note_groups,note_owners=note_publications(struct,links,policy["table_note_publication"])
     count=lambda s: len(tokenizer.encode(s,disallowed_special=()))
     chunks=[]
     pending=[]
@@ -1001,6 +1023,8 @@ def chunk_semantic_v2(struct,policy):
                 ),
             })
         if first.whole_table:
+            if table_info.get("table_note_association"):
+                item.chunk_metadata["table_note_association"]=table_info["table_note_association"]
             item.chunk_metadata.update(table_storage_mode="whole_v1",
                                        embedding_eligible=False,
                                        source_facts_verified=False,
@@ -1008,7 +1032,7 @@ def chunk_semantic_v2(struct,policy):
         item._section_path=first.path
         chunks.append(item)
 
-    source_units=_units(struct,policy,links)
+    source_units=_units(struct,policy,links,note_groups,note_owners)
     if policy.get("merge_cross_page_paragraphs",False):
         source_units=_coalesce_cross_page_paragraphs(source_units)
     if strict:

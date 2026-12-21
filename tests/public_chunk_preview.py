@@ -103,7 +103,58 @@ def project_rows(rows,profile):
     return native,legacy,quality,sizes
 
 
-def audit_strict_prose(struct,profile,native):
+def audit_table_note_ownership(struct,native):
+    """Independently resolve each published note to exactly one staged block."""
+    import hashlib
+    from table_note_evidence import NOTE_BLOCKS_HEADER
+    by_key={}
+    for page in struct.pages:
+        for el in page.elements:
+            if getattr(el.element_type,"value","")=="text":
+                by_key.setdefault((page.page_number,el.reading_order),[]).append(el.text)
+    owners={}
+    tables=[]
+    for record in native:
+        meta=record["chunk_metadata"].get("table_note_association")
+        text=record["chunk_text"]
+        has_notes=NOTE_BLOCKS_HEADER in text.splitlines()
+        if not meta and not has_notes:
+            continue
+        if not meta or not has_notes or record["content_types"]!=["table"]:
+            raise AssertionError("Note publication descriptor missing or non-table owner")
+        note_text=text.split("\n"+NOTE_BLOCKS_HEADER+"\n",1)[1]
+        notes=[json.loads(line) for line in note_text.splitlines()]
+        markers=set()
+        keys=set()
+        for note in notes:
+            if note["kind"]!="table_note" or not note["source_blocks"]:
+                raise AssertionError("Invalid source note record")
+            if note["marker"] is not None:
+                if note["marker"] in markers:
+                    raise AssertionError("Duplicate note definition")
+                markers.add(note["marker"])
+            for block in note["source_blocks"]:
+                key=(block["physical_page"],block["reading_order"])
+                if (key in owners or by_key.get(key)!=[block["text"]]
+                        or hashlib.sha256(block["text"].encode()).hexdigest()!=block["text_sha256"]):
+                    raise AssertionError("Nonexclusive or mismatched source note ownership")
+                owners[key]=record["chunk_index"]
+                keys.add(key)
+        pages=sorted({n for n,_ in keys})
+        if (meta["status"]!="SOURCE_ASSOCIATION_VERIFIED"
+                or pages!=meta["source_pages"] or len(keys)!=meta["source_block_count"]
+                or len(markers)!=meta["definition_count"]
+                or len(meta["reference_links"])!=meta["reference_token_count"]
+                or {link["marker"] for link in meta["reference_links"]}!=markers
+                or record["page_end"]!=max(record["chunk_metadata"]["table_page_end"],*pages)):
+            raise AssertionError("Invalid note provenance or physical page range")
+        tables.append({"chunk_index":record["chunk_index"],"table_id":record["chunk_metadata"]["table_id"],
+                       "source_pages":pages,"definition_count":len(markers),
+                       "reference_token_count":meta["reference_token_count"],"source_block_count":len(keys)})
+    return owners,tables
+
+
+def audit_strict_prose(struct,profile,native,note_owners=None):
     """Compare published unit text and ownership against retained native blocks.
 
     This verifies staged-to-chunk projection, not independently rendered PDF
@@ -115,6 +166,7 @@ def audit_strict_prose(struct,profile,native):
     policy=profile["chunking"]
     expected={}
     suppressed=[]
+    moved=[]
     for page in struct.pages:
         if page.is_blank or page.error:
             continue
@@ -126,7 +178,10 @@ def audit_strict_prose(struct,profile,native):
         for i,el in enumerate(elements):
             if getattr(el.element_type,"value","")!="text" or not el.text.strip():
                 continue
-            if id(el) in redundant:
+            if (page.page_number,el.reading_order) in (note_owners or {}):
+                moved.append({"locator":[page.page_number,el.reading_order,i],
+                              "table_chunk_index":note_owners[(page.page_number,el.reading_order)]})
+            elif id(el) in redundant:
                 suppressed.append([page.page_number,el.reading_order,i])
             else:
                 expected[(page.page_number,el.reading_order,i)]=el.text
@@ -159,6 +214,7 @@ def audit_strict_prose(struct,profile,native):
     repeated=Counter(r["chunk_text"] for r in native if r["content_types"]==["text"])
     return {"expected_native_blocks":len(expected),"owned_native_blocks":len(owners),
             "source_unit_count":len(seen),"suppressed_duplicate_block_locators":suppressed,
+            "note_owned_native_blocks":len(moved),"note_owned_block_locators":moved,
             "exact_repeat_groups":sum(n>1 for n in repeated.values()),
             "default_section_rows":sum(r["section_title"]==policy["default_section_title"] for r in native),
             "issues":issues,"retained_native_text_ownership_verified":not issues,
@@ -172,6 +228,7 @@ def audit_strict_prose(struct,profile,native):
 def audit_json_table_rows(struct,native):
     """Check every encoded row against the normalized source grid and locator."""
     from table_continuity import iter_logical_table_rows
+    from table_note_evidence import NOTE_BLOCKS_HEADER
     groups={}
     for page in struct.pages:
         for el in page.elements:
@@ -183,7 +240,8 @@ def audit_json_table_rows(struct,native):
         meta=record["chunk_metadata"]
         if meta.get("table_header_projection")!="json_rows_v1":
             continue
-        decoded=[json.loads(line) for line in record["chunk_text"].splitlines()
+        grid_text=record["chunk_text"].split("\n"+NOTE_BLOCKS_HEADER+"\n",1)[0]
+        decoded=[json.loads(line) for line in grid_text.splitlines()
                  if line.startswith("{")]
         expected=[{"physical_page":page,"source_row_index":i,"cells":row}
                   for page,i,row in iter_logical_table_rows(groups[meta["table_id"]],normalized=True)]
@@ -230,10 +288,11 @@ def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focu
     dump("table_duplicate_evidence.json",duplicate_evidence)
     prose_audit=None
     json_rows_checked=None
+    note_owners,note_tables=audit_table_note_ownership(struct,native)
     if profile["chunking"].get("prose_policy")=="strict_section_v1":
-        prose_audit=audit_strict_prose(struct,profile,native)
+        prose_audit=audit_strict_prose(struct,profile,native,note_owners)
         dump("prose_source_audit.json",prose_audit)
-        prose_audit={k:v for k,v in prose_audit.items() if k not in ("source_blocks","suppressed_duplicate_block_locators")}
+        prose_audit={k:v for k,v in prose_audit.items() if k not in ("source_blocks","suppressed_duplicate_block_locators","note_owned_block_locators")}
         if prose_audit["issues"]:
             raise AssertionError("Strict retained native prose ownership mismatch")
     if profile["chunking"].get("table_grid_projection")=="json_rows_v1":
@@ -280,7 +339,8 @@ def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focu
             "prose_ownership_audit":prose_audit,"json_table_rows_checked":json_rows_checked,
             "legacy16_is_read_only_projection":True,"production_chunk_ids_verified":False,
             "vectors_generated":False,"timestamps_assigned":False,"database_writes":False,
-            "note_association_published":False,"full_source_fidelity_verified":False}
+            "note_association_published":bool(note_tables),"table_note_ownership":note_tables,
+            "full_source_fidelity_verified":False}
     dump("preview_manifest.json",report)
     return report
 
@@ -358,6 +418,20 @@ def full_preview(path,spec,profile,output_dir):
         if any(not c["matching_chunk_indexes"] for c in checks):
             report["status"]="QUALIFICATION_FAILED"
             report["error"]="Verified source section title missing"
+        if "table_note_publication" in profile["chunking"]:
+            note_checks=[]
+            for expected in spec.get("strict_note_oracles",[]):
+                matched=[r for r in rows if r["content_types"]==["table"]
+                         and r["chunk_metadata"].get("table_source_pages")==expected["grid_pages"]]
+                meta=matched[0]["chunk_metadata"].get("table_note_association",{}) if len(matched)==1 else {}
+                ok=(meta.get("source_pages")==expected["note_pages"]
+                    and meta.get("definition_count")==expected["definition_count"]
+                    and meta.get("reference_token_count")==expected["reference_token_count"])
+                note_checks.append({"expected":expected,"passed":ok})
+            report["strict_note_oracle_checks"]=note_checks
+            if any(not check["passed"] for check in note_checks):
+                report["status"]="QUALIFICATION_FAILED"
+                report["error"]="Verified source note publication missing"
     (output_dir/"preview_manifest.json").write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
     return report
 
