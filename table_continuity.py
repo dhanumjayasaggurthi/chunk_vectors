@@ -257,7 +257,7 @@ def iter_logical_table_rows(fragments):
         pages=info["source_pages"]
         page_number=pages[index]
         skip=info.get("repeated_header_rows",1 if index>0 and header and _header(element)==header else 0)
-        if type(skip) is not int or not 0<=skip<len(rows) or (index==0 and skip):
+        if type(skip) is not int or not 0<=skip<=len(rows) or (index==0 and skip):
             raise ValueError("Invalid repeated header row count")
         if skip>1:
             a,_=_merged_header(fragments[0],skip)
