@@ -266,3 +266,7 @@ python tests/public_chunk_preview.py --case balaton_soa --profile profiles/regul
 ```
 
 Inspect `strict-chunk-preview/prose_source_audit.json`, actual native/legacy16 rows, source grids, residual duplicate evidence and manifest. The new opt-in profile validates printed TOC settings, JSON row projection and nested note evidence configuration, includes them in its processing fingerprint, and preserves the older profile/fingerprint. It is not an active production setting. On the verified public original, 801 actual rows; note association and heading oracles passed. A passing audit only proves retained-source ownership, not independent original recall or complete paragraph semantics. Do not deploy, write preview rows to DB, bypass embedding exclusion, alter schemas or merge PR #10. See PROJECT_STATUS.md.
+
+### Layout-aware continuation qualification (0bffc71)
+
+Same read-only strict commands above; verified code `0bffc716de3a82f9469b7b50ce7d0dc6bf5521bf`. Existing strict qualification YAML includes validated paragraph_layout settings; same-page joins disabled. Inspect all `prose_source_units` char offsets, `source_page_furniture` metadata and `prose_source_audit.json` alongside heading, paragraph join and note oracle checks in preview manifest. 143 footer blocks are metadata-only under opt-in policy, not lost from staged source. Old profile outputs byte-identical. Do not use legacy16 export as full source archive. Full BALATON job passes, public suite overall red. Do not deploy or merge.

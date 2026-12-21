@@ -4,7 +4,20 @@ Qualification only. No database writes, embeddings, translation, production iden
 
 Source: [BALATON official protocol](https://cdn.clinicaltrials.gov/large-docs/05/NCT04740905/Prot_000.pdf), `Prot_000.pdf`, 145 physical pages. Source SHA-256 `3f05089d21bbb632d07c43f24b42182132b3feec555748d2d2738959d9ba933d`. Tested code `fe589c33cb85ce5d3405dfd089e9ec9f497e1c50`, [actual public CI job](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50858956164/job/156975366878), [download actual row artifact](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50858956164/artifacts/17461958161) (GitHub access and retention apply).
 
-## Latest verified strict-profile preview — 06e2c9e
+## Latest layout-aware strict preview — verified 0bffc71
+
+[Actual full artifact](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50898829095/artifacts/17481080024); exact tested code `0bffc716de3a82f9469b7b50ce7d0dc6bf5521bf`, source SHA unchanged. 145 pages, 756 actual legacy16 rows (708 text/24 raw/24 summaries), 582 short, 0 structural errors. Old 179-row export and strict 48 table/summary texts unchanged. Source audit verifies 1,543 prose source blocks / 1,608 source slices, 143 exact footer blocks in native metadata (not legacy16 body), 40 table-note blocks and 140 JSON rows. All CSV/JSON/native row texts, indexes and neighbor IDs match.
+
+| Chunk | Type | Physical pages | Evidence |
+|---:|---|---|---|
+| 341 | text | 26–27 | Complete section 1.2 BACKGROUND ON FARICIMAB, previously split sentence joined |
+| 689 | text caption | 111 | Section/caption |
+| 690 | raw table + notes | 111–117 | 41 logical rows, 23 definitions, 55 marker links, RAW_TABLE_NO_EMBEDDING |
+| 691 | summary | 111–113 | Exact source link, 394 tokens |
+
+Actual chunk 341 contains: `...compared with anti-VEGF therapy alone. Data from the completed Phase II studies in DME and nAMD (see below) also support the hypothesis...`. Source offsets and original page locators preserved. All 14 cross-page boundaries checked in actual output, not independently certified visually. Native prose still contains unnormalized private-use source glyphs; retain evidence, do not guess. Full audit `strict-chunk-preview/prose_source_audit.json` includes all source slices and exact furniture records. Legacy16 is retrieval projection only, not complete original archive or insertion script. Remaining 582 short, 13 residual grids, five unresolved regions and full regulatory qualification remain NO-GO.
+
+## Previous verified strict-profile preview — 06e2c9e
 
 [Actual full artifact](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50896192890/artifacts/17479536175) contains both old `full-chunk-preview/` and current `strict-chunk-preview/`, including all 801 legacy16 CSV/JSON rows, native_chunk_rows.json, source_table_grids.json, table_duplicate_evidence.json, prose_source_audit.json and preview_manifest.json. Exact code `06e2c9ed32ccb0c4a35c9eb043b95414fdbd09d9`, source SHA unchanged; 145/145 pages staged/replayed (mock DB), no live writes. 753 text, 24 raw tables, 24 summaries, 619 short, 0 unexpected budget errors, 0 structural errors. The old profile remains 179 rows and is byte-identical to ae63184 exports. All strict row texts/IDs/indexes checked against CSV and JSON.
 

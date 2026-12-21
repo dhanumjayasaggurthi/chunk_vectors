@@ -9,7 +9,13 @@ Read PROJECT_STATUS.md, TABLE_RETRIEVAL_QUALIFICATION.md, CHUNK_PREVIEW_BALATON.
 - Audit source ownership, missing/duplicated text, artificial fragments, ordering, exact table cells, footnotes and embedding input limits. Distinguish genuine source repetition from generated duplication. Review all rows for full public original, not just selected pages.
 - No production rollout until real-source and regression gates pass. No sensitive internal PDF uploads.
 
-## Current resumption point — verified code 06e2c9e
+## Current resumption point — verified code 0bffc71
+
+Read PROJECT_STATUS.md for exact commit, jobs and artifact. Strict layout policy now joins 14 source-confirmed cross-page boundaries; 756 rows (708 prose/24 raw/24 adjacent summaries), 582 short, 224 default (front matter p1–12), zero structural/budget errors. All 1,686 previous ordinary native blocks retained as 1,543 prose +143 unique furniture records in existing metadata; 1,608 source slices exact. Footer text not in legacy16 chunk_text; native output and source audit preserve it. 40 table-note-owned blocks, all 140 grid rows, 48 raw/summary texts unchanged; prior 179-row profile byte-identical. Ingestion and embedding PASS; other public cases red. Initial layout commit 1598fbc had malformed YAML; corrected at verified 0bffc71. Do not assume green structural tests mean complete semantic fidelity.
+
+Next: exact short-chunk classification and cross-block headings, residual 13 grid visual evidence, PUA prose symbol normalization only against verified font maps, remaining paragraph/caption and note associations, five unresolved visual regions, scanned/borderless/rotated and OCR reconciliation, full CFR/MHRA, main comparison, independent source recall and throughput. No document-specific production hardcoding or active profile/schema changes. Do not bypass qualification or merge.
+
+## Previous resumption point — verified code 06e2c9e
 
 The operator's standing requirement is regression-free, profile/config-driven iteration across BOTH extraction/table fidelity and semantic chunking. Never treat a green structural suite or reduced chunk count as a semantic pass. Keep previous/active profile semantics unchanged; use config validation, strict-only implementation version and profile fingerprint. Source-specific page numbers, names and expected content belong only in pinned qualification fixtures, not production logic.
 
