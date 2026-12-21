@@ -1,0 +1,39 @@
+# Qualification only. Use existing approved destination mapping; do not initialize production.
+name: regulatory_whole_table_validation
+version: 1
+chunking:
+  strategy: toc_then_semantic
+  boundary_mode: semantic_v2
+  table_row_mode: rows
+  table_storage_mode: whole_v1
+  whole_table_max_bytes: 524288
+  table_summary_mode: extractive
+  table_continuation: conservative
+  max_table_pages: 8
+  table_edge_fraction: 0.25
+  table_x_tolerance: 0.05
+  min_tokens: 120
+  max_tokens: 800
+  overlap_tokens: 0
+  small_section_policy: keep
+  preserve_headers: true
+  tokenizer: cl100k_base
+  ocr_context_mode: page_regions_v1
+metadata:
+  inherit_document_fields: true
+  document: {}
+  chunk: {}
+embedding:
+  enabled: false
+  reuse_existing: true
+  batch_size: 128
+  dimensions: 1536
+  input_max_tokens: 6000
+  input_fields: [chunk_text]
+existing_chunks:
+  note_column: embedding_processing_note
+  exclude_note_value: RAW_TABLE_NO_EMBEDDING
+output:
+  schema: qualification
+  table: regulatory_chunks
+  text_contract: multilingual_v1

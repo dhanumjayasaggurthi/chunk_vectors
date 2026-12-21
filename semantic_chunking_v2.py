@@ -13,7 +13,7 @@ import re
 
 from chunker import Chunk, _make_chunk_id
 from configurable_chunking import _heading
-from table_continuity import link_tables, extractive_table_summary
+from table_continuity import link_tables, extractive_table_summary, iter_logical_table_rows
 
 _SENTENCES = re.compile(r"(?<=[.!?。！？।؟।])\s+(?=[^\s])")
 
@@ -35,6 +35,7 @@ class Unit:
     near_bottom: bool = False
     physical_body_info: dict | None = None
     physical_line_index: int = 0  # positive=body, negative=detected header row
+    whole_table: bool = False
 
 
 
@@ -161,7 +162,92 @@ def _redundant_native_cells(page, elements, policy):
     return duplicates
 
 
-def _units(struct,policy):
+def _whole_grid(fragments, policy):
+    """Render every detected cell in one rectangular Markdown projection.
+
+    Original source JSON remains authoritative for merged/null cells and
+    geometry. Positional headers are explicitly labeled, not inferred labels.
+    Never invent a missing column, checkmark, span or logical row.
+    """
+    info=fragments[0].table_continuity
+    columns=info["column_count"]
+    budget=policy["whole_table_max_bytes"]
+    lines=[]
+    used=0
+    def add(line):
+        nonlocal used
+        used+=len(line.encode("utf-8"))+1
+        if used>budget:
+            raise ValueError("WHOLE_TABLE_BYTE_LIMIT")
+        lines.append(line)
+
+    # Always retain all physical header rows, including multi-level spans.
+    # Markdown needs one header row; use neutral positional labels instead.
+    add("Detected grid; positional column labels below are not source headers. "
+        "Blank slots are not inferred values; verify merged cells and footnotes against the original.")
+    add("")
+    add(_markdown_row(["Column "+str(i+1) for i in range(columns)],columns))
+    add("| "+" | ".join(["---"]*columns)+" |")
+    for _,_,row in iter_logical_table_rows(fragments):
+        if len(row)>columns:
+            raise ValueError("Whole table row exceeds source column count")
+        add(_markdown_row(row,columns))
+    return "\n".join(lines)
+
+
+def _whole_grid_summary(fragments, policy, count, section):
+    """One bounded, source-only discovery summary per intact grid.
+
+    Include exact first-column values in source order as lookup terms, not
+    clinical conclusions. Explicitly state coverage when labels do not fit.
+    """
+    info=fragments[0].table_continuity
+    title="[TABLE SUMMARY — EXTRACTIVE]\n"
+    limitation="Discovery aid only; inspect the linked original grid and source footnotes."
+    base=(f"Source table: {info['column_count']} columns on physical pages "
+          f"{info['page_start']}–{info['page_end']}.")
+    if section:
+        candidate=base+"\nSection: "+section
+        if count(title+candidate+"\n"+limitation)<=policy["max_tokens"]//2:
+            base=candidate
+    chosen=[]
+    omitted=0
+    seen=set()
+    # Bound both the number of tokenizer calls and retained text. Once the
+    # summary is full, count remaining rows without tokenizing their values.
+    exhausted=False
+    for _,_,row in iter_logical_table_rows(fragments):
+        if not row or not row[0]:
+            continue
+        label=" ".join(str(row[0]).split())
+        if not label or label in seen:
+            continue
+        if exhausted:
+            omitted+=1
+            continue
+        if len(label.encode("utf-8"))>policy["max_tokens"]*4:
+            omitted+=1
+            continue
+        line="- "+label
+        candidate=base+"\nFirst-column source values:\n"+"\n".join(chosen+[line])
+        # Reserve space for explicit omitted-count status.
+        if count(title+candidate+"\n"+limitation+"\nAdditional values omitted: 999999999999.")<=policy["max_tokens"]:
+            chosen.append(line)
+            seen.add(label)
+        else:
+            exhausted=True
+            omitted+=1
+    text=base+("\nFirst-column source values:\n"+"\n".join(chosen) if chosen else "")
+    if omitted:
+        text+=f"\nAdditional values omitted: {omitted}."
+    if count(title+text+"\n"+limitation)>policy["max_tokens"]:
+        raise ValueError("Whole table summary exceeds token budget")
+    return {"table_id":info["table_id"],"status":"EXTRACTIVE_LABELS_ONLY",
+            "page_start":info["page_start"],"page_end":info["page_end"],
+            "text":text,"limitations":limitation}
+
+
+def _units(struct,policy,links=None):
     known_titles={t.title.strip().casefold() for t in struct.toc}
     toc_by_page={}
     for item in struct.toc:
@@ -210,6 +296,14 @@ def _units(struct,policy):
                 table_id=info.get("table_id") or hashlib.sha256(
                     f"{struct.doc_id}:table:{page.page_number}:{el.reading_order}".encode()
                 ).hexdigest()
+                if policy.get("table_storage_mode")=="whole_v1":
+                    if links is None or table_id not in links:
+                        raise ValueError("Whole table requires linked source fragments")
+                    if info.get("fragment_index",0)==0:
+                        yield Unit(_whole_grid(links[table_id],policy),
+                                   info["page_start"],info["page_end"],tuple(headings),"table",
+                                   table_id,"",info,whole_table=True)
+                    continue
                 rows=source["source_cells"]
                 columns=source["max_columns"]
                 header=""
@@ -555,9 +649,12 @@ def chunk_semantic_v2(struct,policy):
         if not parts:
             return
         value=render(parts)
-        if count(value)>maximum:
-            raise ValueError("Chunk exceeded configured max_tokens")
         first=parts[0]
+        if first.whole_table:
+            if len(parts)!=1 or len(value.encode("utf-8"))>policy["whole_table_max_bytes"]:
+                raise ValueError("WHOLE_TABLE_BYTE_LIMIT")
+        elif count(value)>maximum:
+            raise ValueError("Chunk exceeded configured max_tokens")
         last=parts[-1]
         headers=list(dict.fromkeys(h for p in parts for h in p.path))
         item=Chunk(
@@ -610,14 +707,24 @@ def chunk_semantic_v2(struct,policy):
                     ",".join(map(str,table_info.get("source_pages",[first.page_start])))
                 ),
             })
+        if first.whole_table:
+            item.chunk_metadata.update(table_storage_mode="whole_v1",
+                                       embedding_eligible=False,
+                                       source_facts_verified=False,
+                                       table_header_projection="positional_labels")
         item._section_path=first.path
         chunks.append(item)
 
-    source_units=_units(struct,policy)
+    source_units=_units(struct,policy,links)
     if policy.get("merge_cross_page_paragraphs",False):
         source_units=_coalesce_cross_page_paragraphs(source_units)
     for unit in source_units:
         if not unit.text:
+            continue
+        if unit.whole_table:
+            emit(pending)
+            pending=[]
+            emit([unit])
             continue
         empty=replace(unit,text="")
         budget=maximum-count(render([empty]))-4
@@ -659,7 +766,9 @@ def chunk_semantic_v2(struct,policy):
             for table_id in ids:
                 if table_id in links and table_id not in emitted_summaries:
                     meta.setdefault("table_summaries",[]).append(
-                        extractive_table_summary(links[table_id]))
+                        _whole_grid_summary(links[table_id],policy,count,chunk.section_title)
+                        if meta.get("table_storage_mode")=="whole_v1"
+                        else extractive_table_summary(links[table_id]))
                     emitted_summaries.add(table_id)
     section_key=None
     section_id=""

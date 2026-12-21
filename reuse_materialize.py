@@ -157,10 +157,14 @@ def prepare_document(struct, profile):
             **(doc_meta if profile["metadata"].get("inherit_document_fields", True) else {}),
             **getattr(chunk, "chunk_metadata", {}),
         }
-        vector_input = compose_embedding_text(
-            chunk, fields, source_fields,
-            max_tokens=max_tokens, tokenizer=tokenizer,
-        )
+        # The whole-table row is for exact source retrieval, not embeddings.
+        if chunk.chunk_metadata.get("table_storage_mode")=="whole_v1":
+            vector_input=chunk.chunk_text
+        else:
+            vector_input = compose_embedding_text(
+                chunk, fields, source_fields,
+                max_tokens=max_tokens, tokenizer=tokenizer,
+            )
         identity = published_ids[chunk.chunk_index]
         result.append((
             identity, chunk.doc_id, profile["_fingerprint"], chunk.chunk_index,
@@ -194,7 +198,10 @@ def append_table_summaries(rows,profile):
                 continue
             seen.add(tid)
             text="[TABLE SUMMARY — EXTRACTIVE]\n"+summary["text"]+"\n"+summary["limitations"]
-            for start,end,piece in _exact_slices(text,policy["max_tokens"],count):
+            whole=meta.get("table_storage_mode")=="whole_v1"
+            if whole and count(text)>policy["max_tokens"]:
+                raise ValueError("Whole table summary must remain one chunk")
+            for start,end,piece in ([(0,len(text),text)] if whole else _exact_slices(text,policy["max_tokens"],count)):
                 index=len(rows)+len(extra)
                 cid=hashlib.sha256((row[2]+"\x00"+row[1]+"\x00"+str(index)).encode()).hexdigest()
                 cm={"source_format":"pdf","source_kind":"table_summary",
@@ -334,6 +341,8 @@ def prepare_docx_document(root,capture_id,profile,*,config,doc_id,file_name):
     from docx_evidence import iter_logical_blocks
     source_hash=_docx_identity(doc_id,file_name,capture_id)
     policy=profile["chunking"]
+    if policy.get("table_storage_mode")=="whole_v1":
+        raise ValueError("Whole-table mode is not yet qualified for DOCX logical blocks")
     tokenizer=policy.get("tokenizer","cl100k_base")
     if tokenizer not in ("cl100k_base","o200k_base"):
         raise ValueError("Unsupported tokenizer")
@@ -552,6 +561,8 @@ def quality_summary(rows, policy):
     ids=[row[0] for row in rows]
     token_count=lambda value:len(encoding.encode(value,disallowed_special=()))
     last_pdf_start = None
+    whole_rows=0
+    over_budget=0
     for index,row in enumerate(rows):
         chunk_id,doc_id,profile_hash,position=row[:4]
         text=row[6]
@@ -586,7 +597,25 @@ def quality_summary(rows, policy):
             if last_pdf_start is not None and start < last_pdf_start:
                 issues.append(f"out-of-order PDF source page chunk {index}")
             last_pdf_start = start
-        if not text.strip() or size>limit:
+        whole=(policy.get("table_storage_mode")=="whole_v1"
+               and meta.get("table_storage_mode")=="whole_v1"
+               and meta.get("embedding_eligible") is False
+               and json.loads(row[14])==["table"])
+        if whole:
+            whole_rows+=1
+            if len(text.encode("utf-8"))>policy["whole_table_max_bytes"]:
+                issues.append(f"whole table byte budget chunk {index}")
+            if index+1>=len(rows):
+                issues.append(f"missing table summary chunk {index}")
+            else:
+                following=json.loads(rows[index+1][13])
+                if (following.get("source_kind")!="table_summary"
+                        or following.get("source_chunk_id")!=chunk_id
+                        or following.get("table_id")!=meta.get("table_id")):
+                    issues.append(f"invalid adjacent table summary chunk {index}")
+        elif size>limit:
+            over_budget+=1
+        if not text.strip() or (size>limit and not whole):
             issues.append(f"invalid token budget chunk {index}")
         prev=ids[index-1] if index else None
         nxt=ids[index+1] if index+1<len(ids) else None
@@ -655,7 +684,8 @@ def quality_summary(rows, policy):
         "token_p95":percentile(95),
         "token_max":ordered[-1],
         "chunks_below_min_tokens":sum(x<floor for x in lengths),
-        "chunks_above_budget":sum(x>limit for x in lengths),
+        "chunks_above_budget":over_budget,
+        "whole_tables_excluded_from_embedding_budget":whole_rows,
         "short_chunk_categories":dict(short_reasons),
         "exceptional_split_categories":dict(exceptional),
         "packed_chunks":packed_chunks,
@@ -904,6 +934,10 @@ def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_
             elif (not isinstance(row[6],str) or not row[6].strip()
                     or trans.get("source_text_sha256")!=hashlib.sha256(row[6].encode()).hexdigest()):
                 raise ValueError("Native text provenance mismatch")
+    whole_mode=profile["chunking"].get("table_storage_mode")=="whole_v1"
+    marker=profile["existing_chunks"].get("exclude_note_value") if whole_mode else None
+    if whole_mode and not marker:
+        raise ValueError("Whole table publication requires configured embedding exclusion")
     conn = get_conn()
     try:
         with conn.cursor() as cur:
@@ -937,6 +971,12 @@ def save_document(doc_id, source_hash, profile, names, rows, *, expected_native_
                 ) VALUES %s""", rows,
                 template="(" + ",".join(["%s"] * 11 + ["%s::jsonb"] * 5) + ")",
                 page_size=200)
+            if whole_mode:
+                # Existing note column only. The marker is written in the
+                # same transaction as the complete source chunk publication.
+                cur.execute(f"""UPDATE {names['table']} SET embedding_processing_note=%s
+                    WHERE doc_id=%s AND chunk_metadata->>'table_storage_mode'='whole_v1'""",
+                    (marker,doc_id))
             binding_column=",source_binding" if names.get("source_binding") is True else ""
             binding_value=",%s::jsonb" if binding_column else ""
             binding_update=",source_binding=EXCLUDED.source_binding" if binding_column else ""
@@ -1233,6 +1273,11 @@ def run_one(doc_id, profile, names,*,enrichment=None,expected_source_hash=None,t
                 rows=append_enrichment_rows(struct,profile,rows,enrichment)
             LOG.info("materialize doc=%s stage=chunk_metadata rows=%d elapsed_seconds=%.3f",
                      str(doc_id)[:12],len(rows),time.monotonic()-tick)
+            if profile["chunking"].get("table_storage_mode")=="whole_v1":
+                if translator is not None or defer_translation:
+                    raise ValueError("Whole-table translation is not qualified")
+                if quality_summary(rows,profile["chunking"])["structural_errors"]:
+                    raise ValueError("Whole-table publication structural integrity failed")
             if defer_translation:
                 from deferred_translation import stage
                 outcome=stage(profile,names,str(doc_id),digest,source_binding,native_version,rows)

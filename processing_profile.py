@@ -79,7 +79,8 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
             "chunking.table_x_tolerance", "chunking.merge_cross_page_paragraphs",
             "chunking.page_join_edge_fraction",
             "chunking.small_chunk_max_pages", "chunking.small_chunk_max_tables",
-            "chunking.ocr_context_mode",
+            "chunking.ocr_context_mode", "chunking.table_storage_mode",
+            "chunking.whole_table_max_bytes", "existing_chunks.exclude_note_value",
             "embedding.enabled", "embedding.batch_size",
             "embedding.dimensions", "embedding.deployment", "embedding.model",
             "existing_chunks.schema", "existing_chunks.table",
@@ -132,7 +133,8 @@ def validate_profile(profile: dict) -> None:
                      "boundary_mode", "table_continuation", "table_row_mode",
                      "max_table_pages", "table_edge_fraction", "table_x_tolerance",
                      "table_summary_mode", "physical_table_body_mode", "merge_cross_page_paragraphs", "page_join_edge_fraction",
-                     "small_chunk_max_pages", "small_chunk_max_tables", "ocr_context_mode"},
+                     "small_chunk_max_pages", "small_chunk_max_tables", "ocr_context_mode",
+                     "table_storage_mode", "whole_table_max_bytes"},
         "embedding": {"enabled", "reuse_existing", "batch_size",
                       "dimensions", "deployment", "model", "progress_every_batches",
                       "batch_tokens", "rpm", "tpm", "max_attempts",
@@ -140,7 +142,7 @@ def validate_profile(profile: dict) -> None:
                       "input_fields", "input_max_tokens"},
         "metadata": {"document", "chunk", "inherit_document_fields"},
         "existing_chunks": {"schema", "table", "id_column", "text_column",
-                            "vector_column", "note_column"},
+                            "vector_column", "note_column", "exclude_note_value"},
         "extracted_content": {"schema", "table", "doc_id_column", "text_column",
                               "page_column", "position_column", "file_path_column",
                               "file_name_column", "element_json_column", "width_column",
@@ -291,6 +293,24 @@ def validate_profile(profile: dict) -> None:
         for value in (output["schema"], output["table"]):
             if not isinstance(value, str) or not re.fullmatch(r"[a-z_][a-z0-9_]{0,49}", value, re.I):
                 raise ValueError("Invalid output table identifier")
+    storage=chunking.get("table_storage_mode","row_chunks")
+    if storage not in ("row_chunks","whole_v1"):
+        raise ValueError("Invalid chunking.table_storage_mode")
+    existing=profile["existing_chunks"]
+    marker=existing.get("exclude_note_value")
+    if marker is not None and (not isinstance(marker,str) or
+            not re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}",marker) or not existing.get("note_column")):
+        raise ValueError("existing_chunks.exclude_note_value requires a note column and uppercase marker")
+    if storage=="whole_v1":
+        size=chunking.get("whole_table_max_bytes")
+        if (mode!="semantic_v2" or row_mode!="rows" or summary_mode!="extractive"
+                or output.get("text_contract")!="multilingual_v1"
+                or not marker or existing.get("note_column")!="embedding_processing_note"
+                or type(size) is not int or not 1024<=size<=8_000_000
+                or maximum<128):
+            raise ValueError("Whole tables require semantic-v2 structured rows, extractive summary, multilingual contract, explicit byte budget and embedding exclusion")
+    elif "whole_table_max_bytes" in chunking:
+        raise ValueError("whole_table_max_bytes requires whole_v1")
     source = profile["extracted_content"]
     if "source_hash_column" in source and (not isinstance(source["source_hash_column"],str)
             or not re.fullmatch(r"[a-z_][a-z0-9_]*",source["source_hash_column"],re.I)):

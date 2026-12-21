@@ -54,6 +54,53 @@ def config(**overrides):
 
 
 class SemanticChunkV2Tests(unittest.TestCase):
+    def test_whole_table_profile_keeps_complete_grid_and_one_summary(self):
+        import tiktoken
+        from processing_profile import load_profile
+        from reuse_materialize import prepare_document, quality_summary
+        doc=document_with_continued_table()
+        profile=load_profile("profiles/regulatory_whole_tables.example.yml")
+        rows=prepare_document(doc,profile)
+        raw=[row for row in rows if json.loads(row[13]).get("table_storage_mode")=="whole_v1"]
+        self.assertEqual(len(raw),1)
+        row=raw[0]
+        meta=json.loads(row[13])
+        self.assertEqual(row[8:10],(1,4))
+        self.assertEqual(json.loads(row[14]),["table"])
+        self.assertFalse(meta["embedding_eligible"])
+        for page in range(1,5):
+            for index in range(7):
+                self.assertEqual(row[6].count(f"ROW-{page}-{index}"),1)
+        summary=rows[row[3]+1]
+        self.assertEqual(json.loads(summary[13])["source_chunk_id"],row[0])
+        self.assertEqual(json.loads(summary[14]),["table_summary"])
+        self.assertLessEqual(len(tiktoken.get_encoding("cl100k_base").encode(summary[6])),
+                             profile["chunking"]["max_tokens"])
+        self.assertEqual(quality_summary(rows,profile["chunking"])["structural_errors"],0)
+
+    def test_whole_grid_preserves_blank_positions_and_multilevel_header(self):
+        from semantic_chunking_v2 import chunk_semantic_v2
+        from processing_profile import load_profile
+        doc=document_with_continued_table()
+        doc.pages=doc.pages[:1]
+        doc.page_count=1
+        table=doc.pages[0].elements[1]
+        table.source_table={"max_columns":4,"source_cells":[
+            ["Activity","Visit",None,None],["", "Day 1","Day 7","Day 14"],
+            ["ECG","X","","X"],["Blood","","X",""],["Dose","−0.005","0","12.45"]]}
+        policy=load_profile("profiles/regulatory_whole_tables.example.yml")["chunking"]
+        raw=next(c for c in chunk_semantic_v2(doc,policy)
+                 if c.chunk_metadata.get("table_storage_mode")=="whole_v1")
+        self.assertIn("| Activity | Visit |  |  |",raw.chunk_text)
+        self.assertIn("|  | Day 1 | Day 7 | Day 14 |",raw.chunk_text)
+        self.assertIn("| ECG | X |  | X |",raw.chunk_text)
+        self.assertIn("| Blood |  | X |  |",raw.chunk_text)
+        self.assertIn("| Dose | −0.005 | 0 | 12.45 |",raw.chunk_text)
+        self.assertEqual(table.source_table["source_cells"][0][2],None)
+        policy={**policy,"whole_table_max_bytes":16}
+        with self.assertRaisesRegex(ValueError,"WHOLE_TABLE_BYTE_LIMIT"):
+            chunk_semantic_v2(doc,policy)
+
     def test_final_pdf_order_remaps_all_links(self):
         import hashlib
         from reuse_materialize import finalize_pdf_rows, quality_summary

@@ -230,6 +230,8 @@ def resolve_configuration(path="config.ini", *, command=None):
     embed_requested=command in ("embed","translate-embed")
     enable_translation=enable_translation or translate_requested
     enable_embeddings=enable_embeddings or embed_requested
+    if retrieval["chunking"].get("table_storage_mode")=="whole_v1" and enable_translation:
+        raise ValueError("Whole-table qualification requires translation disabled")
     if translate_requested and translation is None:
         raise PermissionError("Explicit translation provider authorization required")
     if not standalone and text_contract=="english_v1" and enable_embeddings and not enable_translation:
@@ -270,6 +272,8 @@ def plan(d):
             "capture_form_widgets_requested":d["capture"]["extraction"].get("capture_form_widgets",False),
             "native_table_prepass_qualified_runtime":__import__("native_table_prepass").qualified_runtime(),
             "retrieval_profile_hash":d["retrieval"]["_fingerprint"],
+            "table_storage_mode":d["retrieval"]["chunking"].get("table_storage_mode","row_chunks"),
+            "whole_table_max_bytes":d["retrieval"]["chunking"].get("whole_table_max_bytes"),
             "resource_plan":d.get("resource_plan"),
             "native_only":d.get("native_only",False),
             "workers_max":d["batch"]["workers"],

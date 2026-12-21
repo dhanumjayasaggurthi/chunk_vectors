@@ -108,6 +108,8 @@ def identity(profile, azure, max_chunks):
     identity.update(model=e.get("model",azure.get("model")), deployment=e.get("deployment",azure["deployment"]),
                     dimensions=e.get("dimensions",int(azure.get("dimensions","1536"))),
                     endpoint=azure["api_base"].rstrip("/"),reuse=e["reuse_existing"],limit=max_chunks)
+    if s.get("exclude_note_value"):
+        identity.update(note_column=s["note_column"],exclude_note_value=s["exclude_note_value"])
     return hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
 
 def validate(profile, azure, max_chunks):
@@ -118,6 +120,9 @@ def validate(profile, azure, max_chunks):
         _safe_identifier(src[key])
     if src.get("note_column"):
         _safe_identifier(src["note_column"])
+    excluded=src.get("exclude_note_value")
+    if excluded and not src.get("note_column"):
+        raise ValueError("Embedding exclusion requires an existing note column")
     table = _safe_identifier(src["schema"])+"."+_safe_identifier(src["table"])
     id_col, txt_col, vec_col = (_safe_identifier(src[x]) for x in
                                 ("id_column","text_column","vector_column"))
@@ -156,7 +161,7 @@ def validate(profile, azure, max_chunks):
                 note=_safe_identifier(src["note_column"]) if src.get("note_column") else None,
                 note_limit=max(1,min(400,columns[src["note_column"]][1]-4))
                     if src.get("note_column") and columns[src["note_column"]][1]>=4 else 400,
-                idtype=idtype,dim=dimensions)
+                idtype=idtype,dim=dimensions,exclude_note_value=excluded)
 
 def initialize(job, quota_key, rpm, tpm, batch_tokens, metadata=None):
     conn=db()
@@ -233,6 +238,14 @@ def _enqueue_ids(cur,job,ids):
        [(job,r) for r in ids],page_size=500)
 
 
+def _eligible_note(c, alias=""):
+    """SQL predicate and bound parameters for the configured exact marker."""
+    marker=c.get("exclude_note_value")
+    if not marker:
+        return "", []
+    return f" AND {alias}{c['note']} IS DISTINCT FROM %s", [marker]
+
+
 def discover_document(c,stop,doc_id):
     """Discover committed NULL vectors through the indexed document ID.
 
@@ -246,6 +259,9 @@ def discover_document(c,stop,doc_id):
             with conn.cursor() as cur:
                 where=f"doc_id=%s AND profile_hash=%s AND {c['vec']} IS NULL"
                 args=[doc_id,c["profile_hash"]]
+                predicate,params=_eligible_note(c)
+                where+=predicate
+                args+=params
                 if cursor is not None:
                     where+=f" AND {c['id']}>%s::{c['idtype']}"
                     args.append(cursor)
@@ -313,7 +329,8 @@ def discover(c, stop, max_chunks):
                     conn.commit()
                     return
                 where=f"{c['vec']} IS NULL" if c["reuse"] else "TRUE"
-                args=[]
+                predicate,args=_eligible_note(c)
+                where+=predicate
                 if cursor is not None:
                     where+=f" AND {c['id']}>%s::{c['idtype']}"
                     args.append(cursor)
@@ -343,7 +360,8 @@ def discover_watch_pass(c,stop):
         try:
             with conn.cursor() as cur:
                 where=f"s.{c['vec']} IS NULL"
-                args=[]
+                predicate,args=_eligible_note(c,"s.")
+                where+=predicate
                 if c.get("profile_hash"):
                     where+=" AND s.profile_hash=%s"
                     args.append(c["profile_hash"])
@@ -411,10 +429,12 @@ def mark(c, token, row_id, status, code=None, message=None, comment=None):
             if owned and c["note"] and code:
                 text=(code+": "+(message or ""))[:c["note_limit"]]
                 where=f" AND {c['vec']} IS NULL" if c["reuse"] else ""
+                predicate,params=_eligible_note(c)
+                where+=predicate
                 cur.execute("SAVEPOINT embedding_note")
                 try:
                     cur.execute(f"UPDATE {c['table']} SET {c['note']}=%s WHERE {c['id']}=%s::{c['idtype']}{where}",
-                                (text,row_id))
+                                (text,row_id,*params))
                     cur.execute("RELEASE SAVEPOINT embedding_note")
                 except psycopg2.Error:
                     # Never lose the durable failure record because a source-table
@@ -452,6 +472,9 @@ def commit_vectors(c, token, rows):
                 return set()
             clear=f", {c['note']}=NULL" if c["note"] else ""
             guard=f" AND t.{c['vec']} IS NULL" if c["reuse"] else ""
+            predicate,params=_eligible_note(c,"t.")
+            if predicate:
+                guard+=cur.mogrify(predicate,params).decode("utf-8")
             changed=psycopg2.extras.execute_values(cur,
                 f"""UPDATE {c['table']} t SET {c['vec']}=v.embedding{clear}
                 FROM (VALUES %s) v(row_id,embedding,source_md5)
@@ -642,8 +665,9 @@ def process(c,session,token,ids,stop):
     conn=db()
     try:
         with conn.cursor() as cur:
+            predicate,params=_eligible_note(c)
             cur.execute(f"""SELECT {c['id']}::text,{c['text']},{c['vec']} IS NOT NULL
-               FROM {c['table']} WHERE {c['id']} IN ({placeholders})""",ids)
+               FROM {c['table']} WHERE {c['id']} IN ({placeholders}){predicate}""",(*ids,*params))
             rows={rid:(txt,present) for rid,txt,present in cur.fetchall()}
     finally:
         release(conn)
@@ -653,7 +677,12 @@ def process(c,session,token,ids,stop):
     for rid in ids:
         if stop.is_set():return
         if rid not in rows:
-            mark(c,token,rid,"SKIPPED","MISSING","Source row was deleted","Skipped")
+            if c.get("exclude_note_value"):
+                # An explicitly excluded row may have been queued before
+                # its marker was committed. Do not overwrite the marker.
+                mark(c,token,rid,"SKIPPED",None,"Source row absent or excluded","Skipped")
+            else:
+                mark(c,token,rid,"SKIPPED","MISSING","Source row was deleted","Skipped")
             continue
         text,present=rows[rid]
         if present and c["reuse"]:
@@ -822,8 +851,9 @@ def embed_existing(profile, *, dry_run=False, max_chunks=None, workers=1,
         if tpm and c["batch_tokens"]>tpm:
             raise ValueError("batch_tokens must not exceed deployment TPM")
         if dry_run:
-            where=f"WHERE {c['vec']} IS NULL" if c["reuse"] else ""
-            n=txn(f"SELECT count(*) FROM {c['table']} {where}",fetch=True)[0][0]
+            predicate,params=_eligible_note(c)
+            where=f"WHERE {c['vec']} IS NULL" if c["reuse"] else "WHERE TRUE"
+            n=txn(f"SELECT count(*) FROM {c['table']} {where}{predicate}",params,fetch=True)[0][0]
             return dict(dry_run=True,eligible=min(n,max_chunks) if max_chunks else n)
         # Shared lock allows ordinary distributed backfills. Streaming must
         # own discovery exclusively so another upgraded process cannot mark
