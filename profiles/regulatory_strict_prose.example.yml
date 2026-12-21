@@ -83,46 +83,7 @@ chunking:
     min_last_line_fullness: 0.75
     join_same_page: false
     max_same_page_gap_pt: 3
-    terminal_pattern: '[.!?;:。！？؟।]\s*
-  table_note_publication:
-    caption_pattern: "(?im)^[ \\t]*table[ \\t]+(?P<table_id>[A-Za-z0-9.-]+)[ \\t]*:?[ \\t\\r\\n]+(?P<title>[^\\r\\n]+?)[ \\t]*$"
-    continued_pattern: "(?i)\\bcont(?:inued)?\\.?\\b"
-    notes_start_pattern: "(?i)^\\s*notes\\s*:"
-    marker_pattern: "[a-z](?:\\s*,\\s*[a-z])*"
-    max_following_pages: 8
-    caption_top_fraction: 0.35
-    cell_tolerance_pt: 0.75
-    max_evidence_bytes: 1048576
-    definition_marker_pattern: "[a-z]"
-    marker_separator_pattern: "\\s*,\\s*"
-    definition_marker_max_size_ratio: 0.8
-    definition_min_indent_pt: 3
-    definition_indent_tolerance_pt: 0.75
-    definition_max_gap_pt: 6
-    footer_top_fraction: 0.87
-    footer_number_pattern: "(?m)^\\s*\\d+(?=\\s*/\\s*\\S)"
-    max_definitions: 128
-  tokenizer: cl100k_base
-  ocr_context_mode: page_regions_v1
-metadata:
-  inherit_document_fields: true
-  document: {}
-  chunk: {}
-embedding:
-  enabled: false
-  reuse_existing: true
-  batch_size: 128
-  dimensions: 1536
-  input_max_tokens: 6000
-  input_fields: [chunk_text]
-existing_chunks:
-  note_column: embedding_processing_note
-  exclude_note_value: RAW_TABLE_NO_EMBEDDING
-output:
-  schema: qualification
-  table: regulatory_chunks
-  text_contract: multilingual_v1
-
+    terminal_pattern: '[.!?;:。！？؟।]\s*$'
     exclude_start_pattern: '^\s*(?:[\u2022\uF0B7\-–—]|\(?[0-9]+[.)])'
   table_grid_projection: json_rows_v1
   table_note_publication:
