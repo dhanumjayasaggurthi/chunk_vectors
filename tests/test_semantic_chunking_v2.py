@@ -54,6 +54,54 @@ def config(**overrides):
 
 
 class SemanticChunkV2Tests(unittest.TestCase):
+    def test_strict_layout_join_retains_source_slices_and_repeated_footers(self):
+        from semantic_chunking_v2 import chunk_semantic_v2
+        from processing_profile import load_profile
+        policy=load_profile("profiles/regulatory_strict_prose.example.yml")["chunking"]
+        def block(text,x,y,order,*,font="Body",line_width=400):
+            lines=text.splitlines()
+            return PageElement(ElementType.TEXT,BBox(x,y,x+line_width,y+12*len(lines)),
+                text=text,reading_order=order,runs=[
+                    {"text":line,"font":font,"size_pt":10,"line":i,"bbox":[x,y+i*12,x+line_width,y+(i+1)*12]}
+                    for i,line in enumerate(lines)])
+        def make_doc(continuation="and continues\non the next page.",font="Body",x=40,barrier=False):
+            pages=[]
+            for n in range(1,4):
+                elements=[block("The source begins\nand remains unfinished",40,700,0)] if n==1 else [
+                    block(continuation,x,40,0,font=font)] if n==2 else [block("A complete paragraph.\nAnother line.",40,50,0)]
+                if n==1 and barrier:
+                    elements.append(PageElement(ElementType.IMAGE,BBox(0,740,20,745),reading_order=1,
+                        visual_asset={"source":"synthetic"}))
+                elements.append(block("Repeated source footer\n"+str(n)+"/Document",40,770,2))
+                pages.append(PageContent(page_number=n,width=600,height=800,elements=elements))
+            return DocumentStructure(file_path="layout.pdf",file_name="layout.pdf",doc_id="a"*64,
+                page_count=3,pages=pages)
+        rows=chunk_semantic_v2(make_doc(),policy)
+        row=next(r for r in rows if "The source begins" in r.chunk_text)
+        self.assertIn("unfinished and continues",row.chunk_text)
+        self.assertTrue(row.chunk_metadata["cross_page_paragraph_joined"])
+        sources=row.chunk_metadata["prose_source_units"]
+        self.assertEqual([s["paragraph_index"] for s in sources[:2]],[0,0])
+        self.assertEqual([row.chunk_text[s["char_start"]:s["char_end"]] for s in sources[:2]],
+                         ["The source begins and remains unfinished","and continues on the next page."])
+        self.assertEqual(sum(len(r.chunk_metadata.get("source_page_furniture",[])) for r in rows),3)
+        self.assertFalse(any("Repeated source footer" in r.chunk_text for r in rows))
+        for doc in (make_doc(font="Other"),make_doc(x=90),make_doc(continuation="New paragraph.\nSeparate text."),
+                    make_doc(barrier=True)):
+            result=chunk_semantic_v2(doc,policy)
+            self.assertFalse(any(r.chunk_metadata["cross_page_paragraph_joined"] for r in result))
+
+    def test_layout_configuration_rejects_invalid_values(self):
+        from processing_profile import load_profile,validate_profile
+        from copy import deepcopy
+        base=load_profile("profiles/regulatory_strict_prose.example.yml")
+        for key,value in (("min_repeated_pages",1),("page_edge_fraction",.9),
+                          ("join_same_page","true"),("footer_number_pattern",".*")):
+            profile=deepcopy(base)
+            profile["chunking"]["paragraph_layout"][key]=value
+            with self.assertRaises(ValueError):
+                validate_profile(profile)
+
     def test_printed_toc_requires_unique_corroborated_offset_and_source_heading(self):
         from semantic_chunking_v2 import verified_printed_toc, chunk_semantic_v2
         from processing_profile import load_profile

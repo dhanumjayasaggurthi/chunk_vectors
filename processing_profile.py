@@ -125,6 +125,8 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
         # Version opt-in strict semantics without changing existing
         # semantic-v2 or legacy fingerprints.
         identity["strict_prose_implementation_version"]=2
+        if "paragraph_layout" in result["chunking"]:
+            identity["paragraph_layout_implementation_version"]=1
     canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     result["_fingerprint"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return result
@@ -142,7 +144,7 @@ def validate_profile(profile: dict) -> None:
                      "small_chunk_max_pages", "small_chunk_max_tables", "ocr_context_mode",
                      "table_storage_mode", "whole_table_max_bytes", "table_caption_pattern",
                      "table_continued_pattern", "table_max_header_rows", "table_text_dedup_mode", "table_text_dedup_tolerance_pt",
-                     "prose_policy", "default_section_title", "printed_toc", "table_grid_projection", "table_note_publication"},
+                     "prose_policy", "default_section_title", "printed_toc", "table_grid_projection", "table_note_publication", "paragraph_layout"},
         "embedding": {"enabled", "reuse_existing", "batch_size",
                       "dimensions", "deployment", "model", "progress_every_batches",
                       "batch_tokens", "rpm", "tpm", "max_attempts",
@@ -352,6 +354,28 @@ def validate_profile(profile: dict) -> None:
                                 ("min_confirmations",2,1000),("max_page_offset",0,128)):
             if type(printed[key]) is not int or not lower<=printed[key]<=upper:
                 raise ValueError("Invalid printed_toc."+key)
+    if "paragraph_layout" in chunking:
+        layout=chunking["paragraph_layout"]
+        fields={"footer_number_pattern","footer_top_fraction","min_repeated_pages",
+                "min_lines","page_edge_fraction","x_tolerance_fraction",
+                "font_size_tolerance_pt","min_last_line_fullness","join_same_page",
+                "max_same_page_gap_pt","terminal_pattern","exclude_start_pattern"}
+        if prose!="strict_section_v1" or not isinstance(layout,dict) or set(layout)!=fields:
+            raise ValueError("paragraph_layout requires strict prose and complete settings")
+        for key in ("footer_number_pattern","terminal_pattern","exclude_start_pattern"):
+            value=layout[key]
+            if not isinstance(value,str) or not 1<=len(value)<=512 or re.compile(value).search(""):
+                raise ValueError("Invalid paragraph_layout."+key)
+        for key,lo,hi in (("min_repeated_pages",3,100),("min_lines",2,20)):
+            if type(layout[key]) is not int or not lo<=layout[key]<=hi:
+                raise ValueError("Invalid paragraph_layout."+key)
+        for key,lo,hi in (("footer_top_fraction",.75,.98),("page_edge_fraction",.05,.3),
+                          ("x_tolerance_fraction",0,.05),("font_size_tolerance_pt",0,1),
+                          ("min_last_line_fullness",.6,1),("max_same_page_gap_pt",0,12)):
+            if type(layout[key]) not in (int,float) or not lo<=layout[key]<=hi:
+                raise ValueError("Invalid paragraph_layout."+key)
+        if type(layout["join_same_page"]) is not bool:
+            raise ValueError("Invalid paragraph_layout.join_same_page")
     projection=chunking.get("table_grid_projection","markdown_v1")
     if projection not in ("markdown_v1","json_rows_v1") or (
             projection=="json_rows_v1" and storage!="whole_v1"):

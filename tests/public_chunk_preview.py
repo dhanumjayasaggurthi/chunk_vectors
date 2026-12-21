@@ -162,16 +162,25 @@ def audit_strict_prose(struct,profile,native,note_owners=None):
     """
     import hashlib
     from collections import defaultdict,Counter
-    from semantic_chunking_v2 import _redundant_native_cells,grid_text_duplicate_evidence
+    from semantic_chunking_v2 import _redundant_native_cells,grid_text_duplicate_evidence,layout_elements,repeated_page_furniture
     policy=profile["chunking"]
+    furniture=repeated_page_furniture(struct,policy,set(note_owners or {}))
+    actual_furniture={}
+    for row in native:
+        for item in row["chunk_metadata"].get("source_page_furniture",[]):
+            key=(item["physical_page"],item["reading_order"])
+            if key in actual_furniture or not row["page_start"]<=key[0]<=row["page_end"]:
+                raise AssertionError("Duplicate or invalid furniture owner")
+            actual_furniture[key]=item
+    if actual_furniture!=furniture:
+        raise AssertionError("Classified source furniture ownership mismatch")
     expected={}
     suppressed=[]
     moved=[]
     for page in struct.pages:
         if page.is_blank or page.error:
             continue
-        elements=sorted((e for e in page.elements if e.text or getattr(e,"source_table",None)),
-                        key=lambda e:e.reading_order)
+        elements=layout_elements(page,policy)
         redundant=_redundant_native_cells(page,elements,policy)
         proved,_=grid_text_duplicate_evidence(page,elements,policy)
         redundant.update(proved)
@@ -181,6 +190,8 @@ def audit_strict_prose(struct,profile,native,note_owners=None):
             if (page.page_number,el.reading_order) in (note_owners or {}):
                 moved.append({"locator":[page.page_number,el.reading_order,i],
                               "table_chunk_index":note_owners[(page.page_number,el.reading_order)]})
+            elif (page.page_number,el.reading_order) in furniture:
+                continue
             elif id(el) in redundant:
                 suppressed.append([page.page_number,el.reading_order,i])
             else:
@@ -190,11 +201,36 @@ def audit_strict_prose(struct,profile,native,note_owners=None):
     owners=defaultdict(list)
     seen=set()
     issues=[]
+    joined_boundaries=0
+    cross_page_joins=0
     for record in native:
         if record["content_types"]!=["text"]:
             continue
         sources=record["chunk_metadata"].get("prose_source_units",[])
-        parts=record["chunk_text"].split("\n\n")
+        text=record["chunk_text"]
+        if policy.get("paragraph_layout"):
+            parts=[]
+            cursor=0
+            previous=None
+            for source in sources:
+                start,end=source["char_start"],source["char_end"]
+                paragraph=source["paragraph_index"]
+                separator="" if previous is None else " " if paragraph==previous["paragraph_index"] else "\n\n"
+                if (start!=cursor+len(separator) or text[cursor:start]!=separator
+                        or not start<end<=len(text) or
+                        (previous is None and paragraph!=0) or
+                        (previous is not None and paragraph not in (previous["paragraph_index"],previous["paragraph_index"]+1))):
+                    issues.append({"chunk_index":record["chunk_index"],"error":"invalid_source_slice"})
+                if previous is not None and paragraph==previous["paragraph_index"]:
+                    joined_boundaries+=1
+                    cross_page_joins+=source["physical_page"]!=previous["physical_page"]
+                parts.append(text[start:end])
+                cursor=end
+                previous=source
+            if cursor!=len(text) or (previous and previous["paragraph_index"]+1!=record["chunk_metadata"].get("prose_paragraph_count")):
+                issues.append({"chunk_index":record["chunk_index"],"error":"source_slice_coverage"})
+        else:
+            parts=text.split("\n\n")
         if len(parts)!=len(sources):
             issues.append({"chunk_index":record["chunk_index"],"error":"unit_count"})
             continue
@@ -215,6 +251,8 @@ def audit_strict_prose(struct,profile,native,note_owners=None):
     return {"expected_native_blocks":len(expected),"owned_native_blocks":len(owners),
             "source_unit_count":len(seen),"suppressed_duplicate_block_locators":suppressed,
             "note_owned_native_blocks":len(moved),"note_owned_block_locators":moved,
+            "furniture_owned_native_blocks":len(furniture),"source_furniture":list(furniture.values()),
+            "joined_source_boundaries":joined_boundaries,"cross_page_paragraph_joins":cross_page_joins,
             "exact_repeat_groups":sum(n>1 for n in repeated.values()),
             "default_section_rows":sum(r["section_title"]==policy["default_section_title"] for r in native),
             "issues":issues,"retained_native_text_ownership_verified":not issues,
@@ -292,7 +330,7 @@ def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focu
     if profile["chunking"].get("prose_policy")=="strict_section_v1":
         prose_audit=audit_strict_prose(struct,profile,native,note_owners)
         dump("prose_source_audit.json",prose_audit)
-        prose_audit={k:v for k,v in prose_audit.items() if k not in ("source_blocks","suppressed_duplicate_block_locators","note_owned_block_locators")}
+        prose_audit={k:v for k,v in prose_audit.items() if k not in ("source_blocks","suppressed_duplicate_block_locators","note_owned_block_locators","source_furniture")}
         if prose_audit["issues"]:
             raise AssertionError("Strict retained native prose ownership mismatch")
     if profile["chunking"].get("table_grid_projection")=="json_rows_v1":
@@ -418,6 +456,18 @@ def full_preview(path,spec,profile,output_dir):
         if any(not c["matching_chunk_indexes"] for c in checks):
             report["status"]="QUALIFICATION_FAILED"
             report["error"]="Verified source section title missing"
+        if "paragraph_layout" in profile["chunking"]:
+            join_checks=[]
+            for expected in spec.get("strict_paragraph_join_oracles",[]):
+                matched=[r["chunk_index"] for r in rows if r["content_types"]==["text"]
+                         and r["page_start"]<=expected["left_page"]<expected["right_page"]<=r["page_end"]
+                         and expected["joined_text"] in r["chunk_text"]
+                         and r["chunk_metadata"].get("cross_page_paragraph_joined")]
+                join_checks.append({"expected":expected,"matching_chunk_indexes":matched})
+            report["strict_paragraph_join_oracle_checks"]=join_checks
+            if any(not c["matching_chunk_indexes"] for c in join_checks):
+                report["status"]="QUALIFICATION_FAILED"
+                report["error"]="Verified cross-page paragraph missing"
         if "table_note_publication" in profile["chunking"]:
             note_checks=[]
             for expected in spec.get("strict_note_oracles",[]):

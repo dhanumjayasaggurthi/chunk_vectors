@@ -39,6 +39,8 @@ class Unit:
     whole_table: bool = False
     source_locator: tuple | None = None
     section_boundary: bool = False
+    source_parts: tuple = ()
+    layout: dict | None = None
 
 
 
@@ -454,7 +456,151 @@ def _whole_grid_summary(fragments, policy, count, section):
             "text":text,"limitations":limitation}
 
 
-def _units(struct,policy,links=None,note_groups=None,note_owners=None):
+def layout_elements(page,policy):
+    """Same physical inventory for layout processing and source locators."""
+    return sorted((e for e in page.elements if e.text or
+        (policy.get("table_row_mode","legacy")=="rows" and getattr(e,"source_table",None))
+        or (policy.get("paragraph_layout") and
+            (getattr(e,"visual_asset",None) or getattr(e,"unresolved_region",None)))),
+        key=lambda el:el.reading_order)
+
+
+def repeated_page_furniture(struct,policy,note_owners):
+    """Exact repeated margin pattern, never infer from text similarity alone.
+
+    Return source-bound exact blocks. Repeated page numbers are masked only
+    for classification, never in the retained text. No source element removed
+    or mutated. Tables and note-owned blocks cannot become furniture.
+    """
+    from collections import defaultdict,Counter
+    cfg=policy.get("paragraph_layout")
+    if not cfg:
+        return {}
+    pattern=re.compile(cfg["footer_number_pattern"])
+    groups=defaultdict(list)
+    for page in struct.pages:
+        if page.error or page.is_blank or not page.height:
+            continue
+        elements=layout_elements(page,policy)
+        orders=Counter(el.reading_order for el in elements)
+        redundant=_redundant_native_cells(page,elements,policy)
+        proved,_=grid_text_duplicate_evidence(page,elements,policy)
+        redundant.update(proved)
+        obstacles=[e.bbox for e in elements if getattr(e.element_type,"value","")!="text"]
+        for index,el in enumerate(elements):
+            key=(page.page_number,el.reading_order)
+            if (getattr(el.element_type,"value","")!="text" or not el.text
+                    or not getattr(el,"runs",None) or key in note_owners or id(el) in redundant
+                    or orders[el.reading_order]!=1
+                    or el.bbox.y0<page.height*cfg["footer_top_fraction"]
+                    or any(el.bbox.overlaps(box) for box in obstacles)):
+                continue
+            if len(list(pattern.finditer(el.text)))!=1:
+                continue
+            signature=" ".join(pattern.sub("<page-number>",el.text).split()).casefold()
+            groups[signature].append({"physical_page":key[0],"reading_order":key[1],
+                "element_index":index,"bbox":[el.bbox.x0,el.bbox.y0,el.bbox.x1,el.bbox.y1],
+                "text":el.text,"text_sha256":hashlib.sha256(el.text.encode()).hexdigest(),
+                "signature":signature})
+    result={}
+    for records in groups.values():
+        counts=Counter(record["physical_page"] for record in records)
+        if len(counts)<cfg["min_repeated_pages"] or max(counts.values())!=1:
+            continue
+        for record in records:
+            result[(record["physical_page"],record["reading_order"])]=record
+    return result
+
+
+def _block_layout(page,el,cfg):
+    """Use complete native blocks and actual first/last-line span geometry."""
+    from collections import defaultdict
+    if (getattr(page,"rotation",0) or not page.width or not page.height
+            or getattr(el,"semantic_role","")=="heading"):
+        return None
+    lines=defaultdict(list)
+    for run in getattr(el,"runs",[]) or []:
+        if run["text"].strip():
+            lines[run["line"]].append(run)
+    if len(lines)<cfg["min_lines"]:
+        return None
+    ordered=[lines[i] for i in sorted(lines)]
+    if "".join("".join(r["text"].split()) for line in ordered for r in line)!="".join(el.text.split()):
+        return None
+    def bounds(line):
+        return min(r["bbox"][0] for r in line),max(r["bbox"][2] for r in line)
+    def style(line):
+        run=max(line,key=lambda r:len(r["text"].strip()))
+        return (run["font"],run["size_pt"],run.get("bold",False),run.get("italic",False))
+    left,right=bounds(ordered[-1])
+    widest=max(bounds(line)[1] for line in ordered)
+    return {"width":page.width,"height":page.height,"bbox":[el.bbox.x0,el.bbox.y0,el.bbox.x1,el.bbox.y1],
+            "first_left":bounds(ordered[0])[0],"last_left":left,
+            "first_style":style(ordered[0]),"last_style":style(ordered[-1]),
+            "last_line_fullness":(right-left)/(widest-left) if widest>left else 0}
+
+
+def _strict_layout_joins(units,cfg):
+    """Conservative source-preserving continuation only; no token-based merges."""
+    previous=None
+    for current in units:
+        if previous is None:
+            previous=current
+            continue
+        a,b=previous.layout,current.layout
+        adjacent=previous.page_end+1==current.page_start
+        same_page=previous.page_end==current.page_start
+        compatible=False
+        if (a and b and previous.kind==current.kind=="text"
+                and previous.path==current.path and not previous.section_boundary
+                and not current.section_boundary and previous.text and current.text
+                and current.text[0].islower()
+                and not re.search(cfg["terminal_pattern"],previous.text)
+                and not re.search(cfg["exclude_start_pattern"],current.text)
+                and a["last_line_fullness"]>=cfg["min_last_line_fullness"]):
+            sa,sb=a["last_style"],b["first_style"]
+            same_style=(sa[0]==sb[0] and sa[2:]==sb[2:]
+                        and abs(sa[1]-sb[1])<=cfg["font_size_tolerance_pt"])
+            aligned=(abs(a["last_left"]/a["width"]-b["first_left"]/b["width"])
+                     <=cfg["x_tolerance_fraction"])
+            edge=(adjacent and a["bbox"][3]>=a["height"]*(1-cfg["page_edge_fraction"])
+                  and b["bbox"][1]<=b["height"]*cfg["page_edge_fraction"])
+            gap=b["bbox"][1]-a["bbox"][3]
+            close=(same_page and cfg["join_same_page"] and
+                   0<=gap<=cfg["max_same_page_gap_pt"])
+            compatible=same_style and aligned and (edge or close)
+        if compatible:
+            # Keep every character of each normalized source unit; no guessed
+            # dehyphenation or rewriting. Source slices retain exact offsets.
+            previous=replace(previous,text=previous.text+" "+current.text,
+                page_end=current.page_end,page_joined=previous.page_joined or adjacent,
+                near_bottom=current.near_bottom,layout=current.layout,
+                source_parts=(previous.source_parts or ((previous.source_locator,previous.text),))+
+                             (current.source_parts or ((current.source_locator,current.text),)))
+        else:
+            yield previous
+            previous=current
+    if previous is not None:
+        yield previous
+
+
+def _attach_furniture(chunks,furniture):
+    """Retain classified source text once in existing chunk metadata."""
+    if not furniture:
+        return
+    needed={page for page,_ in furniture}
+    owners={}
+    for chunk in chunks:
+        for page in range(chunk.page_start,chunk.page_end+1):
+            if page in needed:
+                owners.setdefault(page,chunk)
+    for (page,order),record in sorted(furniture.items()):
+        if page not in owners:
+            raise ValueError("Classified furniture has no physical-page owner")
+        owners[page].chunk_metadata.setdefault("source_page_furniture",[]).append(record)
+
+
+def _units(struct,policy,links=None,note_groups=None,note_owners=None,furniture=None):
     strict=policy.get("prose_policy")=="strict_section_v1"
     toc=struct.toc
     printed=bool(strict and policy.get("printed_toc") and not toc)
@@ -486,12 +632,7 @@ def _units(struct,policy,links=None,note_groups=None,note_owners=None):
                              and (not headings or headings[-1]!=source_title)):
             headings=[source_title]
         source_end=getattr(page,"source_page_end",page.page_number)
-        elements=sorted(
-            (e for e in page.elements if e.text or (
-                policy.get("table_row_mode","legacy")=="rows"
-                and getattr(e,"source_table",None)
-            )),key=lambda el:getattr(el,"reading_order",0),
-        )
+        elements=layout_elements(page,policy)
         if not elements and page.raw_text:
             if strict:
                 for n,paragraph in enumerate(re.split(r"\n\s*\n",page.raw_text)):
@@ -512,6 +653,8 @@ def _units(struct,policy,links=None,note_groups=None,note_owners=None):
                 yield Unit("",page.page_number,source_end,tuple(headings),"table_note_boundary")
                 continue
             if id(el) in redundant:
+                continue
+            if (page.page_number,el.reading_order) in (furniture or {}):
                 continue
             kind=getattr(el.element_type,"value",str(el.element_type))
             source=getattr(el,"source_table",None)
@@ -581,6 +724,8 @@ def _units(struct,policy,links=None,note_groups=None,note_owners=None):
                                tuple(headings),"table",table_id,"",info)
                 continue
             if not el.text:
+                if policy.get("paragraph_layout") and kind!="text":
+                    yield Unit("",page.page_number,source_end,tuple(headings),"visual_boundary")
                 continue
             if kind!="text":
                 yield Unit(el.text.strip(),page.page_number,source_end,
@@ -590,8 +735,15 @@ def _units(struct,policy,links=None,note_groups=None,note_owners=None):
                 page,el,headings,known_titles,source_end,
                 policy.get("page_join_edge_fraction",0.20),strict_levels,
             )
+            if not strict:
+                yield from units
+                continue
+            units=list(units)
+            cfg=policy.get("paragraph_layout")
+            evidence=_block_layout(page,el,cfg) if cfg and len(units)==1 else None
             for n,unit in enumerate(units):
-                yield replace(unit,source_locator=(page.page_number,el.reading_order,element_index,n)) if strict else unit
+                yield replace(unit,source_locator=(page.page_number,el.reading_order,element_index,n),
+                              layout=evidence)
 
 
 def _coalesce_cross_page_paragraphs(units):
@@ -911,6 +1063,7 @@ def chunk_semantic_v2(struct,policy):
             raise ValueError("Table note publication requires strict JSON whole-table projection")
         from table_note_evidence import note_publications
         note_groups,note_owners=note_publications(struct,links,policy["table_note_publication"])
+    furniture=repeated_page_furniture(struct,policy,note_owners)
     count=lambda s: len(tokenizer.encode(s,disallowed_special=()))
     chunks=[]
     pending=[]
@@ -979,15 +1132,35 @@ def chunk_semantic_v2(struct,policy):
         }
         if strict and first.kind=="text":
             sources=[]
-            for part in parts:
-                if part.source_locator is None:
-                    raise ValueError("Strict prose missing source locator")
-                page,order,element_index,unit_index=part.source_locator
-                sources.append({"physical_page":page,"reading_order":order,
-                                "element_index":element_index,"unit_index":unit_index,
-                                "text_sha256":hashlib.sha256(part.text.encode("utf-8")).hexdigest()})
+            cursor=0
+            layout_mode=bool(policy.get("paragraph_layout"))
+            for paragraph_index,part in enumerate(parts):
+                pieces=part.source_parts or ((part.source_locator,part.text),)
+                if paragraph_index:
+                    cursor+=2
+                for piece_index,(locator,text) in enumerate(pieces):
+                    if locator is None:
+                        raise ValueError("Strict prose missing source locator")
+                    if piece_index:
+                        cursor+=1
+                    page,order,element_index,unit_index=locator
+                    source={"physical_page":page,"reading_order":order,
+                            "element_index":element_index,"unit_index":unit_index,
+                            "text_sha256":hashlib.sha256(text.encode("utf-8")).hexdigest()}
+                    if layout_mode:
+                        source.update(char_start=cursor,char_end=cursor+len(text),
+                                      paragraph_index=paragraph_index)
+                        if value[cursor:cursor+len(text)]!=text:
+                            raise ValueError("Strict layout source slice mismatch")
+                    sources.append(source)
+                    cursor+=len(text)
             item.chunk_metadata.update(semantic_boundary="strict_section_v1",
                                        prose_source_units=sources)
+            if layout_mode:
+                if cursor!=len(value):
+                    raise ValueError("Strict layout source slice coverage mismatch")
+                item.chunk_metadata["prose_paragraph_count"]=len(parts)
+                item.chunk_metadata["joined_source_boundaries"]=len(sources)-len(parts)
             size=count(value)
             if size>maximum:
                 item.chunk_metadata.update(oversized_paragraph_preserved=True,
@@ -1032,7 +1205,9 @@ def chunk_semantic_v2(struct,policy):
         item._section_path=first.path
         chunks.append(item)
 
-    source_units=_units(struct,policy,links,note_groups,note_owners)
+    source_units=_units(struct,policy,links,note_groups,note_owners,furniture)
+    if policy.get("paragraph_layout"):
+        source_units=_strict_layout_joins(source_units,policy["paragraph_layout"])
     if policy.get("merge_cross_page_paragraphs",False):
         source_units=_coalesce_cross_page_paragraphs(source_units)
     if strict:
@@ -1074,6 +1249,7 @@ def chunk_semantic_v2(struct,policy):
                     raise ValueError("Single semantic unit exceeded token budget")
         emit(pending)
         chunks=_pack_short_chunks(chunks,policy,count)
+    _attach_furniture(chunks,furniture)
     summary_mode=policy.get("table_summary_mode","structural")
     if summary_mode=="none":
         for chunk in chunks:

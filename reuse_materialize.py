@@ -606,7 +606,8 @@ def quality_summary(rows, policy):
                    and meta.get("semantic_boundary")=="strict_section_v1"
                    and meta.get("oversized_paragraph_preserved") is True
                    and meta.get("paragraph_token_count")==size and size>limit
-                   and len(meta.get("prose_source_units",[]))==1
+                   and (meta.get("prose_paragraph_count")==1 if policy.get("paragraph_layout")
+                        else len(meta.get("prose_source_units",[]))==1)
                    and json.loads(row[14])==["text"])
         if preserved:
             preserved_oversized+=1
