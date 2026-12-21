@@ -72,14 +72,21 @@ chunking:
   boundary_mode: semantic_v2
   merge_cross_page_paragraphs: true
   table_row_mode: rows
-  table_continuation: conservative
+  # Read-only continuation qualification; publication remains fail-closed.
+  table_storage_mode: whole_v1
+  whole_table_max_bytes: 524288
+  table_summary_mode: extractive
+  table_continuation: captioned_multirow_v1
+  table_caption_pattern: '(?i)\btable\s+\d+\s*[—–:-]\s*[\s\S]{1,512}?[—–:-]\s*continued\b'
+  table_continued_pattern: '(?i)\bcontinued\b'
+  table_max_header_rows: 6
   max_table_pages: 8
-  table_edge_fraction: 0.25
-  table_x_tolerance: 0.05
+  table_edge_fraction: 0.35
+  table_x_tolerance: 0.02
   min_tokens: 120
   max_tokens: 800
-  overlap_tokens: 80
-  small_section_policy: merge_forward
+  overlap_tokens: 0
+  small_section_policy: keep
   preserve_headers: true
   tokenizer: cl100k_base
 
@@ -107,6 +114,11 @@ embedding:
     - section_title
     - chunk_text
 
+existing_chunks:
+  note_column: embedding_processing_note
+  exclude_note_value: RAW_TABLE_NO_EMBEDDING
+
 output:
+  text_contract: multilingual_v1
   schema: palm_paw
   table: regulatory_chunks_semantic_v2

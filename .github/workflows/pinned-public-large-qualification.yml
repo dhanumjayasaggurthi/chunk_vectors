@@ -106,6 +106,9 @@ jobs:
       - name: CFR opt-in keyed structured extraction and staged evidence gate
         if: ${{ !cancelled() && matrix.case == 'cfr_title21_volume8_1171' && steps.native.outcome == 'success' }}
         run: python tests/public_table_region_audit.py --pdf "$RUNNER_TEMP/original.pdf" --annotation tests/cfr_table_region_annotation.json --report cfr-keyed-extraction.json --keyed-profile profiles/regulatory_open_sided_extraction.example.yml --require-complete
+      - name: CFR staged keyed row-association and caption linkage gate
+        if: ${{ !cancelled() && matrix.case == 'cfr_title21_volume8_1171' && steps.native.outcome == 'success' }}
+        run: python tests/public_table_continuation_audit.py --pdf "$RUNNER_TEMP/original.pdf" --annotation tests/cfr_continuation_annotation.json --report cfr-keyed-continuation.json --keyed-profile profiles/regulatory_open_sided_extraction.example.yml
       - name: CFR annotated structured-cell coverage gate
         if: ${{ !cancelled() && matrix.case == 'cfr_title21_volume8_1171' && steps.native.outcome == 'success' }}
         run: python tests/public_table_region_audit.py --pdf "$RUNNER_TEMP/original.pdf" --annotation tests/cfr_table_region_annotation.json --report cfr-table-coverage.json --require-complete
@@ -124,6 +127,7 @@ jobs:
             cfr-layout-evidence.json
             cfr-page-integration.json
             cfr-keyed-extraction.json
+            cfr-keyed-continuation.json
           if-no-files-found: warn
           retention-days: 14
 

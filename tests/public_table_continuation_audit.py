@@ -74,6 +74,104 @@ def compare_bands(candidate, annotation, header):
             "selected_rows_match": bool(checks) and all(c["matched"] for c in checks)}
 
 
+def audit_staged(pdf,annotation,profile_path):
+    """Run actual staged extractor -> serializer -> reader -> linkage on original."""
+    import fitz
+    import pdfplumber
+    from pdf_processor import PDFProcessor,DocumentStructure
+    from page_stage import _page_row,extraction_fingerprint
+    from processing_profile import load_profile
+    from table_extractor import inject_table_text_into_elements
+    from table_continuity import link_tables,iter_logical_table_rows
+    from test_open_sided_page_integration import reload_rows
+    profile=load_profile(profile_path)
+    opts=profile["extraction"]
+    sha=annotation["source_sha256"]
+    with pdf.open("rb") as stream:
+        if hashlib.file_digest(stream,"sha256").hexdigest()!=sha:
+            raise ValueError("Source SHA-256 mismatch")
+    numbers=[item["physical_page"] for item in annotation["pages"]]
+    if not numbers or numbers!=list(range(numbers[0],numbers[0]+len(numbers))) or not all(
+            type(n) is int and 1<=n<=annotation["source_pages"] for n in numbers):
+        raise ValueError("Expected consecutive annotated physical pages")
+    doc=DocumentStructure(str(pdf),pdf.name,"public-staged-continuation",annotation["source_pages"])
+    proc=PDFProcessor(str(pdf),doc.doc_id,pdf.name,strict=True,capture_rich_text=True,
+        capture_table_structure=True,preserve_uninterpreted_visuals=True,empty_table_policy="preserve_defer",
+        capture_open_sided_evidence=opts["native_open_sided_evidence"],
+        open_sided_key_column=opts["native_open_sided_key_column"])
+    fingerprint=extraction_fingerprint(profile)
+    rows=[]
+    checks=[]
+    with fitz.open(pdf) as source,pdfplumber.open(pdf) as plumber:
+        if source.page_count!=annotation["source_pages"] or len(plumber.pages)!=source.page_count:
+            raise ValueError("Original page count mismatch")
+        for item in annotation["pages"]:
+            n=item["physical_page"]
+            page=plumber.pages[n-1]
+            try:
+                native=proc._process_page(source,n-1,plumb_page=page)
+                if native.error:
+                    raise RuntimeError(native.error)
+                if native.has_tables:
+                    inject_table_text_into_elements(native.elements,native.staged_table_results,strict=True)
+                rows.append(_page_row(native,doc,sha,fingerprint))
+                grids=[el.source_table for el in native.elements if getattr(el,"source_table",None)]
+                keyed=[g for g in grids if g["format"]=="open_sided_ruled_cells_v1"]
+                if len(grids)!=1 or len(keyed)!=1:
+                    checks.append({"physical_page":n,"gate_met":False,"reason":"EXPECTED_ONE_KEYED_GRID"})
+                    continue
+                grid=keyed[0]
+                boxes=[box for row in grid["cell_bboxes"] for box in row if box is not None]
+                coverage=audited_glyphs(page.chars,item["bbox"],boxes)
+                checks.append({"physical_page":n,"grid_sha256":grid["sha256"],**coverage,
+                    "gate_met":coverage["all_glyph_centers_uniquely_covered"]})
+            finally:
+                page.close()
+    loaded,_=reload_rows(rows,profile)
+    by_page={p.page_number:p for p in loaded.pages}
+    for item,check in zip(annotation["pages"],checks):
+        if not check["gate_met"]:
+            continue
+        p=by_page[item["physical_page"]]
+        grid=next(el.source_table for el in p.elements if getattr(el,"source_table",None))
+        # Compare the actual reloaded sparse source cells, not the detector
+        # output. The reader already validated the physical evidence binding.
+        candidate={"bands":[{"kind":"spanning" if any(v is None for v in row) else "segmented",
+                             "cells":[{"text":v} for v in row if v is not None]}
+                            for row in grid["source_cells"]]}
+        comparison=compare_bands(candidate,item,annotation["header"])
+        check.update(comparison,staged_grid_hash_matches=grid["sha256"]==check["grid_sha256"])
+        check["gate_met"]=bool(check["gate_met"] and check["staged_grid_hash_matches"]
+            and comparison["header_matches"] and comparison["ordered_row_and_span_tokens_match"]
+            and comparison["selected_rows_match"])
+    groups=link_tables(loaded,profile["chunking"])
+    linked=[]
+    for fragments in groups.values():
+        info=fragments[0].table_continuity
+        if not all((el.source_table or {}).get("format")=="open_sided_ruled_cells_v1" for el in fragments):
+            continue
+        projected=list(iter_logical_table_rows(fragments))
+        # Source row identity and original order survive; skip exactly one
+        # repeated header per linked continuation, never deduplicate body keys.
+        expected=[(n,i,values) for n,el in zip(info["source_pages"],fragments)
+                  for i,values in enumerate(el.source_table["source_cells"])
+                  if i>0 or n==info["source_pages"][0]]
+        linked.append({"source_pages":info["source_pages"],"method":info["method"],
+            "source_rows":info["source_row_count"],"projected_rows":len(projected),
+            "exact_row_provenance":projected==expected,
+            "logical_rows_verified":info.get("logical_rows_verified"),
+            "native_caption_candidates":[[el.text for el in by_page[n].elements
+                if getattr(el.element_type,"value","")=="text" and el.bbox.y1<=fragment.bbox.y0]
+                for n,fragment in zip(info["source_pages"],fragments)]})
+    gate=bool(checks) and all(c["gate_met"] for c in checks) and len(linked)==1 and (
+        linked[0]["source_pages"]==numbers and linked[0]["method"]=="captioned_keyed_physical_v1"
+        and linked[0]["exact_row_provenance"] and linked[0]["logical_rows_verified"] is False)
+    return {"source_sha256":sha,"source_pages":annotation["source_pages"],"extraction_fingerprint":fingerprint,
+            "pages":checks,"linked_groups":linked,"staged_continuation_gate_met":gate,
+            "full_cell_text_verified":False,"logical_rows_universally_verified":False,
+            "live_database_verified":False,"source_to_chunk_verified":False}
+
+
 def audit(pdf, annotation):
     import pdfplumber
 
@@ -125,10 +223,17 @@ def main():
     parser.add_argument("--pdf", type=Path, required=True)
     parser.add_argument("--annotation", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--keyed-profile", help="Qualify actual staged and reloaded keyed grids")
     args = parser.parse_args()
     if args.report.resolve() in {args.pdf.resolve(), args.annotation.resolve()}:
         parser.error("Report cannot overwrite source or annotation")
-    result = audit(args.pdf, json.loads(args.annotation.read_text(encoding="utf-8")))
+    annotation=json.loads(args.annotation.read_text(encoding="utf-8"))
+    if args.keyed_profile:
+        result=audit_staged(args.pdf,annotation,args.keyed_profile)
+        args.report.write_text(json.dumps(result,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
+        print(json.dumps(result,ensure_ascii=False))
+        return int(not result["staged_continuation_gate_met"])
+    result = audit(args.pdf,annotation)
     args.report.write_text(json.dumps(result, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
     print(json.dumps({"source_sha256": result["source_sha256"],
                       "sample_continuation_gate_met": result["sample_continuation_gate_met"],

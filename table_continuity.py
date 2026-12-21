@@ -113,6 +113,43 @@ def _captioned_header_count(prev_page,prev,page,nxt,*,edge_fraction,x_tolerance,
     return len(h1) if c1 and c1==c2 and marker else 0
 
 
+def _is_keyed(element):
+    return (getattr(element,"source_table",None) or {}).get("format")=="open_sided_ruled_cells_v1"
+
+
+def _keyed_captioned_candidate(prev_page,prev,page,nxt,*,edge_fraction,x_tolerance,caption,continued):
+    """Link source-bound keyed fragments, not infer missing or merged body rows.
+
+    A repeated caption plus explicit continuation, exact leading header,
+    full normalized header column geometry and matching key-column policy
+    are required. Logical row semantics remain unverified independently.
+    """
+    if not (_is_keyed(prev) and _is_keyed(nxt)):
+        return False
+    a,b=prev.source_table,nxt.source_table
+    if (a["max_columns"]!=b["max_columns"]
+            or a["open_sided_grid"]["key_column"]!=b["open_sided_grid"]["key_column"]
+            or not _header(prev) or _header(prev)!=_header(nxt)
+            or prev.bbox.y1<prev_page.height*(1-edge_fraction)
+            or nxt.bbox.y0>page.height*edge_fraction):
+        return False
+    from open_sided_grid import validate_keyed_binding
+    for p,grid in ((prev_page,a),(page,b)):
+        evidence=getattr(p,"open_sided_band_evidence",None)
+        if not evidence:
+            return False
+        validate_keyed_binding(grid,evidence["candidate"])
+    left,right=a["cell_bboxes"][0],b["cell_bboxes"][0]
+    if len(left)!=len(right) or any(box is None for box in left+right):
+        return False
+    if any(abs(x/prev_page.width-y/page.width)>x_tolerance
+           for box1,box2 in zip(left,right) for x,y in zip((box1[0],box1[2]),(box2[0],box2[2]))):
+        return False
+    c1,_=_caption_context(prev_page,prev,caption,continued)
+    c2,marker=_caption_context(page,nxt,caption,continued)
+    return bool(c1 and c1==c2 and marker)
+
+
 def link_tables(struct, policy):
     mode=policy.get("table_continuation","none")
     if mode not in ("none","conservative","captioned_multirow_v1"):
@@ -165,7 +202,14 @@ def link_tables(struct, policy):
                     and last_page is not None
                     and page.page_number==last_page.page_number+1
                     and len(last_group)<maximum):
-                if _candidate(last_page,last_element,page,element,
+                if _is_keyed(last_element) or _is_keyed(element):
+                    # Never let a keyed physical grid use heuristic legacy
+                    # header detection or link to a different source format.
+                    if mode=="captioned_multirow_v1" and _keyed_captioned_candidate(
+                            last_page,last_element,page,element,edge_fraction=edge,
+                            x_tolerance=tolerance,caption=caption,continued=continued):
+                        skip=1
+                elif _candidate(last_page,last_element,page,element,
                               edge_fraction=edge,x_tolerance=tolerance):
                     skip=1
                 elif mode=="captioned_multirow_v1":
@@ -212,7 +256,8 @@ def link_tables(struct, policy):
                 "fragment_count":len(group),
                 "source_pages":pages_in_group,
                 "continuation_verified":len(group)>1,
-                "method":("captioned_multirow_v1" if any(skips[id(el)]>1 for _,el in group)
+                "method":("captioned_keyed_physical_v1" if len(group)>1 and _is_keyed(element)
+                          else "captioned_multirow_v1" if any(skips[id(el)]>1 for _,el in group)
                           else "repeated_header_and_page_edge" if len(group)>1 else "single_page"),
                 "repeated_header_rows":skips[id(element)],
                 "header_cells":list(_header(group[0][1])),
@@ -220,6 +265,9 @@ def link_tables(struct, policy):
                 "logical_row_count":effective_rows,
                 "column_count":element.source_table["max_columns"],
             }
+            if _is_keyed(element):
+                info["logical_rows_verified"]=False
+                info["source_grid_format"]=element.source_table["format"]
             element.table_continuity=info
         result[group_id]=[el for _,el in group]
     return result

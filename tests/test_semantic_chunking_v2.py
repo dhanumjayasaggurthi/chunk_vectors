@@ -83,6 +83,41 @@ class SemanticChunkV2Tests(unittest.TestCase):
         doc.pages[1].elements[1].source_table['cell_bboxes'][2][1][2]+=50
         self.assertEqual(len(link_tables(doc,policy)),2)
 
+    def test_keyed_linkage_requires_source_binding_caption_and_column_geometry(self):
+        from open_sided_grid import recover_open_sided_grid,keyed_source_grid
+        from test_open_sided_grid import fixture
+        from table_continuity import link_tables,iter_logical_table_rows
+        from processing_profile import load_profile
+        import copy
+        profile=load_profile("profiles/regulatory_open_sided_extraction.example.yml")
+        policy=profile["chunking"]
+        p=fixture()
+        p.chars.append({**p.chars[0],"text":"F","top":44,"bottom":46,"doctop":44})
+        _,candidate=recover_open_sided_grid(p)
+        grid=keyed_source_grid(candidate,0)
+        doc=document_with_continued_table()
+        doc.pages=doc.pages[:2]
+        for page in doc.pages:
+            page.width=100
+            page.height=60
+            page.elements[0].bbox=BBox(10,0,90,9)
+            page.elements[0].text="Table 1—Example source table—Continued"
+            page.elements[1].bbox=BBox(*candidate["bbox"])
+            page.elements[1].source_table=copy.deepcopy(grid)
+            page.open_sided_band_evidence={"candidate":candidate}
+        groups=link_tables(doc,policy)
+        self.assertEqual(len(groups),1)
+        fragments=next(iter(groups.values()))
+        self.assertFalse(fragments[0].table_continuity["logical_rows_verified"])
+        self.assertEqual(fragments[0].table_continuity["method"],"captioned_keyed_physical_v1")
+        self.assertEqual(len(list(iter_logical_table_rows(fragments))),7)
+        doc.pages[1].elements[0].text="Table 2—Another table—Continued"
+        self.assertEqual(len(link_tables(doc,policy)),2)
+        doc.pages[1].elements[0].text="Table 1—Example source table—Continued"
+        doc.pages[1].open_sided_band_evidence=None
+        self.assertEqual(len(link_tables(doc,policy)),2)
+        self.assertEqual(len(link_tables(doc,config())),2)
+
     def test_whole_table_profile_keeps_complete_grid_and_one_summary(self):
         import tiktoken
         from processing_profile import load_profile

@@ -33,6 +33,15 @@ class RegionAuditTests(unittest.TestCase):
         self.assertTrue(complete["all_glyph_centers_uniquely_covered"])
         self.assertFalse(audited_glyphs([], (0,0,10,10), [])["all_glyph_centers_uniquely_covered"])
 
+    def test_optional_gate_exit_codes_remain_boolean(self):
+        from public_table_region_audit import gate_exit_code
+        self.assertEqual(gate_exit_code({}),0)
+        self.assertEqual(gate_exit_code({"open_sided_probe_gate_met":True},require_probe_complete=True),0)
+        self.assertEqual(gate_exit_code({"open_sided_probe_gate_met":False},require_probe_complete=True),1)
+        self.assertEqual(gate_exit_code({"geometry_coverage_gate_met":False},require_complete=True),1)
+        self.assertEqual(gate_exit_code({"geometry_coverage_gate_met":True,"keyed_extraction_gate_met":False},
+                                      require_complete=True,keyed_profile="test.yml"),1)
+
     def test_physical_cell_bad_boundaries_fail(self):
         for xs, ys in [([0,0,4],[0,1]), ([0,1],[1,0]), ([0,float("nan")],[0,1])]:
             with self.assertRaises(ValueError):

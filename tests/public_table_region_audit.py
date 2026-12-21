@@ -185,6 +185,15 @@ def audit(path, annotation, *, probe_open_sided=False, keyed_profile=None):
                      "Unique coverage is necessary, not sufficient for correct text or logical rows."}
 
 
+def gate_exit_code(result, *, require_complete=False, require_probe_complete=False, keyed_profile=None):
+    """An optional unset profile is not a failure and never returns None."""
+    return int(any((
+        require_complete and not result["geometry_coverage_gate_met"],
+        require_probe_complete and not result["open_sided_probe_gate_met"],
+        bool(keyed_profile) and not result["keyed_extraction_gate_met"],
+    )))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pdf", required=True, type=Path)
@@ -206,9 +215,9 @@ def main():
                    probe_open_sided=args.probe_open_sided,keyed_profile=args.keyed_profile)
     args.report.write_text(json.dumps(result, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False))
-    return int((args.require_complete and not result["geometry_coverage_gate_met"]) or
-               (args.require_probe_complete and not result["open_sided_probe_gate_met"]) or
-               (args.keyed_profile and not result["keyed_extraction_gate_met"]))
+    return gate_exit_code(result,require_complete=args.require_complete,
+                          require_probe_complete=args.require_probe_complete,
+                          keyed_profile=args.keyed_profile)
 
 
 if __name__ == "__main__":

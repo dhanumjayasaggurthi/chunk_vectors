@@ -221,3 +221,15 @@ No changes to semantic profiles, persisted fingerprints, database tables, source
 ## Intact-table qualification (opt-in, not rollout)
 
 Read [TABLE_RETRIEVAL_QUALIFICATION.md](TABLE_RETRIEVAL_QUALIFICATION.md) for the exact profile, source gates, downstream SmartHub lookup/truncation findings and release blockers. The sample `profiles/regulatory_whole_tables.example.yml` is not a production deployment policy. Keep active defaults, source evidence and existing publications unchanged pending qualification and owner approval.
+
+
+### Extraction-only keyed grid qualification
+
+In an isolated checkout with a checksum-pinned public original, run:
+
+```bash
+python tests/public_table_region_audit.py --pdf /approved/public/cfr21v8.pdf --annotation tests/cfr_table_region_annotation.json --report cfr-keyed-extraction.json --keyed-profile profiles/regulatory_open_sided_extraction.example.yml --require-complete
+python tests/public_table_continuation_audit.py --pdf /approved/public/cfr21v8.pdf --annotation tests/cfr_continuation_annotation.json --report cfr-keyed-continuation.json --keyed-profile profiles/regulatory_open_sided_extraction.example.yml
+```
+
+These are no-write public audits (mock DB cursor). Verify source hash, coverage, actual staged row comparisons and full selected page group separately. The candidate profile is not a production deployment policy; existing semantic chunking explicitly refuses keyed open-sided logical projection. Do not enable on active publication tables, bypass the guard or mutate SmartHub. See [current status](PROJECT_STATUS.md) for exact revision evidence.
