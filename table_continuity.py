@@ -52,9 +52,70 @@ def _candidate(prev_page, prev, page, nxt, *, edge_fraction, x_tolerance):
     return True
 
 
+def _merged_header(element, maximum):
+    """Leading merged physical rows only; never discard an ordinary data row."""
+    table=element.source_table
+    rows=table.get("source_cells") or []
+    boxes=table.get("cell_bboxes") or []
+    cols=table["max_columns"]
+    if len(rows)!=len(boxes):
+        return (),()
+    header=[]
+    for row,geometry in zip(rows,boxes):
+        if len(row)!=cols or len(geometry)!=cols:
+            return (),()
+        if not any(value is None for value in row):
+            # A fully bounded body row confirms the physical column positions.
+            if not header or not all(box is not None for box in geometry):
+                return (),()
+            if any((value is None)!=(box is None) for value,box in zip(row,geometry)):
+                return (),()
+            return tuple(header),tuple((box[0],box[2]) for box in geometry)
+        if len(header)>=maximum or any((value is None)!=(box is None)
+                                       for value,box in zip(row,geometry)):
+            return (),()
+        header.append(tuple(None if cell is None else
+                            re.sub(r"\s+"," ",str(cell)).strip().casefold()
+                            for cell in row))
+    return (),()
+
+
+def _caption_context(page, table, caption, continued):
+    """Only actual native text above this table, not its own cell values."""
+    blocks=[el for el in page.elements
+            if getattr(getattr(el,"element_type",None),"value","")=="text"
+            and el.bbox.y1<=table.bbox.y0
+            and el.bbox.x0<table.bbox.x1 and el.bbox.x1>table.bbox.x0]
+    text="\n".join(str(el.text) for el in sorted(blocks,key=lambda e:(e.bbox.y0,e.bbox.x0)))
+    if len(text)>32768:
+        return "",False
+    hits={re.sub(r"\s+"," ",m.group(0)).strip().casefold()
+          for m in caption.finditer(text)}
+    return (next(iter(hits)) if len(hits)==1 else ""),bool(continued.search(text))
+
+
+def _captioned_header_count(prev_page,prev,page,nxt,*,edge_fraction,x_tolerance,
+                            caption,continued,maximum):
+    if prev.source_table["max_columns"]!=nxt.source_table["max_columns"]:
+        return 0
+    if (prev.bbox.y1<prev_page.height*(1-edge_fraction)
+            or nxt.bbox.y0>page.height*edge_fraction):
+        return 0
+    h1,x1=_merged_header(prev,maximum)
+    h2,x2=_merged_header(nxt,maximum)
+    if not h1 or h1!=h2 or len(h1)<2 or len(x1)!=len(x2):
+        return 0
+    if any(abs(a/prev_page.width-b/page.width)>x_tolerance
+           for left,right in zip(x1,x2) for a,b in zip(left,right)):
+        return 0
+    c1,_=_caption_context(prev_page,prev,caption,continued)
+    c2,marker=_caption_context(page,nxt,caption,continued)
+    return len(h1) if c1 and c1==c2 and marker else 0
+
+
 def link_tables(struct, policy):
     mode=policy.get("table_continuation","none")
-    if mode not in ("none","conservative"):
+    if mode not in ("none","conservative","captioned_multirow_v1"):
         raise ValueError("Unsupported cross-page table policy")
     maximum=policy.get("max_table_pages",8)
     edge=policy.get("table_edge_fraction",0.25)
@@ -65,6 +126,15 @@ def link_tables(struct, policy):
         raise ValueError("Invalid table_edge_fraction")
     if type(tolerance) not in (float,int) or not 0.0<=tolerance<=0.2:
         raise ValueError("Invalid table_x_tolerance")
+    caption=continued=None
+    max_header_rows=0
+    if mode=="captioned_multirow_v1":
+        if policy.get("table_storage_mode")!="whole_v1":
+            raise ValueError("Captioned multirow continuation requires whole_v1")
+        caption=re.compile(policy["table_caption_pattern"])
+        continued=re.compile(policy["table_continued_pattern"])
+        max_header_rows=policy["table_max_header_rows"]
+    skips={}
     pages=sorted(struct.pages,key=lambda p:p.page_number)
     groups=[]
     last_page=None
@@ -89,17 +159,27 @@ def link_tables(struct, policy):
                 last_group=None
                 last_element=None
                 continue
-            merged=False
-            if (mode=="conservative" and index==0
+            skip=0
+            if (mode!="none" and index==0
                     and last_group is not None and last_element is not None
                     and last_page is not None
                     and page.page_number==last_page.page_number+1
-                    and len(last_group)<maximum
-                    and _candidate(last_page,last_element,page,element,
-                                   edge_fraction=edge,x_tolerance=tolerance)):
+                    and len(last_group)<maximum):
+                if _candidate(last_page,last_element,page,element,
+                              edge_fraction=edge,x_tolerance=tolerance):
+                    skip=1
+                elif mode=="captioned_multirow_v1":
+                    skip=_captioned_header_count(last_page,last_element,page,element,
+                                                edge_fraction=edge,x_tolerance=tolerance,
+                                                caption=caption,continued=continued,
+                                                maximum=max_header_rows)
+                # A mixed header contract within one group is ambiguous.
+                if skip and len(last_group)>1 and skip!=skips[id(last_element)]:
+                    skip=0
+            skips[id(element)]=skip
+            if skip:
                 last_group.append((page,element))
-                merged=True
-            if not merged:
+            else:
                 last_group=[(page,element)]
                 groups.append(last_group)
             # Only LAST table on the previous page may continue to FIRST
@@ -122,7 +202,7 @@ def link_tables(struct, policy):
         )
         # Subsequent repeated header rows are retained in original page cells
         # but counted once in the logical table projection.
-        effective_rows=source_rows-(len(group)-1 if len(group)>1 else 0)
+        effective_rows=source_rows-sum(skips[id(element)] for _,element in group)
         for position,(page,element) in enumerate(group):
             info={
                 "table_id":group_id,
@@ -132,7 +212,9 @@ def link_tables(struct, policy):
                 "fragment_count":len(group),
                 "source_pages":pages_in_group,
                 "continuation_verified":len(group)>1,
-                "method":"repeated_header_and_page_edge" if len(group)>1 else "single_page",
+                "method":("captioned_multirow_v1" if any(skips[id(el)]>1 for _,el in group)
+                          else "repeated_header_and_page_edge" if len(group)>1 else "single_page"),
+                "repeated_header_rows":skips[id(element)],
                 "header_cells":list(_header(group[0][1])),
                 "source_row_count":source_rows,
                 "logical_row_count":effective_rows,
@@ -174,15 +256,19 @@ def iter_logical_table_rows(fragments):
             raise ValueError("Logical table source cells missing")
         pages=info["source_pages"]
         page_number=pages[index]
+        skip=info.get("repeated_header_rows",1 if index>0 and header and _header(element)==header else 0)
+        if type(skip) is not int or not 0<=skip<len(rows) or (index==0 and skip):
+            raise ValueError("Invalid repeated header row count")
+        if skip>1:
+            a,_=_merged_header(fragments[0],skip)
+            b,_=_merged_header(element,skip)
+            if len(a)!=skip or a!=b:
+                raise ValueError("Repeated multirow header source mismatch")
+        elif skip==1 and (not header or _header(element)!=header):
+            raise ValueError("Repeated source header mismatch")
         for row_index,row in enumerate(rows):
-            if index>0 and row_index==0 and header and _header(element)==header:
-                # Only skip a repeated first-row header if the first row
-                # itself matches (not merely a matching header lower down).
-                first_row=tuple(re.sub(r"\s+"," ",str(cell or "")).strip().casefold()
-                                for cell in row)
-                if first_row==header:
-                    continue
-            yield page_number,row_index,row
+            if row_index>=skip:
+                yield page_number,row_index,row
 
 
 def extractive_table_summary(fragments):

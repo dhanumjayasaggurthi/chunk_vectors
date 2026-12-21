@@ -75,6 +75,8 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
             "chunking.strategy", "chunking.min_tokens", "chunking.max_tokens",
             "chunking.overlap_tokens", "chunking.boundary_mode",
             "chunking.table_continuation", "chunking.table_row_mode",
+            "chunking.table_caption_pattern", "chunking.table_continued_pattern",
+            "chunking.table_max_header_rows",
             "chunking.max_table_pages", "chunking.table_edge_fraction",
             "chunking.table_x_tolerance", "chunking.merge_cross_page_paragraphs",
             "chunking.page_join_edge_fraction",
@@ -134,7 +136,8 @@ def validate_profile(profile: dict) -> None:
                      "max_table_pages", "table_edge_fraction", "table_x_tolerance",
                      "table_summary_mode", "physical_table_body_mode", "merge_cross_page_paragraphs", "page_join_edge_fraction",
                      "small_chunk_max_pages", "small_chunk_max_tables", "ocr_context_mode",
-                     "table_storage_mode", "whole_table_max_bytes"},
+                     "table_storage_mode", "whole_table_max_bytes", "table_caption_pattern",
+                     "table_continued_pattern", "table_max_header_rows"},
         "embedding": {"enabled", "reuse_existing", "batch_size",
                       "dimensions", "deployment", "model", "progress_every_batches",
                       "batch_tokens", "rpm", "tpm", "max_attempts",
@@ -197,8 +200,25 @@ def validate_profile(profile: dict) -> None:
         raise ValueError("OCR context packing requires semantic_v2")
     continuation=chunking.get("table_continuation","none")
     row_mode=chunking.get("table_row_mode","legacy")
-    if continuation not in {"none","conservative"}:
-        raise ValueError("chunking.table_continuation must be none or conservative")
+    if continuation not in {"none","conservative","captioned_multirow_v1"}:
+        raise ValueError("Unsupported chunking.table_continuation")
+    caption_keys={"table_caption_pattern","table_continued_pattern","table_max_header_rows"}
+    if continuation=="captioned_multirow_v1":
+        if chunking.get("table_storage_mode")!="whole_v1":
+            raise ValueError("Captioned multirow continuation requires whole_v1")
+        for key in ("table_caption_pattern","table_continued_pattern"):
+            pattern=chunking.get(key)
+            if not isinstance(pattern,str) or not 1<=len(pattern)<=512:
+                raise ValueError("Invalid chunking."+key)
+            try:
+                if re.compile(pattern).search(""):
+                    raise ValueError("Empty matching continuation pattern")
+            except re.error as exc:
+                raise ValueError("Invalid chunking."+key) from exc
+        if type(chunking.get("table_max_header_rows")) is not int or not 2<=chunking["table_max_header_rows"]<=12:
+            raise ValueError("chunking.table_max_header_rows must be 2..12")
+    elif caption_keys.intersection(chunking):
+        raise ValueError("Caption patterns require captioned_multirow_v1")
     if row_mode not in {"legacy","rows"}:
         raise ValueError("chunking.table_row_mode must be legacy or rows")
     if (mode=="semantic_v2" and chunking["strategy"]!="toc_then_semantic"

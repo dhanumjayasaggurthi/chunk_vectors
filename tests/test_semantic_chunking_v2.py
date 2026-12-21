@@ -54,6 +54,35 @@ def config(**overrides):
 
 
 class SemanticChunkV2Tests(unittest.TestCase):
+    def test_captioned_multirow_continuation_requires_caption_marker_and_geometry(self):
+        from table_continuity import link_tables, iter_logical_table_rows
+        from processing_profile import load_profile
+        policy=load_profile('profiles/regulatory_whole_tables.example.yml')['chunking']
+        doc=document_with_continued_table()
+        doc.pages=doc.pages[:2]
+        header=[['Activity','Visit',None],[None,'Day 1','Day 7']]
+        boxes=[[[40,130,200,170],[200,130,550,150],None],
+               [None,[200,150,375,170],[375,150,550,170]],
+               [[40,170,200,190],[200,170,375,190],[375,170,550,190]]]
+        for i,page in enumerate(doc.pages):
+            page.elements[0].text=('Schedule (cont.)\n' if i else '')+'Table 1 Assessment visits'
+            page.elements[1].source_table={'max_columns':3,'source_cells':header+[[f'Activity {i}','x','']], 'cell_bboxes':boxes}
+            page.elements[1].text='source physical cells'
+        groups=link_tables(doc,policy)
+        self.assertEqual(len(groups),1)
+        rows=list(iter_logical_table_rows(next(iter(groups.values()))))
+        self.assertEqual([row for _,_,row in rows],header+[['Activity 0','x',''],['Activity 1','x','']])
+        self.assertEqual(doc.pages[1].elements[1].table_continuity['repeated_header_rows'],2)
+        doc.pages[1].elements[0].text='Table 1 Assessment visits'
+        self.assertEqual(len(link_tables(doc,policy)),2)
+        doc.pages[1].elements[0].text='Schedule (cont.)\nTable 2 Different visits'
+        self.assertEqual(len(link_tables(doc,policy)),2)
+        doc.pages[1].elements[0].text='Schedule (cont.)\nTable 1 Assessment visits'
+        import copy
+        doc.pages[1].elements[1].source_table['cell_bboxes']=copy.deepcopy(boxes)
+        doc.pages[1].elements[1].source_table['cell_bboxes'][2][1][2]+=50
+        self.assertEqual(len(link_tables(doc,policy)),2)
+
     def test_whole_table_profile_keeps_complete_grid_and_one_summary(self):
         import tiktoken
         from processing_profile import load_profile

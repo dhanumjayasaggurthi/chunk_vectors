@@ -42,6 +42,12 @@ def norm(value):
     return " ".join(str(value or "").split())
 
 
+def label_identity(value):
+    # Identity only, not a correction to native text. Spacing loss is reported
+    # independently and still blocks the fidelity gate.
+    return re.sub(r"\s+","",norm(value)).casefold()
+
+
 def check_oracle(page, spec):
     """Check exact marked and blank physical cells, never infer a mark."""
     matches=[]
@@ -49,7 +55,7 @@ def check_oracle(page, spec):
         grid=getattr(element,"source_table",None)
         if not grid or grid["max_columns"]!=spec["columns"]:
             continue
-        if all(sum(norm(row[0]).startswith(item["label_prefix"])
+        if all(sum(label_identity(row[0]).startswith(label_identity(item["label_prefix"]))
                    for row in grid["source_cells"] if row)==1 for item in spec["rows"]):
             matches.append(grid)
     if len(matches)!=1:
@@ -58,7 +64,7 @@ def check_oracle(page, spec):
     checks=[]
     for expected in spec["rows"]:
         i=next(i for i,row in enumerate(grid["source_cells"])
-               if row and norm(row[0]).startswith(expected["label_prefix"]))
+               if row and label_identity(row[0]).startswith(label_identity(expected["label_prefix"])))
         row,boxes=grid["source_cells"][i],grid["cell_bboxes"][i]
         if len(row)!=spec["columns"] or any(b is None for b in boxes[1:]):
             raise AssertionError(f"Missing physical body cell: {expected['label_prefix']}")
@@ -67,7 +73,9 @@ def check_oracle(page, spec):
                 (value is None or norm(value).casefold() not in ("","x"))]
         if marks!=expected["marked_columns"] or others:
             raise AssertionError(f"Incorrect mark/blank association: {expected['label_prefix']}; marks={marks}, unresolved={others}")
-        checks.append({"label":expected["label_prefix"],"marked_columns":marks,
+        checks.append({"label":expected["label_prefix"],"observed_label":row[0],
+                       "strict_label_spacing_match":norm(row[0]).startswith(expected["label_prefix"]),
+                       "marked_columns":marks,
                        "blank_columns":[j for j in range(1,spec["columns"]) if j not in marks]})
     return {"columns":grid["max_columns"],"rows":checks,"grid_sha256":grid["sha256"]}
 
@@ -116,6 +124,9 @@ def audit(path, spec, profile_path, report):
                                   "source_cells":data["source_cells"],
                                   "source_cell_bboxes":data["cell_bboxes"],
                                   "page_dimensions":[page.width,page.height],
+                                  "native_text_above_grid":[x.text for x in page.elements
+                                      if getattr(getattr(x,"element_type",None),"value","")=="text"
+                                      and x.bbox.y1<=el.bbox.y0],
                                   "detected_region_coverage":audited_glyphs(source_page.chars,bbox,boxes)})
             pages.append(page)
             source_page.close()
@@ -127,6 +138,10 @@ def audit(path, spec, profile_path, report):
     baseline=copy.deepcopy(profile["chunking"])
     baseline.pop("whole_table_max_bytes")
     baseline["table_storage_mode"]="row_chunks"
+    if baseline["table_continuation"]=="captioned_multirow_v1":
+        baseline["table_continuation"]="conservative"
+        for key in ("table_caption_pattern","table_continued_pattern","table_max_header_rows"):
+            baseline.pop(key,None)
     report["legacy_row_projection_chunks"]=len(chunk_with_profile(struct,baseline))
     start=time.monotonic()
     rows=prepare_document(struct,profile)
@@ -174,8 +189,12 @@ def audit(path, spec, profile_path, report):
             candidates=[row for row in rows if json.loads(row[13]).get("table_storage_mode")=="whole_v1"
                         and json.loads(row[13]).get("table_source_pages")==expected_pages]
             report["independent_continuation_oracle"]={"expected_pages":expected_pages,"matching_tables":len(candidates)}
-            if len(candidates)!=1:
-                raise AssertionError("Expected exactly one intact logical table spanning independently identified continuation pages")
+        report["strict_label_spacing_gate_met"]=all(row["strict_label_spacing_match"]
+            for row in report["independent_mark_oracle"]["rows"])
+        if expected_pages is not None and len(candidates)!=1:
+            raise AssertionError("Expected exactly one intact logical table spanning independently identified continuation pages")
+        if not report["strict_label_spacing_gate_met"]:
+            raise AssertionError("Native label spacing differs from independently reviewed original")
         report["scope"]="selected native cell/mark and projection regression only"
     else:
         report["scope"]="diagnostic only; no independent cell/mark oracle"
