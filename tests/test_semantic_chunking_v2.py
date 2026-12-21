@@ -54,6 +54,64 @@ def config(**overrides):
 
 
 class SemanticChunkV2Tests(unittest.TestCase):
+    def test_final_pdf_order_remaps_all_links(self):
+        import hashlib
+        from reuse_materialize import finalize_pdf_rows, quality_summary
+        def row(i, page, text, **extra):
+            return (str(i), "doc", "profile", i, "test.pdf", "test.pdf",
+                    text, text, page, page, "Safety", "[]", "{}",
+                    json.dumps({"section_id": "section", **extra}), '["text"]', "{}")
+        rows = [
+            row(0, 1, "Native one"),
+            row(1, 3, "Table first", table_id="t"),
+            row(2, 3, "Table second", table_id="t"),
+            row(3, 50, "Native final"),
+            row(4, 3, "Summary", source_kind="table_summary", table_id="t", source_chunk_id="1"),
+            row(5, 2, "OCR two", source_kind="ocr"),
+            row(6, 18, "Visual eighteen", source_kind="visual_model"),
+        ]
+        final = finalize_pdf_rows(rows)
+        self.assertEqual([r[8] for r in final], [1,2,3,3,3,18,50])
+        self.assertEqual([r[6] for r in final],
+                         ["Native one","OCR two","Table first","Table second","Summary",
+                          "Visual eighteen","Native final"])
+        self.assertCountEqual([r[6] for r in rows], [r[6] for r in final])
+        self.assertEqual(json.loads(final[4][13])["source_chunk_id"], final[2][0])
+        for i, r in enumerate(final):
+            meta=json.loads(r[13])
+            self.assertEqual(r[3], i)
+            self.assertEqual(r[0], hashlib.sha256(("profile"+chr(0)+"doc"+chr(0)+str(i)).encode()).hexdigest())
+            self.assertEqual(meta["section_chunk_index"], i)
+            self.assertEqual(meta["previous_chunk_id"], final[i-1][0] if i else None)
+            self.assertEqual(meta["next_chunk_id"], final[i+1][0] if i+1<len(final) else None)
+        self.assertEqual(finalize_pdf_rows(final), final)
+        self.assertEqual(quality_summary(final, config())["structural_errors"], 0)
+
+    def test_native_duplicate_removed_only_inside_matching_cell(self):
+        from semantic_chunking_v2 import _units
+        doc=document_with_continued_table()
+        page=doc.pages[0]
+        table=page.elements[1]
+        table.source_table["cell_bboxes"]=[[[40,130,100,150],[100,130,550,150]],
+                                          [[40,150,100,170],[100,150,550,170]]]
+        inside=PageElement(ElementType.TEXT,BBox(45,152,95,166),text="ROW-1-0",reading_order=2)
+        outside=PageElement(ElementType.TEXT,BBox(40,750,100,765),text="ROW-1-0",reading_order=3)
+        page.elements.extend([inside,outside])
+        units=list(_units(doc,config()))
+        native=[u for u in units if u.kind=="text" and u.text=="ROW-1-0"]
+        self.assertEqual(len(native),1)
+        self.assertTrue(any(u.kind=="table" and "ROW-1-0" in u.text for u in units))
+        self.assertIn(inside,page.elements)
+
+    def test_later_data_row_is_not_a_continuation_header(self):
+        from table_continuity import _header
+        from semantic_chunking_v2 import _has_header
+        doc=document_with_continued_table()
+        table=doc.pages[0].elements[1]
+        table.source_table["source_cells"]=[["",None],["Visit","Week 12"],["Labs","X"]]
+        self.assertEqual(_header(table),())
+        self.assertFalse(_has_header(table))
+
     def test_physical_body_retrieval_is_versioned_and_never_logical(self):
         from configurable_chunking import chunk_with_profile
         from open_grid_recovery import FORMAT, _canonical
@@ -147,7 +205,7 @@ class SemanticChunkV2Tests(unittest.TestCase):
         self.assertFalse(any("table_summaries" in c.chunk_metadata or "table_structure_summary" in c.chunk_metadata for c in disabled))
         self.assertEqual(json.dumps([page.elements[1].source_table for page in doc.pages],sort_keys=True),original)
 
-    def test_pack_small_tables_preserves_every_source_table_identity(self):
+    def test_small_tables_remain_isolated_and_preserve_source_identity(self):
         from configurable_chunking import chunk_with_profile
         import tiktoken
         tables=[]
@@ -174,7 +232,7 @@ class SemanticChunkV2Tests(unittest.TestCase):
             **base,"small_section_policy":"merge_forward",
             "small_chunk_max_pages":1,"small_chunk_max_tables":3,
         })
-        self.assertLess(len(packed),len(baseline))
+        self.assertEqual(len(packed),len(baseline))
         tokenizer=tiktoken.get_encoding("cl100k_base")
         for c in packed:
             self.assertLessEqual(len(tokenizer.encode(c.chunk_text)),180)
@@ -190,9 +248,9 @@ class SemanticChunkV2Tests(unittest.TestCase):
             metadata=chunk.chunk_metadata
             packed_ids.update(metadata.get("table_ids",[
                 metadata["table_id"]] if metadata.get("table_id") else []))
-            if len(metadata.get("table_ids",[]))>1:
-                self.assertNotIn("table_id",metadata)
-                self.assertGreaterEqual(len(metadata["source_components"]),2)
+            self.assertIn("table_id",metadata)
+            self.assertLessEqual(len(metadata.get("table_ids",[])),1)
+            self.assertEqual(chunk.content_types,["table"])
             self.assertEqual(chunk.page_start,1)
             self.assertEqual(chunk.page_end,1)
         self.assertEqual(packed_ids,baseline_ids)

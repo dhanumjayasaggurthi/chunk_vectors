@@ -173,6 +173,8 @@ def prepare_document(struct, profile):
         ))
     if _multilingual_contract(profile):
         result=append_table_summaries(result,profile)
+    if policy.get("boundary_mode")=="semantic_v2":
+        result=finalize_pdf_rows(result)
     return result
 
 
@@ -211,6 +213,73 @@ def append_table_summaries(rows,profile):
         cm.update(previous_chunk_id=result[i-1][0] if i else None,
                   next_chunk_id=result[i+1][0] if i+1<len(result) else None)
         result[i]=row[:13]+(_safe_json(cm),)+row[14:]
+    return result
+
+
+def finalize_pdf_rows(rows):
+    """Finalize PDF indexes and references by physical source page.
+
+    Keep native reading order within a page. Attach summaries after the last
+    same-page segment of their source table. OCR and visual observations
+    follow native content on their physical page; exact intra-page placement
+    is not inferred. Rebuild all row-level references with the final IDs.
+    """
+    if not rows:
+        return rows
+    metadata = [json.loads(row[13]) for row in rows]
+    old_positions = {row[0]: i for i, row in enumerate(rows)}
+    if len(old_positions) != len(rows):
+        raise ValueError("Duplicate provisional PDF chunk IDs")
+    if any(row[1:3] != rows[0][1:3] for row in rows):
+        raise ValueError("Mixed document/profile in PDF ordering")
+    if any(type(row[8]) is not int or type(row[9]) is not int
+           or row[8] < 1 or row[9] < row[8] for row in rows):
+        raise ValueError("Invalid physical PDF page range")
+
+    table_ends = {}
+    for i, (row, meta) in enumerate(zip(rows, metadata)):
+        if meta.get("source_kind") in ("table_summary", "ocr", "visual_model"):
+            continue
+        ids = meta.get("table_ids") or ([meta["table_id"]] if meta.get("table_id") else [])
+        for table_id in ids:
+            table_ends[(row[8], table_id)] = i
+
+    def key(i):
+        row, meta = rows[i], metadata[i]
+        kind = meta.get("source_kind")
+        if kind == "table_summary":
+            anchor = old_positions.get(meta.get("source_chunk_id"))
+            if anchor is None:
+                raise ValueError("Table summary source chunk missing")
+            last = table_ends.get((row[8], meta.get("table_id")), anchor)
+            return (row[8], 0, last, 1, i)
+        if kind in ("ocr", "visual_model"):
+            return (row[8], 1, 0 if kind == "ocr" else 1, 0, i)
+        return (row[8], 0, i, 0, i)
+
+    order = sorted(range(len(rows)), key=key)
+    new_ids = [
+        hashlib.sha256((rows[i][2] + chr(0) + rows[i][1] + chr(0) +
+                        str(index)).encode("utf-8")).hexdigest()
+        for index, i in enumerate(order)
+    ]
+    remap = {rows[i][0]: new_ids[index] for index, i in enumerate(order)}
+    sections = {}
+    result = []
+    for index, i in enumerate(order):
+        row, meta = rows[i], metadata[i]
+        if "source_chunk_id" in meta:
+            if meta["source_chunk_id"] not in remap:
+                raise ValueError("Unresolved PDF source chunk link")
+            meta["source_chunk_id"] = remap[meta["source_chunk_id"]]
+        meta["previous_chunk_id"] = new_ids[index-1] if index else None
+        meta["next_chunk_id"] = new_ids[index+1] if index+1 < len(rows) else None
+        section = meta.get("section_id")
+        if section:
+            meta["section_chunk_index"] = sections.get(section, 0)
+            sections[section] = meta["section_chunk_index"] + 1
+        result.append((new_ids[index], row[1], row[2], index) +
+                      row[4:13] + (_safe_json(meta),) + row[14:])
     return result
 
 
@@ -482,6 +551,7 @@ def quality_summary(rows, policy):
     issues=[]
     ids=[row[0] for row in rows]
     token_count=lambda value:len(encoding.encode(value,disallowed_special=()))
+    last_pdf_start = None
     for index,row in enumerate(rows):
         chunk_id,doc_id,profile_hash,position=row[:4]
         text=row[6]
@@ -512,6 +582,10 @@ def quality_summary(rows, policy):
         elif (not isinstance(start,int) or not isinstance(end,int)
                 or start<1 or end<start):
             issues.append(f"invalid source pages chunk {index}")
+        if semantic and meta.get("source_format") != "docx" and type(start) is int:
+            if last_pdf_start is not None and start < last_pdf_start:
+                issues.append(f"out-of-order PDF source page chunk {index}")
+            last_pdf_start = start
         if not text.strip() or size>limit:
             issues.append(f"invalid token budget chunk {index}")
         prev=ids[index-1] if index else None
@@ -1056,6 +1130,8 @@ def append_enrichment_rows(struct,profile,rows,parts):
         cm["previous_chunk_id"]=rows[i-1][0] if i else None
         cm["next_chunk_id"]=rows[i+1][0] if i+1<len(rows) else None
         rows[i]=row[:13]+(_safe_json(cm),)+row[14:]
+    if policy.get("boundary_mode")=="semantic_v2":
+        rows=finalize_pdf_rows(rows)
     if quality_summary(rows,policy)["structural_errors"]:
         raise ValueError("Enriched publication structural integrity failed")
     return rows

@@ -13,14 +13,14 @@ import re
 def _header(element):
     table = getattr(element, "source_table", None) or {}
     cells = table.get("source_cells") or []
-    for row in cells[:3]:
-        if not isinstance(row, list):
-            continue
-        values=tuple(re.sub(r"\s+", " ", str(cell or "")).strip().casefold()
-                     for cell in row)
-        if sum(bool(v) for v in values) >= 2:
-            return values
-    return ()
+    # Only the first physical row can be the repeated header in this
+    # continuation contract. Searching later rows can mistake common data
+    # for a header and make the projection skip a real first row.
+    if not cells or not isinstance(cells[0], list):
+        return ()
+    values=tuple(re.sub(r"\s+", " ", str(cell or "")).strip().casefold()
+                 for cell in cells[0])
+    return values if len(values) >= 2 and all(values) else ()
 
 
 def _candidate(prev_page, prev, page, nxt, *, edge_fraction, x_tolerance):

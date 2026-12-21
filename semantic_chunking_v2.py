@@ -84,6 +84,10 @@ def _markdown_row(row,columns):
 def _has_header(el):
     # Derived Markdown has a separator ONLY when PDF table detector found a
     # header. Do not infer headings from arbitrary first-row cell text.
+    source = getattr(el, "source_table", None) or {}
+    cells = source.get("source_cells") or []
+    if cells and (not cells[0] or any(not str(c or "").strip() for c in cells[0])):
+        return False
     return bool(re.search(r"(?m)^\|\s*-{3,}",str(el.text)))
 
 
@@ -118,6 +122,45 @@ def _physical_body_units(struct,page,element,headings):
                    physical_body_info=info,physical_line_index=i)
 
 
+def _redundant_native_cells(page, elements, policy):
+    """Exclude only exact cell duplicates from retrieval, not source capture.
+
+    Require a matching original cell value AND containment by that cell's
+    bbox. Do not suppress partial matches, mixed blocks, text outside the
+    cell, or rotated pages. Missing geometry means keep the source text.
+    """
+    if policy.get("table_row_mode") != "rows" or getattr(page, "rotation", 0):
+        return set()
+
+    def normalized(value):
+        return re.sub(r"\s+", " ", value).strip() if isinstance(value, str) else ""
+
+    cells = {}
+    for el in elements:
+        if getattr(el.element_type, "value", "") != "table":
+            continue
+        source = getattr(el, "source_table", None) or {}
+        for values, boxes in zip(source.get("source_cells", []),
+                                 source.get("cell_bboxes", [])):
+            for value, box in zip(values, boxes):
+                text = normalized(value)
+                if text and box is not None:
+                    cells.setdefault(text, []).append(box)
+    duplicates = set()
+    for el in elements:
+        if getattr(el.element_type, "value", "") != "text":
+            continue
+        bbox = el.bbox
+        if bbox.x1 <= bbox.x0 or bbox.y1 <= bbox.y0:
+            continue
+        for x0, y0, x1, y1 in cells.get(normalized(el.text), []):
+            if (bbox.x0 >= x0-1 and bbox.y0 >= y0-1
+                    and bbox.x1 <= x1+1 and bbox.y1 <= y1+1):
+                duplicates.add(id(el))
+                break
+    return duplicates
+
+
 def _units(struct,policy):
     known_titles={t.title.strip().casefold() for t in struct.toc}
     toc_by_page={}
@@ -145,7 +188,10 @@ def _units(struct,policy):
         if not elements and page.raw_text:
             yield Unit(page.raw_text.strip(),page.page_number,source_end,
                        tuple(headings),"text")
+        redundant = _redundant_native_cells(page, elements, policy)
         for el in elements:
+            if id(el) in redundant:
+                continue
             kind=getattr(el.element_type,"value",str(el.element_type))
             source=getattr(el,"source_table",None)
             if (kind=="table" and policy.get("physical_table_body_mode","none")=="lines"
@@ -342,6 +388,10 @@ def _pack_short_chunks(chunks, policy, count):
         if count(text_for(group))>=minimum:
             return False
         first,last=group[0],group[-1]
+        # A table owns its retrieval chunks; never glue unrelated tables or
+        # prose to it just to meet the soft minimum token target.
+        if any(ids_for(c) or "table" in c.content_types for c in group+[nxt]):
+            return False
         # Do not pack away the explicit physical layout warning/line citations.
         if ("physical_table_body" in nxt.content_types
                 or any("physical_table_body" in c.content_types for c in group)):
