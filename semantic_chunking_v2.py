@@ -162,6 +162,69 @@ def _redundant_native_cells(page, elements, policy):
     return duplicates
 
 
+def grid_text_duplicate_evidence(page,elements,policy):
+    """Only suppress a complete redundant native rendering of a source grid.
+
+    Require independent source cells, exact nonspace character counts, native
+    rich-run parity and containment. Keep source evidence and ambiguous blocks.
+    """
+    from collections import Counter
+    if policy.get("table_text_dedup_mode","exact_cell")!="grid_glyph_parity_v1" or getattr(page,"rotation",0):
+        return set(),[]
+    tolerance=policy.get("table_text_dedup_tolerance_pt",1.0)
+    if type(tolerance) not in (int,float) or not 0<=tolerance<=2:
+        raise ValueError("Invalid table_text_dedup_tolerance_pt")
+    def glyphs(values):
+        return Counter(c for value in values for c in (value or "") if not c.isspace())
+    def box(el):
+        return (el.bbox.x0,el.bbox.y0,el.bbox.x1,el.bbox.y1)
+    def inside(a,b):
+        x,y=(a[0]+a[2])/2,(a[1]+a[3])/2
+        return (a[0]<a[2] and a[1]<a[3] and b[0]<=x<b[2] and b[1]<=y<b[3]
+                and a[0]>=b[0]-tolerance and a[1]>=b[1]-tolerance
+                and a[2]<=b[2]+tolerance and a[3]<=b[3]+tolerance)
+    def overlaps(a,b):
+        return max(a[0],b[0])<min(a[2],b[2]) and max(a[1],b[1])<min(a[3],b[3])
+    tables=[(el,box(el)) for el in elements if getattr(el.element_type,"value","")=="table"
+            and getattr(el,"source_table",None)]
+    native=[el for el in elements if getattr(el.element_type,"value","")=="text" and el.text
+            and getattr(el,"semantic_role","")!="form_widget"]
+    duplicates=set()
+    report=[]
+    for table,region in tables:
+        grid=table.source_table
+        data={"physical_page":page.page_number,"table_order":table.reading_order,
+              "grid_sha256":grid.get("sha256"),"status":"REVIEW_REQUIRED",
+              "suppressed_block_orders":[]}
+        report.append(data)
+        if any(other is not table and overlaps(region,other_region) for other,other_region in tables):
+            data["reason"]="COMPETING_GRIDS"
+            continue
+        if grid.get("format")!="pdfplumber_cells_v1" or not grid.get("cell_bboxes"):
+            data["reason"]="UNSUPPORTED_GRID_FORMAT"
+            continue
+        expected=glyphs(value for row in grid["source_cells"] for value in row)
+        contained=[el for el in native if inside(box(el),region)
+                   and sum(inside(box(el),b) for _,b in tables)==1]
+        observed=glyphs(el.text for el in contained)
+        data.update(candidate_block_orders=[el.reading_order for el in contained],
+                    source_glyphs=sum(expected.values()),native_glyphs=sum(observed.values()),
+                    missing_glyph_count=sum((expected-observed).values()),
+                    extra_glyph_count=sum((observed-expected).values()))
+        if not expected or observed!=expected:
+            data["reason"]="GRID_GLYPH_COUNT_MISMATCH"
+            continue
+        if any(not el.runs or glyphs(r["text"] for r in el.runs)!=glyphs([el.text])
+                or any(r["text"].strip() and not inside(r["bbox"],region) for r in el.runs)
+                for el in contained):
+            data["reason"]="RICH_RUN_GEOMETRY_OR_GLYPH_MISMATCH"
+            continue
+        duplicates.update(id(el) for el in contained)
+        data.update(status="GRID_GLYPH_PARITY",reason=None,
+                    suppressed_block_orders=[el.reading_order for el in contained])
+    return duplicates,report
+
+
 def _whole_grid(fragments, policy):
     """Render every detected cell in one rectangular Markdown projection.
 
@@ -275,6 +338,8 @@ def _units(struct,policy,links=None):
             yield Unit(page.raw_text.strip(),page.page_number,source_end,
                        tuple(headings),"text")
         redundant = _redundant_native_cells(page, elements, policy)
+        proved,_=grid_text_duplicate_evidence(page,elements,policy)
+        redundant.update(proved)
         for el in elements:
             if id(el) in redundant:
                 continue

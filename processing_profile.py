@@ -76,7 +76,7 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
             "chunking.overlap_tokens", "chunking.boundary_mode",
             "chunking.table_continuation", "chunking.table_row_mode",
             "chunking.table_caption_pattern", "chunking.table_continued_pattern",
-            "chunking.table_max_header_rows",
+            "chunking.table_max_header_rows", "chunking.table_text_dedup_mode", "chunking.table_text_dedup_tolerance_pt",
             "chunking.max_table_pages", "chunking.table_edge_fraction",
             "chunking.table_x_tolerance", "chunking.merge_cross_page_paragraphs",
             "chunking.page_join_edge_fraction",
@@ -137,7 +137,7 @@ def validate_profile(profile: dict) -> None:
                      "table_summary_mode", "physical_table_body_mode", "merge_cross_page_paragraphs", "page_join_edge_fraction",
                      "small_chunk_max_pages", "small_chunk_max_tables", "ocr_context_mode",
                      "table_storage_mode", "whole_table_max_bytes", "table_caption_pattern",
-                     "table_continued_pattern", "table_max_header_rows"},
+                     "table_continued_pattern", "table_max_header_rows", "table_text_dedup_mode", "table_text_dedup_tolerance_pt"},
         "embedding": {"enabled", "reuse_existing", "batch_size",
                       "dimensions", "deployment", "model", "progress_every_batches",
                       "batch_tokens", "rpm", "tpm", "max_attempts",
@@ -314,6 +314,16 @@ def validate_profile(profile: dict) -> None:
             if not isinstance(value, str) or not re.fullmatch(r"[a-z_][a-z0-9_]{0,49}", value, re.I):
                 raise ValueError("Invalid output table identifier")
     storage=chunking.get("table_storage_mode","row_chunks")
+    dedup=chunking.get("table_text_dedup_mode","exact_cell")
+    tolerance=chunking.get("table_text_dedup_tolerance_pt",1.0)
+    if dedup not in ("exact_cell","grid_glyph_parity_v1"):
+        raise ValueError("Invalid table_text_dedup_mode")
+    if type(tolerance) not in (int,float) or not 0<=tolerance<=2:
+        raise ValueError("Invalid table_text_dedup_tolerance_pt")
+    if dedup=="grid_glyph_parity_v1" and (storage!="whole_v1" or mode!="semantic_v2" or row_mode!="rows"):
+        raise ValueError("Grid text deduplication requires intact source table projection")
+    if "table_text_dedup_tolerance_pt" in chunking and dedup!="grid_glyph_parity_v1":
+        raise ValueError("Grid text tolerance requires grid_glyph_parity_v1")
     if storage not in ("row_chunks","whole_v1"):
         raise ValueError("Invalid chunking.table_storage_mode")
     existing=profile["existing_chunks"]

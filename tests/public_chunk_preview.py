@@ -120,7 +120,11 @@ def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focu
             writer.writerow({**row,"content_types":json.dumps(row["content_types"],ensure_ascii=False)})
     grids=[]
     unresolved=Counter()
+    duplicate_evidence=[]
+    from semantic_chunking_v2 import grid_text_duplicate_evidence
     for page in struct.pages:
+        _,evidence=grid_text_duplicate_evidence(page,page.elements,profile["chunking"])
+        duplicate_evidence.extend(evidence)
         for element in page.elements:
             if element.source_table:
                 grids.append({"physical_page":page.page_number,"reading_order":element.reading_order,
@@ -131,6 +135,7 @@ def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focu
             if getattr(element,"unresolved_region",None):
                 unresolved["unresolved_regions"]+=1
     dump("source_table_grids.json",grids)
+    dump("table_duplicate_evidence.json",duplicate_evidence)
     def slim(r):
         meta=r["chunk_metadata"]
         return {"chunk_index":r["chunk_index"],"chunk_id":r["chunk_id"],
@@ -166,11 +171,42 @@ def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focu
             "file_name":struct.file_name,"file_path":struct.file_path,
             "content_type_counts":dict(Counter("+".join(r["content_types"]) for r in native)),
             "source_grid_count":len(grids),"quality":quality,"unresolved_native_evidence":dict(unresolved),
+            "table_duplicate_evidence":duplicate_evidence if len(grids)<=20 else {
+                "status_counts":dict(Counter(d["status"] for d in duplicate_evidence)),
+                "focus_pages":[d for d in duplicate_evidence if d["physical_page"] in focus]},
             "row_sample":list(map(slim,sample)),"table_sample":table_sample,
             "legacy16_is_read_only_projection":True,"production_chunk_ids_verified":False,
             "vectors_generated":False,"timestamps_assigned":False,"database_writes":False,
             "note_association_published":False,"full_source_fidelity_verified":False}
     dump("preview_manifest.json",report)
+    return report
+
+
+def diagnose_failed_page(path,number,output_dir):
+    """Public-only detector diagnostic; never converts extraction failure to pass."""
+    import fitz
+    import pdfplumber
+    from config import TABLE_SETTINGS
+    report={"physical_page":number,"source_candidates":[]}
+    with fitz.open(path) as pdf,pdfplumber.open(path) as plumber:
+        native=pdf[number-1]
+        page=plumber.pages[number-1]
+        try:
+            report.update(rotation=native.rotation,page_bbox=list(native.rect))
+            for index,grid in enumerate(page.find_tables(TABLE_SETTINGS)[:32]):
+                cropped=page.crop(grid.bbox)
+                words=cropped.extract_words()
+                cells=grid.extract()
+                report["source_candidates"].append({
+                    "index":index,"bbox":list(grid.bbox),"cell_rows":cells[:20],
+                    "nonempty_cells":sum(bool(str(v or "").strip()) for r in cells for v in r),
+                    "word_count":len(words),"word_sample":words[:40],
+                    "native_text_in_candidate":native.get_textbox(fitz.Rect(*grid.bbox))[:1200]})
+            native.get_pixmap(matrix=fitz.Matrix(1.5,1.5),alpha=False).save(str(output_dir/"failed_public_page.png"))
+            (output_dir/"failed_public_page.json").write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",
+                                                              encoding="utf-8")
+        finally:
+            page.close()
     return report
 
 
@@ -194,6 +230,7 @@ def full_preview(path,spec,profile,output_dir):
         toc=batch.toc
         for page in batch.pages:
             if page.error:
+                diagnose_failed_page(path,page.page_number,output_dir)
                 raise ValueError(f"Native full preview failed on physical page {page.page_number}: {page.error}")
             if getattr(page,"staged_table_results",None):
                 inject_table_text_into_elements(page.elements,page.staged_table_results,strict=True)
@@ -234,6 +271,9 @@ def main():
         return 0
     except Exception as exc:
         report["error"]=type(exc).__name__+": "+str(exc)
+        diagnostic=args.output_dir/"failed_public_page.json"
+        if diagnostic.exists():
+            report["failed_page_diagnostic"]=json.loads(diagnostic.read_text(encoding="utf-8"))
         return 1
     finally:
         report["elapsed_seconds"]=round(time.monotonic()-start,3)

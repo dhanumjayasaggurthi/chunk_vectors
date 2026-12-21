@@ -162,6 +162,8 @@ def audit(path, spec, profile_path, report, preview_dir=None):
                              spec["expected_pages"],pages=pages)
     baseline=copy.deepcopy(profile["chunking"])
     baseline.pop("whole_table_max_bytes")
+    baseline.pop("table_text_dedup_mode",None)
+    baseline.pop("table_text_dedup_tolerance_pt",None)
     baseline["table_storage_mode"]="row_chunks"
     if baseline["table_continuation"]=="captioned_multirow_v1":
         baseline["table_continuation"]="conservative"
@@ -323,6 +325,14 @@ def audit(path, spec, profile_path, report, preview_dir=None):
         if preview_dir is not None:
             report["chunk_preview"]=write_preview(restored,profile,preview_dir,len(restored.pages),
                 "selected_pages_native_preview",report["sha256"],focus_pages=spec["selected_pages"])
+            evidence=report["chunk_preview"]["table_duplicate_evidence"]
+            selected=[item for item in evidence if item["physical_page"] in spec["selected_pages"]]
+            report["chunk_preview"]["flattened_table_dedup_gate_met"]=(
+                len(selected)==len(spec["selected_pages"]) and
+                all(item["status"]=="GRID_GLYPH_PARITY" for item in selected))
+            if not report["chunk_preview"]["flattened_table_dedup_gate_met"]:
+                report["status"]="FAILED_TABLE_DUPLICATE_GATE"
+                raise AssertionError("Flattened table duplicate glyph parity not established")
 
 
 

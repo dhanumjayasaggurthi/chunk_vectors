@@ -118,6 +118,30 @@ class SemanticChunkV2Tests(unittest.TestCase):
         self.assertEqual(len(link_tables(doc,policy)),2)
         self.assertEqual(len(link_tables(doc,config())),2)
 
+    def test_grid_glyph_parity_only_suppresses_complete_duplicate_blocks(self):
+        from semantic_chunking_v2 import grid_text_duplicate_evidence
+        policy={"table_text_dedup_mode":"grid_glyph_parity_v1","table_text_dedup_tolerance_pt":1.0}
+        grid=PageElement(ElementType.TABLE,BBox(10,10,90,50),reading_order=2,
+                         source_table={"format":"pdfplumber_cells_v1","sha256":"source",
+                         "source_cells":[["A","x"],["B",""]],
+                         "cell_bboxes":[[[10,10,60,30],[60,10,90,30]],
+                                        [[10,30,60,50],[60,30,90,50]]]})
+        a=PageElement(ElementType.TEXT,BBox(15,15,80,25),text="A x",reading_order=3,
+                      runs=[{"text":"A x","bbox":[15,15,80,25]}])
+        b=PageElement(ElementType.TEXT,BBox(15,35,25,45),text="B",reading_order=4,
+                      runs=[{"text":"B","bbox":[15,35,25,45]}])
+        footer=PageElement(ElementType.TEXT,BBox(15,55,25,65),text="A",reading_order=5)
+        page=PageContent(1,100,100,elements=[grid,a,b,footer])
+        duplicate,report=grid_text_duplicate_evidence(page,page.elements,policy)
+        self.assertEqual(duplicate,{id(a),id(b)})
+        self.assertEqual(report[0]["status"],"GRID_GLYPH_PARITY")
+        b.text="B 7"
+        self.assertEqual(grid_text_duplicate_evidence(page,page.elements,policy)[0],set())
+        b.text="B"; b.runs[0]["bbox"]=[15,35,25,55]
+        self.assertEqual(grid_text_duplicate_evidence(page,page.elements,policy)[0],set())
+        b.runs[0]["bbox"]=[15,35,25,45]
+        self.assertEqual(grid_text_duplicate_evidence(page,page.elements,{})[0],set())
+
     def test_whole_table_profile_keeps_complete_grid_and_one_summary(self):
         import tiktoken
         from processing_profile import load_profile

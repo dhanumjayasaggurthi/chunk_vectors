@@ -44,6 +44,8 @@ chunking:
   boundary_mode: semantic_v2
   table_row_mode: rows
   table_storage_mode: whole_v1
+  table_text_dedup_mode: grid_glyph_parity_v1
+  table_text_dedup_tolerance_pt: 1.0
   whole_table_max_bytes: 524288
   table_summary_mode: extractive
   table_continuation: captioned_multirow_v1
