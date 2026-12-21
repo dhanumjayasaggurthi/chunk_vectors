@@ -11,13 +11,17 @@ import math
 import re
 
 _FIELDS={"caption_pattern","continued_pattern","notes_start_pattern","marker_pattern",
-         "max_following_pages","caption_top_fraction","cell_tolerance_pt","max_evidence_bytes"}
+         "max_following_pages","caption_top_fraction","cell_tolerance_pt","max_evidence_bytes",
+         "definition_marker_pattern","marker_separator_pattern","definition_marker_max_size_ratio",
+         "definition_min_indent_pt","definition_indent_tolerance_pt","definition_max_gap_pt",
+         "footer_top_fraction","footer_number_pattern","max_definitions"}
 
 
 def settings(value):
     if not isinstance(value,dict) or set(value)!=_FIELDS:
         raise ValueError("Expected complete table note evidence profile")
-    for k in ("caption_pattern","continued_pattern","notes_start_pattern","marker_pattern"):
+    for k in ("caption_pattern","continued_pattern","notes_start_pattern","marker_pattern",
+              "definition_marker_pattern","marker_separator_pattern","footer_number_pattern"):
         v=value[k]
         if not isinstance(v,str) or not 1<=len(v)<=512:
             raise ValueError("Invalid note evidence "+k)
@@ -26,10 +30,14 @@ def settings(value):
             raise ValueError("Empty matching note evidence pattern")
         if k=="caption_pattern" and not {"table_id","title"}<=p.groupindex.keys():
             raise ValueError("Caption requires table_id and title groups")
-    for k,low,high in (("max_following_pages",1,32),("max_evidence_bytes",1024,16_000_000)):
+    for k,low,high in (("max_following_pages",1,32),("max_evidence_bytes",1024,16_000_000),
+                       ("max_definitions",1,512)):
         if type(value[k]) is not int or not low<=value[k]<=high:
             raise ValueError("Invalid note evidence "+k)
-    for k,low,high in (("caption_top_fraction",.05,.5),("cell_tolerance_pt",0,2)):
+    for k,low,high in (("caption_top_fraction",.05,.5),("cell_tolerance_pt",0,2),
+                       ("definition_marker_max_size_ratio",.3,.95),("definition_min_indent_pt",1,32),
+                       ("definition_indent_tolerance_pt",0,3),("definition_max_gap_pt",0,20),
+                       ("footer_top_fraction",.75,.98)):
         if type(value[k]) not in (int,float) or not math.isfinite(value[k]) or not low<=value[k]<=high:
             raise ValueError("Invalid note evidence "+k)
     return dict(value)
@@ -137,7 +145,8 @@ def collect_note_scope(pages,fragments,profile):
         if not scope and not re.search(cfg["notes_start_pattern"],str(blocks[0].text or "")):
             status="NOTE_SECTION_START_UNRESOLVED"
             break
-        scope.append({"physical_page":n,"caption":cap,"source_blocks":[_record(el) for el in blocks]})
+        scope.append({"physical_page":n,"page_width":page.width,"page_height":page.height,
+                      "caption":cap,"source_blocks":[_record(el) for el in blocks]})
         if len(json.dumps(scope,ensure_ascii=False).encode("utf-8"))>cfg["max_evidence_bytes"]:
             raise ValueError("TABLE_NOTE_EVIDENCE_BYTE_LIMIT")
     return {"table_id":info["table_id"],"caption_identity":identity,
@@ -187,4 +196,173 @@ def cell_marker_evidence(page,element,profile):
             "all_markers_detected":False,"note_body_ranges_verified":False}
     if len(json.dumps(result,ensure_ascii=False).encode("utf-8"))>cfg["max_evidence_bytes"]:
         raise ValueError("TABLE_MARKER_EVIDENCE_BYTE_LIMIT")
+    return result
+
+
+
+def _body_runs(block):
+    return [r for r in block["runs"] if str(r["text"]).strip()]
+
+
+def _definition_start(block,cfg):
+    """A separate small leading label followed by explicitly indented source text."""
+    runs=_body_runs(block)
+    if len(runs)<2 or not re.fullmatch(cfg["definition_marker_pattern"],runs[0]["text"].strip()):
+        return None
+    mark,body=runs[:2]
+    if body["size_pt"]<=0 or not 0<mark["size_pt"]<=body["size_pt"]*cfg["definition_marker_max_size_ratio"]:
+        return None
+    if body["bbox"][0]-mark["bbox"][2]<cfg["definition_min_indent_pt"]:
+        return None
+    if abs(body["bbox"][1]-mark["bbox"][1])>body["size_pt"]:
+        return None
+    return {"marker":mark["text"].strip(),"marker_run":mark,
+            "marker_x":mark["bbox"][0],"body_x":body["bbox"][0]}
+
+
+def _raw_run_text(block):
+    parts=[]
+    line=None
+    for run in block["runs"]:
+        if line is not None and run["line"]!=line:
+            parts.append("\n")
+        parts.append(run["text"])
+        line=run["line"]
+    return "".join(parts)
+
+
+def _footer_signature(page,block,cfg):
+    # Only a bottom-region block containing an explicit page-number pattern,
+    # whose whole normalized text recurs elsewhere, can be a footer candidate.
+    if block["bbox"][1]<page["page_height"]*cfg["footer_top_fraction"]:
+        return None
+    raw=block["text"]
+    pattern=cfg["footer_number_pattern"]
+    if len(list(re.finditer(pattern,raw)))!=1:
+        return None
+    return _text_identity(re.sub(pattern,"<page-number>",raw))
+
+
+def definition_candidates(scope,profile):
+    """Conservative hanging-indent segmentation of captioned note source blocks.
+
+    Full scope remains authoritative. Unknown blocks, conflicting indentation,
+    duplicate markers and missing continuation boundaries fail the candidate.
+    Do not infer note text, attach prose across pages, or remove source blocks.
+    """
+    cfg=settings(profile)
+    pages=scope.get("note_pages",[])
+    result={"status":"REVIEW_REQUIRED","definitions":[],"general_note_blocks":[],
+            "footer_candidates":[],"unassigned_blocks":[],"all_source_blocks_accounted":False,
+            "note_body_ranges_verified":False}
+    if scope.get("status")!="NEXT_DIFFERENT_CAPTION" or not pages:
+        result["reason"]="UNRESOLVED_CAPTION_SCOPE"
+        return result
+    signatures={}
+    for page in pages:
+        for block in page["source_blocks"]:
+            sig=_footer_signature(page,block,cfg)
+            if sig:
+                signatures.setdefault(sig,set()).add(page["physical_page"])
+    # Shared footer signature must occur on more than one distinct page.
+    repeated={sig for sig,seen in signatures.items() if len(seen)>=2}
+    starts=[]
+    for page in pages:
+        for block in page["source_blocks"]:
+            start=_definition_start(block,cfg)
+            if start:
+                starts.append(start)
+    if not starts or len(starts)>cfg["max_definitions"]:
+        result["reason"]="MISSING_OR_EXCESS_DEFINITION_STARTS"
+        return result
+    marker_x,body_x=starts[0]["marker_x"],starts[0]["body_x"]
+    tol=cfg["definition_indent_tolerance_pt"]
+    if any(abs(start["marker_x"]-marker_x)>tol or abs(start["body_x"]-body_x)>tol for start in starts):
+        result["reason"]="INCONSISTENT_DEFINITION_INDENT"
+        return result
+    seen=set()
+    assigned=set()
+    for page_index,page in enumerate(pages):
+        n=page["physical_page"]
+        current=None
+        last_bottom=None
+        footer_seen=False
+        for block in page["source_blocks"]:
+            key=(n,block["reading_order"])
+            locator={"physical_page":n,"reading_order":block["reading_order"],"bbox":block["bbox"]}
+            start=_definition_start(block,cfg)
+            sig=_footer_signature(page,block,cfg)
+            if sig in repeated and not start:
+                result["footer_candidates"].append(locator)
+                footer_seen=True
+                assigned.add(key)
+                continue
+            if footer_seen:
+                result["unassigned_blocks"].append(locator)
+                continue
+            if start:
+                if start["marker"] in seen:
+                    result["reason"]="DUPLICATE_NOTE_DEFINITION"
+                    return result
+                seen.add(start["marker"])
+                current={"marker":start["marker"],"physical_page":n,"marker_run":start["marker_run"],
+                         "source_block_orders":[block["reading_order"]],"source_text":_raw_run_text(block)}
+                result["definitions"].append(current)
+                assigned.add(key)
+                last_bottom=block["bbox"][3]
+                continue
+            # Only the explicitly labelled initial general note is accepted.
+            if (page_index==0 and current is None and not result["general_note_blocks"]
+                    and re.search(cfg["notes_start_pattern"],block["text"])):
+                result["general_note_blocks"].append(locator)
+                assigned.add(key)
+                continue
+            runs=_body_runs(block)
+            if (current is not None and last_bottom is not None and runs
+                    and abs(block["bbox"][0]-body_x)<=tol
+                    and all(run["bbox"][0]>=body_x-tol for run in runs)
+                    and -tol<=block["bbox"][1]-last_bottom<=cfg["definition_max_gap_pt"]):
+                current["source_block_orders"].append(block["reading_order"])
+                current["source_text"]+="\n"+_raw_run_text(block)
+                assigned.add(key)
+                last_bottom=block["bbox"][3]
+            else:
+                result["unassigned_blocks"].append(locator)
+    expected={(page["physical_page"],b["reading_order"]) for page in pages for b in page["source_blocks"]}
+    result["all_source_blocks_accounted"]=assigned==expected and not result["unassigned_blocks"]
+    if result["all_source_blocks_accounted"] and len(result["definitions"])==len(starts):
+        result["status"]="STRUCTURAL_CANDIDATE"
+    else:
+        result["reason"]="UNASSIGNED_OR_AMBIGUOUS_SOURCE_BLOCKS"
+    if len(json.dumps(result,ensure_ascii=False).encode("utf-8"))>cfg["max_evidence_bytes"]:
+        raise ValueError("TABLE_DEFINITION_EVIDENCE_BYTE_LIMIT")
+    return result
+
+
+def link_marker_candidates(references,definitions,profile):
+    """Link exact source marker tokens to unique candidate definitions.
+
+    Never claim full reference recall or independently verified note semantics.
+    """
+    cfg=settings(profile)
+    by_marker={}
+    if definitions.get("status")=="STRUCTURAL_CANDIDATE":
+        for definition in definitions["definitions"]:
+            by_marker.setdefault(definition["marker"],[]).append(definition)
+    links=[]
+    unresolved=[]
+    for reference in references:
+        for token in re.split(cfg["marker_separator_pattern"],reference["marker"]):
+            found=by_marker.get(token,[])
+            if len(found)==1:
+                definition=found[0]
+                links.append({"reference":reference,"marker":token,
+                              "definition_page":definition["physical_page"],
+                              "definition_block_orders":definition["source_block_orders"]})
+            else:
+                unresolved.append({"reference":reference,"marker":token})
+    result={"links":links,"unresolved":unresolved,"all_reference_runs_accounted":not unresolved,
+            "all_printed_references_detected":False,"note_semantics_verified":False}
+    if len(json.dumps(result,ensure_ascii=False).encode("utf-8"))>cfg["max_evidence_bytes"]:
+        raise ValueError("TABLE_REFERENCE_LINK_EVIDENCE_BYTE_LIMIT")
     return result

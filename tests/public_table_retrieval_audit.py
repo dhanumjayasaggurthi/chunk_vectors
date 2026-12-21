@@ -240,7 +240,8 @@ def audit(path, spec, profile_path, report):
         report["scope"]="diagnostic only; no independent cell/mark oracle"
     report["status"]="PASS_SELECTED_ORACLE" if spec["oracle"] else "DIAGNOSTIC_ONLY"
     if spec.get("note_oracle"):
-        from table_note_evidence import collect_note_scope,cell_marker_evidence
+        from table_note_evidence import (collect_note_scope,cell_marker_evidence,
+                                         definition_candidates,link_marker_candidates)
         spec_notes=spec["note_oracle"]
         note_profile=json.loads(Path(spec_notes["profile"]).read_text(encoding="utf-8"))
         linked=[fragments for fragments in sources.values()
@@ -269,9 +270,29 @@ def audit(path, spec, profile_path, report):
             "actual_note_pages":got,"caption_scope_gate_met":got==spec_notes["expected_note_pages"] and scope["status"]=="NEXT_DIFFERENT_CAPTION",
             "selected_marker_checks":selected,"selected_marker_gate_met":all(x["matched"] for x in selected),
             "marker_diagnostics":markers,"note_body_ranges_verified":False}
-        if not report["note_evidence"]["caption_scope_gate_met"] or not report["note_evidence"]["selected_marker_gate_met"]:
+        definitions=definition_candidates(scope,note_profile)
+        links=link_marker_candidates(refs,definitions,note_profile)
+        expected_definitions=spec_notes["expected_definitions"]
+        actual_definitions={str(p):[] for p in spec_notes["expected_note_pages"]}
+        for definition in definitions["definitions"]:
+            actual_definitions.setdefault(str(definition["physical_page"]),[]).append(definition["marker"])
+        body_checks=[]
+        for expected in spec_notes["selected_definition_boundaries"]:
+            matching=[d for d in definitions["definitions"] if d["marker"]==expected["marker"]
+                      and d["physical_page"]==expected["page"]]
+            text=" ".join(matching[0]["source_text"].split()) if len(matching)==1 else ""
+            body_checks.append({**expected,"matched":text.startswith(expected["starts_with"])
+                                                and text.endswith(expected["ends_with"])})
+        report["note_evidence"].update({"definitions":definitions,"reference_links":links,
+            "actual_definition_markers":actual_definitions,"expected_definition_markers":expected_definitions,
+            "selected_definition_boundary_checks":body_checks,
+            "definition_structure_gate_met":definitions["status"]=="STRUCTURAL_CANDIDATE"
+                and actual_definitions==expected_definitions and all(c["matched"] for c in body_checks)
+                and definitions["all_source_blocks_accounted"] and not links["unresolved"]})
+        if not all(report["note_evidence"][key] for key in
+                   ("caption_scope_gate_met","selected_marker_gate_met","definition_structure_gate_met")):
             report["status"]="FAILED_NOTE_EVIDENCE"
-            raise AssertionError("Explicit caption scope or selected source marker evidence did not match original")
+            raise AssertionError("Explicit caption scope, selected marker or note boundary evidence did not match original")
 
 
 

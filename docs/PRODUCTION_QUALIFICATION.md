@@ -92,3 +92,5 @@ At reviewed `428ed70`, the opt-in CFR keyed structured extraction gate passed se
 
 
 At `0961fff` the actual staged CFR continuation gate passed four sampled pages and 30,829 annotated glyph centers, source-row order and selected cell associations. The default baseline gate remains red and open-sided semantic publication prohibited. New table-note scope and superscript source-evidence tests are independent of that gate; full note-body boundaries, marker-to-definition association, scanned/borderless and all-document recall remain unqualified. See current checkpoint for subsequent observed results.
+
+At `01b39c9`, explicit BALATON note scope and selected five source superscript cell locators passed. New structural definition-boundary and marker-token link gates still require independent confirmation. These do not establish full footnote recall, original scientific-symbol fidelity outside cells or production publication. API work deferred.

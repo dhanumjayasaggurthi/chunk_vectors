@@ -49,3 +49,39 @@ class TableNoteEvidenceTests(unittest.TestCase):
             settings({**PROFILE,"caption_pattern":".*"})
         with self.assertRaises(ValueError):
             settings({**PROFILE,"max_following_pages":100})
+
+
+
+class DefinitionCandidateTests(unittest.TestCase):
+    def test_small_separate_labels_indent_and_repeated_footer(self):
+        from table_note_evidence import definition_candidates,link_marker_candidates
+        def block(order,text,y,x=20,size=10,marker=None):
+            runs=[]
+            if marker is not None:
+                runs.append({"text":marker,"size_pt":6,"bbox":[10,y,12,y+6],"line":0})
+                runs.append({"text":" "+text,"size_pt":size,"bbox":[x,y,x+40,y+10],"line":0})
+                raw=marker+" "+text
+                x=10
+            else:
+                raw=text
+                runs=[{"text":text,"size_pt":size,"bbox":[x,y,x+40,y+10],"line":0}]
+            return {"reading_order":order,"text":raw,"bbox":[x,y,x+45,y+10],"runs":runs}
+        def source(n,marker):
+            return {"physical_page":n,"page_height":100,"source_blocks":[
+                *([block(0,"Notes: original",20,x=10)] if n==2 else []),
+                block(1,"Start",35,marker=marker),block(2,"end.",46),
+                block(3,"Repeated footer\n"+str(n)+"/Document",88,x=9)]}
+        scope={"status":"NEXT_DIFFERENT_CAPTION","note_pages":[source(2,"a"),source(3,"b")]}
+        result=definition_candidates(scope,PROFILE)
+        self.assertEqual(result["status"],"STRUCTURAL_CANDIDATE")
+        self.assertEqual([d["source_block_orders"] for d in result["definitions"]],[[1,2],[1,2]])
+        self.assertEqual(len(result["footer_candidates"]),2)
+        self.assertTrue(result["all_source_blocks_accounted"])
+        self.assertFalse(result["note_body_ranges_verified"])
+        linked=link_marker_candidates([{"marker":"a, b"}],result,PROFILE)
+        self.assertEqual([x["definition_page"] for x in linked["links"]],[2,3])
+        self.assertFalse(linked["note_semantics_verified"])
+        scope["note_pages"][1]["source_blocks"].insert(2,block(9,"Unrelated",70,x=4))
+        result=definition_candidates(scope,PROFILE)
+        self.assertEqual(result["status"],"REVIEW_REQUIRED")
+        self.assertFalse(link_marker_candidates([{"marker":"a"}],result,PROFILE)["links"])

@@ -164,7 +164,72 @@
             "label_prefix": "Pregnancy test"
           }
         ],
-        "annotation_basis": "Physical page 111 visually inspected, selected raised markers. Official PDF text index identifies same Table 1 caption on physical pages 114–117 and Table 2 starting on 118. Rendering note pages was unavailable, so full note-body ranges and definition contents are NOT independently qualified."
+        "annotation_basis": "Physical page 111 visually inspected, selected raised markers. Official PDF text index identifies same Table 1 caption on physical pages 114–117 and Table 2 starting on 118. Rendering note pages was unavailable, so full note-body ranges and definition contents are NOT independently qualified.",
+        "expected_definitions": {
+          "114": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e",
+            "f",
+            "g"
+          ],
+          "115": [
+            "h",
+            "i",
+            "j",
+            "k",
+            "l",
+            "m",
+            "n"
+          ],
+          "116": [
+            "o",
+            "p",
+            "q",
+            "r",
+            "s",
+            "t"
+          ],
+          "117": [
+            "u",
+            "v",
+            "w"
+          ]
+        },
+        "selected_definition_boundaries": [
+          {
+            "marker": "d",
+            "page": 114,
+            "starts_with": "d Informed",
+            "ends_with": "sample collection."
+          },
+          {
+            "marker": "f",
+            "page": 114,
+            "starts_with": "f A",
+            "ends_with": "another doctor."
+          },
+          {
+            "marker": "g",
+            "page": 114,
+            "starts_with": "g Vital",
+            "ends_with": "5 minutes."
+          },
+          {
+            "marker": "h",
+            "page": 115,
+            "starts_with": "h To",
+            "ends_with": "otherwise specified."
+          },
+          {
+            "marker": "k",
+            "page": 115,
+            "starts_with": "k All",
+            "ends_with": "(if applicable)."
+          }
+        ]
       }
     },
     {
