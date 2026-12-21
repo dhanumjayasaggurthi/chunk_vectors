@@ -39,6 +39,17 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install "PyMuPDF==1.28.2" "pdfplumber==0.11.10" pillow requests psycopg2-binary pgvector tiktoken PyYAML
       - run: cp config.ini.example config.ini
+      - name: Acquire independently pinned public original for rendered review
+        if: matrix.case == 'balaton_soa'
+        run: |
+          curl --fail --location --max-time 120 --max-filesize 104857600 https://cdn.clinicaltrials.gov/large-docs/05/NCT04740905/Prot_000.pdf -o "$RUNNER_TEMP/balaton-original.pdf"
+          echo "3f05089d21bbb632d07c43f24b42182132b3feec555748d2d2738959d9ba933d  $RUNNER_TEMP/balaton-original.pdf" | sha256sum --check
+      - uses: actions/upload-artifact@v4
+        if: matrix.case == 'balaton_soa'
+        with:
+          name: public-balaton-pinned-original
+          path: ${{ runner.temp }}/balaton-original.pdf
+          retention-days: 14
       - name: Table note evidence guard regressions
         run: python -m unittest discover -s tests -p test_table_note_evidence.py -v
       - name: Selected real-source native grid and publication audit
