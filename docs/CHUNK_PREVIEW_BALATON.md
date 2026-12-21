@@ -1,0 +1,52 @@
+# Real public-document PostgreSQL-style chunk preview
+
+Qualification only. No database writes, embeddings, translation, production identity migration, or API changes.
+
+Source: [BALATON official protocol](https://cdn.clinicaltrials.gov/large-docs/05/NCT04740905/Prot_000.pdf), `Prot_000.pdf`, 145 physical pages. Source SHA-256 `3f05089d21bbb632d07c43f24b42182132b3feec555748d2d2738959d9ba933d`. Tested code `fe589c33cb85ce5d3405dfd089e9ec9f497e1c50`, [actual public CI job](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50858956164/job/156975366878), [download actual row artifact](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50858956164/artifacts/17461958161) (GitHub access and retention apply).
+
+## Actual full native run
+
+145/145 physical pages, 179 prepared chunks (131 text, 24 raw table, 24 table summary), 27 detected physical grids, two linked multi-page tables; zero structural errors and ordinary token-budget violations. 17.198s full native preview, no OCR/embeddings. Two visual assets and three unresolved regions remain pending; 14/27 grid duplicate checks matched exactly, 13 require review. These are not semantic certification or throughput evidence.
+
+The eight-page selected audit replayed all 23 note definitions, 55 detected marker tokens and original source runs/cells. Four selected grids suppressed 74 duplicate text blocks with 2,125 exact nonspace glyphs, zero missing/extra. Full preview uses actual staged reader with mocked cursor and actual prepare_document/native_publication_rows. No live write.
+
+## Legacy 16-column view: actual selected rows of full document
+
+Destination shape is the existing rimdocs_extracts_core.doc_chunks_clinical_immbot_second_new, not a migration. All 179 rows available in artifact CSV/JSON. IDs shown shortened only in this display; exported prepared IDs are not asserted to be production IDs. All preview vectors/timestamps are null. chunk_total=179 for each legacy projected row.
+
+| chunk_index | chunk_id prefix | page_start | page_end | section_title | content_types | tokens (diagnostic) | embedding_processing_note |
+|---:|---|---:|---:|---|---|---:|---|
+| 150 | e9e70d86953d | 111 | 111 | Appendix 1 | [text] | 26 | NULL |
+| 151 | a43c505faf8f | 111 | 113 | Appendix 1 | [table] | 1361 | RAW_TABLE_NO_EMBEDDING |
+| 152 | 8969af9313fe | 111 | 113 | Appendix 1 | [table_summary] | 391 | NULL |
+| 153 | c149ccc27120 | 111 | 114 | Appendix 1 | [text] | 788 | NULL |
+
+Exact rich row 152 source_chunk_id = a43c505faf8f188838660f871a8e494b201b09b6ea29b3c34f0850c5bd70fb7f (row 151). Legacy16 does not have chunk_metadata, so explicit link is absent there; new-profile adjacency is only a qualification contract and cannot be inferred for legacy existing rows.
+
+### Actual source table excerpt, row 151 chunk_text
+
+The raw row contains all 41 projected source rows in one chunk. This is a selected excerpt; neutral positional column labels are generated, not source labels. Original merged-cell placeholders and geometry are retained in source_table_grids.json.
+
+| Column 1 | Column 2 | Column 3 | Column 4 | Column 5 | Column 6 | Column 7 | Column 8 | Column 9 | Column 10 | Column 11 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Visit Window (days) | Screening a | Visit Day |  | Visit Week |  |  |  |  |  | ET Visit c |
+|  |  | 1a | 7b | 4 | 8 | 12 | 16 | 20 | 24 |  |
+|  | –28 to −1 | NA | (± 3) | (± 7) | (± 7) | (± 7) | (± 7) | (± 7) | (± 7) | (≥ 28) |
+| Main informed consent d | x |  |  |  |  |  |  |  |  |  |
+| Physical examination f | x |  |  |  |  |  |  |  |  | x |
+| Vital signs g | x | x |  |  |  |  |  |  |  | x |
+| NEI VFQ-25 h |  | x |  |  |  |  |  |  | x | x |
+| Pregnancy test k | x | x |  | x | x | x | x | x | x | x |
+
+The selected rows and all visit positions were independently checked on the original. Source table JSON distinguishes null (no independent physical cell in a merged span) from "" (bounded empty cell); Markdown currently renders both blank. Do not claim the legacy raw Markdown alone fully retains merged-header semantics. Notes on physical pages 114–117 are extracted and their reference evidence replayed, but not yet appended to row 151. Footnote integration, 13 residual duplicate review grids, scanned and borderless table accuracy, and remaining full source coverage are still blockers.
+
+## Artifact contents
+
+- full-chunk-preview/native_chunk_rows.json — actual materializer row fields plus embedding marker and null vector.
+- full-chunk-preview/legacy16_preview.csv and JSON — 179 rows, inspection-only 16-column shape.
+- full-chunk-preview/source_table_grids.json — 27 physical grids with original source cell values, nulls, coordinates and continuity metadata.
+- full-chunk-preview/table_duplicate_evidence.json — per-grid proof/review status.
+- full-chunk-preview/preview_manifest.json — exact run metrics, IDs, unresolved evidence and scope.
+- selected-chunk-preview/ — eight-page focused preview; public-table-report.json has note and independent selected source checks.
+
+Reproduce via the read-only commands in OPERATIONS.md. No production publication, no database changes. See PROJECT_STATUS.md for current blockers.

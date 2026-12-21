@@ -99,3 +99,5 @@ At tested `0d3a730`, selected BALATON structural note evidence passed (23 defini
 
 
 Staged note replay and actual-row preview are independent read-only qualification gates. Full native preview, even if successful, is not complete extraction certification (unresolved visual assets, independent source recall, note publication, OCR and logical association remain separate). Existing production guards remain unchanged. See PROJECT_STATUS.md.
+
+At `fe589c3`, full 145-page BALATON native staged replay and row preview passed (179 prepared rows, 24 raw tables, 24 summaries, no structural errors). Five unresolved visual/region candidates and 13/27 grid dedup review cases remain; notes/merged-slot semantics not yet fully represented in legacy publication. This is not complete source fidelity or capacity qualification. [Evidence and actual output](CHUNK_PREVIEW_BALATON.md).
