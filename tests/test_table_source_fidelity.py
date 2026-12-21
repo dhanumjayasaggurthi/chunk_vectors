@@ -10,6 +10,37 @@ from types import SimpleNamespace
 
 
 class TableSourceFidelityTests(unittest.TestCase):
+    def test_configurable_cell_spacing_never_changes_nonspace_glyphs(self):
+        from table_extractor import extract_source_cells
+        from unittest.mock import Mock
+        table=Mock()
+        raw=[["Pregnancytestk","x",None,""]]
+        revised=[["Pregnancy testk","x",None,""]]
+        table.extract.side_effect=[raw,revised]
+        self.assertEqual(extract_source_cells(table,1.0),revised)
+        self.assertEqual(table.extract.call_args.kwargs,{"x_tolerance":1.0})
+        for bad in ([["Pregnancy testk","",None,"x"]],
+                    [["Pregnancy testk","x","",""]],
+                    [["Pregnancy testk","X",None,""]]):
+            table.extract.side_effect=[raw,bad]
+            with self.assertRaisesRegex(ValueError,"GLYPH_MISMATCH"):
+                extract_source_cells(table,1.0)
+        with self.assertRaisesRegex(ValueError,"table_cell_x_tolerance"):
+            extract_source_cells(table,float("nan"))
+
+    def test_cell_spacing_policy_has_distinct_extraction_identity(self):
+        from processing_profile import load_profile,validate_profile
+        from page_stage import extraction_fingerprint
+        p=load_profile("profiles/regulatory_page_stage_example.yml")
+        p["extraction"]["capture_table_structure"]=True
+        baseline=extraction_fingerprint(p)
+        p["extraction"]["table_cell_x_tolerance"]=1.0
+        validate_profile(p)
+        self.assertNotEqual(baseline,extraction_fingerprint(p))
+        p["extraction"]["capture_table_structure"]=False
+        with self.assertRaisesRegex(ValueError,"structured extraction"):
+            validate_profile(p)
+
     def _sample(self):
         from table_extractor import build_source_table
         raw = [

@@ -5,7 +5,11 @@
 
 This document is the resumption entry point for future sessions. It is a dated snapshot of evidence, not a substitute for checking the live PR and current code. For design/contracts read [ARCHITECTURE.md](ARCHITECTURE.md); for commands and recovery read [OPERATIONS.md](OPERATIONS.md); for fidelity/release criteria read [PRODUCTION_QUALIFICATION.md](PRODUCTION_QUALIFICATION.md); for operator-observed quota ceilings read [GCP_QUOTAS.md](GCP_QUOTAS.md). Update this checkpoint at the end of each work session.
 
-## Latest checkpoint — table fidelity, intact-grid policy and SmartHub (2026-12-21)
+## Latest checkpoint — extraction first (2026-12-21)
+
+Operator explicitly deferred API work. Keep existing architecture, schemas and active production profiles unchanged. Revision 1180fe7 passed ingestion and embedding CI; BALATON selected original passed the five independent mark/blank checks and the one-table continuation gate for pages 111–113, but failed label spacing. Source has unresolved private-use glyphs for mathematical signs. Added a qualification-only configurable cell x tolerance with exact non-whitespace cell equivalence, extraction fingerprint separation and public-only diagnostics. The new revision needs its own CI. CFR open-sided geometry, logical row reconstruction, footnotes, DOCX whole-table structure and scanned tables remain open. See [TABLE_RETRIEVAL_QUALIFICATION.md](TABLE_RETRIEVAL_QUALIFICATION.md). No API changes.
+
+## Previous checkpoint — table fidelity, intact-grid policy and SmartHub (2026-12-21)
 
 **Read [TABLE_RETRIEVAL_QUALIFICATION.md](TABLE_RETRIEVAL_QUALIFICATION.md) first for the latest work.** Direct draft PR #10 to main on the same qualification branch. Current candidate includes page-order/link repair, configurable whole-detected-grid projection, explicit embedding exclusion and selected real-source regression workflow. This is not a production extraction or retrieval qualification; native open-sided coverage, scanned cells, merged headers, footnotes, DOCX whole tables, downstream contract and throughput are unresolved. No production writes, no schema changes. Resume from the live PR and current CI; historical evidence below is not current-commit evidence.
 

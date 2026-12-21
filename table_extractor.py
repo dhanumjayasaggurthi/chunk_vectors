@@ -87,6 +87,40 @@ def _json_bytes(value):
     ).encode("utf-8")
 
 
+def validate_cell_text_tolerance(value):
+    if value is not None and (type(value) not in (int,float)
+            or not math.isfinite(value) or not 0.1<=value<=3.0):
+        raise ValueError("table_cell_x_tolerance must be null or 0.1..3.0 PDF points")
+    return value
+
+
+def extract_source_cells(table, x_tolerance=None):
+    """Opt-in PDF character-spacing policy without changing cell membership.
+
+    Preserve the parser's default output when no policy is configured.
+    A more sensitive spacing pass is permitted to change whitespace only.
+    Compare every cell in source order; never fix letters, signs or marks
+    using a vocabulary, dictionary, or document-specific replacement.
+    """
+    validate_cell_text_tolerance(x_tolerance)
+    raw=table.extract()
+    if x_tolerance is None:
+        return raw
+    candidate=table.extract(x_tolerance=x_tolerance)
+    def without_spaces(value):
+        return "".join(c for c in value if not c.isspace())
+    if len(raw)!=len(candidate):
+        raise ValueError("TABLE_CELL_SPACING_ROW_MISMATCH")
+    for original,updated in zip(raw,candidate):
+        if len(original)!=len(updated):
+            raise ValueError("TABLE_CELL_SPACING_COLUMN_MISMATCH")
+        for a,b in zip(original,updated):
+            if (a is None)!=(b is None) or (a is not None and
+                    without_spaces(a)!=without_spaces(b)):
+                raise ValueError("TABLE_CELL_SPACING_GLYPH_MISMATCH")
+    return candidate
+
+
 def build_source_table(raw_table, table, *, max_json_bytes: int):
     """Preserve pdfplumber's raw matrix and per-cell geometry, without inference.
 

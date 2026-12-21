@@ -642,6 +642,7 @@ class PDFProcessor:
         recover_open_grid_body: bool = False,
         capture_form_widgets: bool = False,
         capture_open_sided_evidence: bool = False,
+        table_cell_x_tolerance: float | None = None,
     ):
         if type(experimental_table_prepass) is not bool:
             raise ValueError("experimental_table_prepass must be a boolean")
@@ -658,6 +659,12 @@ class PDFProcessor:
         if capture_open_sided_evidence and not (strict and capture_table_structure and preserve_uninterpreted_visuals):
             raise ValueError("Open-sided evidence requires strict structured native preservation")
         self.capture_open_sided_evidence = capture_open_sided_evidence
+        if table_cell_x_tolerance is not None:
+            from table_extractor import validate_cell_text_tolerance
+            validate_cell_text_tolerance(table_cell_x_tolerance)
+            if not (strict and capture_table_structure):
+                raise ValueError("Table cell spacing requires strict structured extraction")
+        self.table_cell_x_tolerance = table_cell_x_tolerance
         self.strict = strict
         self.capture_rich_text = capture_rich_text
         if type(capture_form_widgets) is not bool:
@@ -1110,8 +1117,9 @@ class PDFProcessor:
             if self.profile_page_timings:
                 self.profiled_table_detection_seconds += perf_counter()-started
                 started=perf_counter()
+            from table_extractor import extract_source_cells
             candidates = [
-                (idx, table, table.extract())
+                (idx, table, extract_source_cells(table,self.table_cell_x_tolerance))
                 for idx, table in enumerate(detected)
             ]
             assessed = [

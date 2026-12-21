@@ -95,7 +95,9 @@ def audit(path, spec, profile_path, report):
     profile=load_profile(profile_path)
     proc=PDFProcessor(str(path),report["sha256"],path.name,strict=True,
                       capture_table_structure=True,capture_rich_text=True,
-                      preserve_uninterpreted_visuals=True,empty_table_policy="preserve_defer")
+                      preserve_uninterpreted_visuals=True,empty_table_policy="preserve_defer",
+                      table_cell_x_tolerance=profile.get("extraction",{}).get("table_cell_x_tolerance"))
+    report["table_cell_x_tolerance"]=profile.get("extraction",{}).get("table_cell_x_tolerance")
     pages=[]
     grids=[]
     with fitz.open(path) as pdf, pdfplumber.open(path) as plumber:
@@ -106,6 +108,14 @@ def audit(path, spec, profile_path, report):
             raise AssertionError("Unexpected original PDF format/page count")
         for number in spec["selected_pages"]:
             source_page=plumber.pages[number-1]
+            # Public-only diagnostics for source whitespace and symbol mapping.
+            from config import TABLE_SETTINGS
+            for grid in source_page.find_tables(TABLE_SETTINGS):
+                variants={str(x):grid.extract(x_tolerance=x) for x in (0.5,1.0,1.5,2.0,3.0)}
+                report.setdefault("cell_spacing_diagnostics",[]).append({"page":number,
+                    "first_column":{key:[row[0] for row in cells if row] for key,cells in variants.items()},
+                    "private_use_fonts":sorted({(ch.get("fontname",""),ch["text"]) for ch in source_page.chars
+                        if any(0xe000<=ord(c)<=0xf8ff for c in ch["text"])})})
             page=proc._analyse_page(pdf[number-1],number,plumb_page=source_page)
             if page.error:
                 raise AssertionError(f"Native page error {number}")

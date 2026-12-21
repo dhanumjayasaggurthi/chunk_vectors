@@ -70,6 +70,7 @@ def settings(profile):
         "publish_unreviewed_vector_regions":False,
         "approved_image_manifest":"",
         "capture_table_structure":False,
+        "table_cell_x_tolerance":None,
         "max_table_source_json_bytes":8_000_000,
         "visual_processing":"blocking",
         "max_visual_regions_per_page":256,
@@ -83,6 +84,11 @@ def settings(profile):
         "retained_evidence":None,
     }
     result.update(opts)
+    if result["table_cell_x_tolerance"] is not None:
+        from table_extractor import validate_cell_text_tolerance
+        validate_cell_text_tolerance(result["table_cell_x_tolerance"])
+        if not result["capture_table_structure"]:
+            raise ValueError("Table cell spacing requires structured extraction")
     for flag in ("native_table_prepass","native_open_grid_body","native_open_sided_evidence","capture_form_widgets"):
         if type(result[flag]) is not bool:
             raise ValueError(flag+" must be boolean")
@@ -134,6 +140,8 @@ def extraction_fingerprint(profile) -> str:
     }
     # Deliberately isolate the opt-in detector from previous native checkpoints.
     # The default identity remains byte-for-byte unchanged.
+    if cfg["table_cell_x_tolerance"] is not None:
+        semantic["table_cell_text_policy"]={"version":1,"x_tolerance":cfg["table_cell_x_tolerance"]}
     if cfg["native_table_prepass"]:
         semantic["native_table_prepass_version"]=1
     if cfg["native_open_grid_body"]:
@@ -824,6 +832,7 @@ def stage_one(
             capture_form_widgets=cfg["capture_form_widgets"],
             approved_image_assets=approved_images,
             capture_table_structure=cfg["capture_table_structure"],
+            table_cell_x_tolerance=cfg["table_cell_x_tolerance"],
             max_table_source_json_bytes=cfg["max_table_source_json_bytes"],
             preserve_uninterpreted_visuals=cfg["visual_processing"]=="preserve_defer",
             max_visual_regions_per_page=cfg["max_visual_regions_per_page"],

@@ -1,6 +1,11 @@
 # Qualification only. Use existing approved destination mapping; do not initialize production.
 name: regulatory_whole_table_validation
 version: 1
+extraction:
+  schema: qualification
+  table: regulatory_pages
+  capture_table_structure: true
+  table_cell_x_tolerance: 1.0
 chunking:
   strategy: toc_then_semantic
   boundary_mode: semantic_v2
