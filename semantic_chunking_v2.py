@@ -65,7 +65,52 @@ def _heading_at(lines,index,levels,max_length):
     return result
 
 
-def verified_printed_toc(struct,config):
+def wrapped_heading_matches(page,elements,levels,cfg):
+    """Exact corroborated title across adjacent, typographically aligned blocks."""
+    maximum=cfg.get("wrapped_heading_max_blocks",1) if cfg else 1
+    if maximum<2 or not levels or getattr(page,"rotation",0) or not page.width:
+        return {}
+    limit=max(map(len,levels))
+    def heading_style(el):
+        if (getattr(el.element_type,"value","")!="text" or not el.text
+                or not el.runs or "\n\n" in el.text):
+            return None
+        runs=[r for r in el.runs if r["text"].strip()]
+        if not runs or not all(r.get("bold") for r in runs):
+            return None
+        if "".join("".join(r["text"].split()) for r in runs)!="".join(el.text.split()):
+            return None
+        style=max(runs,key=lambda r:len(r["text"].strip()))
+        return style["font"],style["size_pt"]
+    matches={}
+    for start,first in enumerate(elements):
+        style=heading_style(first)
+        if style is None:
+            continue
+        parts=[" ".join(first.text.split())]
+        previous=first
+        for end in range(start+1,min(len(elements),start+maximum)):
+            el=elements[end]
+            other=heading_style(el)
+            if other is None or style[0]!=other[0] or abs(style[1]-other[1])>cfg["font_size_tolerance_pt"]:
+                break
+            gap=el.bbox.y0-previous.bbox.y1
+            tolerance=page.width*cfg["x_tolerance_fraction"]
+            center=lambda item:(item.bbox.x0+item.bbox.x1)/2
+            if not -cfg["wrapped_heading_gap_pt"]<=gap<=cfg["wrapped_heading_gap_pt"] or (
+                    abs(el.bbox.x0-first.bbox.x0)>tolerance and abs(center(el)-center(first))>tolerance):
+                break
+            parts.append(" ".join(el.text.split()))
+            key=_heading_key(" ".join(parts))
+            if len(key)>limit:
+                break
+            if key in levels:
+                matches[start]=(end+1,levels[key]," ".join(parts),tuple(parts))
+            previous=el
+    return matches
+
+
+def verified_printed_toc(struct,config,layout=None):
     """Read dot-leader entries and corroborate each against physical headings.
 
     A unique document-wide page offset must be independently supported by
@@ -80,6 +125,7 @@ def verified_printed_toc(struct,config):
     candidates=set()
     index_pages=set()
     by_page={}
+    page_objects={p.page_number:p for p in struct.pages}
     for page in struct.pages:
         if page.error or page.is_blank:
             continue
@@ -130,6 +176,10 @@ def verified_printed_toc(struct,config):
                 hit=_heading_at(lines,i,levels,max_length)
                 if hit:
                     found[_heading_key(hit[1])]+=1
+        source_page=page_objects[page]
+        elements=sorted(source_page.elements,key=lambda el:el.reading_order)
+        for _,(_,_,title,_) in wrapped_heading_matches(source_page,elements,levels,layout).items():
+            found[_heading_key(title)]+=1
         matches_by_page[page]=found
     offsets=Counter()
     limit=config["max_page_offset"]
@@ -605,7 +655,7 @@ def _units(struct,policy,links=None,note_groups=None,note_owners=None,furniture=
     toc=struct.toc
     printed=bool(strict and policy.get("printed_toc") and not toc)
     if printed:
-        toc=verified_printed_toc(struct,policy["printed_toc"])
+        toc=verified_printed_toc(struct,policy["printed_toc"],policy.get("paragraph_layout"))
     known_titles={t.title.strip().casefold() for t in toc}
     toc_by_page={}
     for item in toc:
@@ -646,7 +696,26 @@ def _units(struct,policy,links=None,note_groups=None,note_owners=None,furniture=
         redundant = _redundant_native_cells(page, elements, policy)
         proved,_=grid_text_duplicate_evidence(page,elements,policy)
         redundant.update(proved)
+        wrapped=wrapped_heading_matches(page,elements,strict_levels,policy.get("paragraph_layout"))
+        consumed=set()
         for element_index,el in enumerate(elements):
+            if element_index in consumed:
+                continue
+            match=wrapped.get(element_index)
+            if match:
+                end,depth,title,parts=match
+                members=elements[element_index:end]
+                if all(id(member) not in redundant
+                       and (page.page_number,member.reading_order) not in (note_owners or ())
+                       and (page.page_number,member.reading_order) not in (furniture or {})
+                       for member in members):
+                    headings[:]=headings[:max(0,depth-1)]+[title]
+                    sources=tuple(((page.page_number,member.reading_order,index,0),part)
+                                  for index,(member,part) in enumerate(zip(members,parts),element_index))
+                    consumed.update(range(element_index+1,end))
+                    yield Unit(title,page.page_number,source_end,tuple(headings),"text",
+                               section_boundary=True,source_parts=sources)
+                    continue
             if (page.page_number,el.reading_order) in (note_owners or ()):
                 # Note ownership is exclusive and verified before publication.
                 # It also forms a hard prose boundary; never pack around it.

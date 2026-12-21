@@ -72,6 +72,7 @@ def settings(profile):
         "capture_table_structure":False,
         "table_cell_x_tolerance":None,
         "table_symbol_maps":{},
+        "table_ignore_white_fill_edges":False,
         "max_table_source_json_bytes":8_000_000,
         "visual_processing":"blocking",
         "max_visual_regions_per_page":256,
@@ -98,6 +99,9 @@ def settings(profile):
         validate_key_column(result["native_open_sided_key_column"])
         if not result["native_open_sided_evidence"] or result["native_open_grid_body"]:
             raise ValueError("Keyed open-sided grid requires physical evidence without competing body recovery")
+    white_edges=result["table_ignore_white_fill_edges"]
+    if type(white_edges) is not bool or (white_edges and not result["capture_table_structure"]):
+        raise ValueError("White fill edge filtering requires structured extraction")
     from table_extractor import validate_table_symbol_maps
     validate_table_symbol_maps(result["table_symbol_maps"])
     if result["table_symbol_maps"] and not result["capture_table_structure"]:
@@ -158,6 +162,8 @@ def extraction_fingerprint(profile) -> str:
     }
     # Deliberately isolate the opt-in detector from previous native checkpoints.
     # The default identity remains byte-for-byte unchanged.
+    if cfg["table_ignore_white_fill_edges"]:
+        semantic["table_white_fill_edge_filter_version"]=1
     if cfg["table_symbol_maps"]:
         semantic["table_symbol_policy"]={"version":1,"maps":cfg["table_symbol_maps"]}
     if cfg["table_cell_x_tolerance"] is not None:
@@ -862,6 +868,7 @@ def stage_one(
             capture_table_structure=cfg["capture_table_structure"],
             table_cell_x_tolerance=cfg["table_cell_x_tolerance"],
             table_symbol_maps=cfg["table_symbol_maps"],
+            table_ignore_white_fill_edges=cfg["table_ignore_white_fill_edges"],
             max_table_source_json_bytes=cfg["max_table_source_json_bytes"],
             preserve_uninterpreted_visuals=cfg["visual_processing"]=="preserve_defer",
             max_visual_regions_per_page=cfg["max_visual_regions_per_page"],

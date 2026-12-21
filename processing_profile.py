@@ -95,7 +95,7 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
             "extraction.schema", "extraction.table", "extraction.retained_evidence",
             "extraction.native_table_prepass", "extraction.native_open_grid_body",
             "extraction.native_open_sided_evidence", "extraction.native_open_sided_key_column", "extracted_content.source_hash_column",
-            "extraction.capture_form_widgets", "extraction.table_cell_x_tolerance", "extraction.table_symbol_maps",
+            "extraction.capture_form_widgets", "extraction.table_cell_x_tolerance", "extraction.table_symbol_maps", "extraction.table_ignore_white_fill_edges",
             "output.schema", "output.table", "output.text_contract", "embedding.dimensions",
             "deferred_ocr.render_dpi", "deferred_ocr.retained_evidence",
             "extracted_content.schema", "extracted_content.table",
@@ -126,7 +126,7 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
         # semantic-v2 or legacy fingerprints.
         identity["strict_prose_implementation_version"]=2
         if "paragraph_layout" in result["chunking"]:
-            identity["paragraph_layout_implementation_version"]=1
+            identity["paragraph_layout_implementation_version"]=2
     canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     result["_fingerprint"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return result
@@ -175,7 +175,7 @@ def validate_profile(profile: dict) -> None:
             "max_window_raster_bytes", "max_render_pixels",
             "chart_workers", "capture_rich_text", "capture_form_widgets",
             "publish_unreviewed_vector_regions", "approved_image_manifest",
-            "capture_table_structure", "max_table_source_json_bytes", "table_cell_x_tolerance", "table_symbol_maps",
+            "capture_table_structure", "max_table_source_json_bytes", "table_cell_x_tolerance", "table_symbol_maps", "table_ignore_white_fill_edges",
             "visual_processing", "max_visual_regions_per_page",
             "worker_backend", "worker_recycle_documents", "profile_stage_timings",
             "empty_table_policy", "empty_table_boundary_word_evidence", "retained_evidence", "native_table_prepass", "native_open_grid_body",
@@ -360,7 +360,7 @@ def validate_profile(profile: dict) -> None:
                 "min_lines","page_edge_fraction","x_tolerance_fraction",
                 "font_size_tolerance_pt","min_last_line_fullness","join_same_page",
                 "max_same_page_gap_pt","terminal_pattern","exclude_start_pattern"}
-        if prose!="strict_section_v1" or not isinstance(layout,dict) or set(layout)!=fields:
+        if prose!="strict_section_v1" or not isinstance(layout,dict) or not fields<=set(layout) or set(layout)-fields not in (set(),{"wrapped_heading_max_blocks","wrapped_heading_gap_pt"}):
             raise ValueError("paragraph_layout requires strict prose and complete settings")
         for key in ("footer_number_pattern","terminal_pattern","exclude_start_pattern"):
             value=layout[key]
@@ -374,6 +374,11 @@ def validate_profile(profile: dict) -> None:
                           ("min_last_line_fullness",.6,1),("max_same_page_gap_pt",0,12)):
             if type(layout[key]) not in (int,float) or not lo<=layout[key]<=hi:
                 raise ValueError("Invalid paragraph_layout."+key)
+        if "wrapped_heading_max_blocks" in layout:
+            if type(layout["wrapped_heading_max_blocks"]) is not int or not 2<=layout["wrapped_heading_max_blocks"]<=4:
+                raise ValueError("Invalid wrapped heading block limit")
+            if type(layout["wrapped_heading_gap_pt"]) not in (int,float) or not 0<=layout["wrapped_heading_gap_pt"]<=10:
+                raise ValueError("Invalid wrapped heading gap")
         if type(layout["join_same_page"]) is not bool:
             raise ValueError("Invalid paragraph_layout.join_same_page")
     projection=chunking.get("table_grid_projection","markdown_v1")
@@ -441,6 +446,9 @@ def validate_profile(profile: dict) -> None:
                       "table_summaries_enabled"):
             if field in extract and type(extract[field]) is not bool:
                 raise ValueError("extraction." + field + " must be boolean")
+        white_edges=extract.get("table_ignore_white_fill_edges",False)
+        if type(white_edges) is not bool or (white_edges and not extract.get("capture_table_structure",False)):
+            raise ValueError("White fill edge filtering requires structured extraction")
         if "table_symbol_maps" in extract:
             from table_extractor import validate_table_symbol_maps
             validate_table_symbol_maps(extract["table_symbol_maps"])

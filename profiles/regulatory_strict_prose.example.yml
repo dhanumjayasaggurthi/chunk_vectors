@@ -15,6 +15,7 @@ extraction:
   empty_table_boundary_word_evidence: true
   worker_backend: processes
   table_cell_x_tolerance: 1.0
+  table_ignore_white_fill_edges: true
   # Unicode Consortium Adobe Symbol encoding, table 1.0:
   # https://www.unicode.org/Public/MAPPINGS/VENDORS/ADOBE/symbol.txt
   # Restrict to the verified Symbol font and selected unambiguous codepoints.
@@ -83,6 +84,8 @@ chunking:
     min_last_line_fullness: 0.75
     join_same_page: false
     max_same_page_gap_pt: 3
+    wrapped_heading_max_blocks: 3
+    wrapped_heading_gap_pt: 4
     terminal_pattern: '[.!?;:。！？؟।]\s*$'
     exclude_start_pattern: '^\s*(?:[\u2022\uF0B7\-–—]|\(?[0-9]+[.)])'
   table_grid_projection: json_rows_v1

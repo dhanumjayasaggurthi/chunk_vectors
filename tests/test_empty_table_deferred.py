@@ -76,6 +76,39 @@ class EmptyTableDeferredTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_white_fill_edges_excluded_without_losing_source_characters(self):
+        import fitz
+        import pdfplumber
+        from pdf_processor import table_detector_page
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"white-fills.pdf"
+            with fitz.open() as pdf:
+                page=pdf.new_page(width=400,height=400)
+                for y in (30,50):
+                    page.draw_rect(fitz.Rect(20,y,180,y+20),color=None,fill=(1,1,1))
+                    page.insert_text((25,y+14),"Source prose")
+                # A dark background makes this white shape potentially visible.
+                page.draw_rect(fitz.Rect(220,20,360,90),color=None,fill=(0,0,0))
+                page.draw_rect(fitz.Rect(230,30,350,50),color=None,fill=(1,1,1))
+                # White stroke (potential real rule) is never filtered.
+                page.draw_rect(fitz.Rect(220,120,360,150),color=(1,1,1))
+                # A genuine grid keeps its visible black boundaries.
+                for x in (20,100,180):
+                    page.draw_line((x,180),(x,220))
+                for y in (180,200,220):
+                    page.draw_line((20,y),(180,y))
+                page.insert_text((30,193),"Label")
+                page.insert_text((110,193),"Value")
+                pdf.save(path)
+            with pdfplumber.open(path) as pdf:
+                original=pdf.pages[0]
+                filtered=table_detector_page(original)
+                self.assertEqual(len(original.rects)-len(filtered.rects),2)
+                self.assertEqual(original.chars,filtered.chars)
+                self.assertEqual(original.lines,filtered.lines)
+                self.assertTrue(any(r.get("stroke") for r in filtered.rects))
+                self.assertTrue(any(t.extract()[0]==["Label","Value"] for t in filtered.find_tables()))
+
     def test_fail_policy_preserves_old_strict_behavior(self):
         from pdf_processor import PDFProcessor
         with patch("vision_ocr.batch_document_text_detection",

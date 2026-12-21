@@ -658,6 +658,35 @@ def _is_nested_empty_table_artifact(table, cells, valid_tables, plumb_page,
 # Main processor
 # ─────────────────────────────────────────────────────────────────────────────
 
+def table_detector_page(plumb_page):
+    """Exclude only unpainted-rule white fill rectangles from grid detection.
+
+    Black/colored/stroked rules are retained. White shapes over another
+    filled shape or image may contribute actual visible structure; keep
+    them. FilteredPage retains the exact source characters and all other
+    objects. The original page remains available for evidence and rendering.
+    """
+    def white_fill(obj):
+        color=obj.get("non_stroking_color")
+        return (obj.get("object_type")=="rect" and obj.get("fill") is True
+                and obj.get("stroke") is False
+                and (color==1 or color==(1,) or color==(1,1,1)))
+    def overlaps(a,b):
+        return (max(a["x0"],b["x0"])<min(a["x1"],b["x1"])
+                and max(a["top"],b["top"])<min(a["bottom"],b["bottom"]))
+    rects=plumb_page.rects
+    candidates=[r for r in rects if white_fill(r)]
+    if not candidates:
+        return plumb_page
+    backgrounds=[r for r in rects if r.get("fill") and not white_fill(r)]
+    backgrounds.extend(plumb_page.images)
+    backgrounds.extend(c for c in plumb_page.curves if c.get("fill"))
+    excluded={id(r) for r in candidates if not any(overlaps(r,b) for b in backgrounds)}
+    if not excluded:
+        return plumb_page
+    return plumb_page.filter(lambda obj: id(obj) not in excluded)
+
+
 class PDFProcessor:
     """
     Analyses a single PDF file and returns a DocumentStructure.
@@ -693,6 +722,7 @@ class PDFProcessor:
         open_sided_key_column: int | None = None,
         table_cell_x_tolerance: float | None = None,
         table_symbol_maps: dict | None = None,
+        table_ignore_white_fill_edges: bool = False,
     ):
         if type(experimental_table_prepass) is not bool:
             raise ValueError("experimental_table_prepass must be a boolean")
@@ -728,6 +758,10 @@ class PDFProcessor:
             if table_symbol_maps and not (strict and capture_table_structure):
                 raise ValueError("Symbol mapping requires strict structured extraction")
         self.table_symbol_maps=table_symbol_maps or {}
+        if type(table_ignore_white_fill_edges) is not bool or (
+                table_ignore_white_fill_edges and not (strict and capture_table_structure)):
+            raise ValueError("White fill edge filtering requires strict structured extraction")
+        self.table_ignore_white_fill_edges=table_ignore_white_fill_edges
         self.strict = strict
         self.capture_rich_text = capture_rich_text
         if type(capture_form_widgets) is not bool:
@@ -1177,12 +1211,13 @@ class PDFProcessor:
             if self.profile_page_timings:
                 from time import perf_counter
                 started=perf_counter()
+            detector_page=table_detector_page(plumb_page) if self.table_ignore_white_fill_edges else plumb_page
             if self.experimental_table_prepass:
                 from native_table_prepass import detect_tables
-                detected, reason = detect_tables(plumb_page, TABLE_SETTINGS)
+                detected, reason = detect_tables(detector_page, TABLE_SETTINGS)
                 self.table_prepass_stats[reason] = self.table_prepass_stats.get(reason, 0) + 1
             else:
-                detected = plumb_page.find_tables(TABLE_SETTINGS)
+                detected = detector_page.find_tables(TABLE_SETTINGS)
             if self.profile_page_timings:
                 self.profiled_table_detection_seconds += perf_counter()-started
                 started=perf_counter()

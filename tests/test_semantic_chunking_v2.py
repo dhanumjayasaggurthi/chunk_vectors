@@ -154,6 +154,37 @@ class SemanticChunkV2Tests(unittest.TestCase):
         self.assertEqual(len(target),1)
         self.assertEqual(target[0].chunk_text,"Appendix A Schedule of Activities\n\nBody.")
 
+    def test_cross_block_heading_requires_exact_title_bold_alignment_and_adjacency(self):
+        from semantic_chunking_v2 import chunk_semantic_v2,verified_printed_toc
+        from processing_profile import load_profile
+        policy=load_profile("profiles/regulatory_strict_prose.example.yml")["chunking"]
+        policy=dict(policy,printed_toc=dict(policy["printed_toc"],min_confirmations=2,min_entries_per_page=2))
+        def element(text,order,box,bold=True):
+            return PageElement(ElementType.TEXT,BBox(*box),text=text,reading_order=order,
+                runs=[{"text":text,"font":"Bold","size_pt":14,"bold":bold,"line":0,"bbox":list(box)}])
+        def make(second_bold=True,x=150,barrier=False):
+            pages=[
+                PageContent(page_number=1,width=600,height=800,elements=[
+                    element("Appendix A The wrapped heading........ 2",0,[40,50,500,64]),
+                    element("2. Results........ 3",1,[40,70,500,84])]),
+                PageContent(page_number=3,width=600,height=800,elements=[
+                    element("Appendix A The wrapped",0,[100,50,500,64]),
+                    *([PageElement(ElementType.IMAGE,BBox(0,64,30,65),reading_order=1,
+                                    visual_asset={"source":"test"})] if barrier else []),
+                    element("heading",2,[x,64,x+300,78],second_bold),
+                    element("Body paragraph.",3,[100,100,500,114],False)]),
+                PageContent(page_number=4,width=600,height=800,elements=[
+                    element("2. Results",0,[100,50,500,64]),element("Results.",1,[100,80,500,94],False)])]
+            return DocumentStructure(file_path="test.pdf",file_name="test.pdf",doc_id="f"*64,page_count=4,pages=pages)
+        doc=make()
+        toc=verified_printed_toc(doc,policy["printed_toc"],policy["paragraph_layout"])
+        self.assertIn("Appendix A The wrapped heading",[t.title for t in toc])
+        row=next(r for r in chunk_semantic_v2(doc,policy) if r.section_title=="Appendix A The wrapped heading")
+        self.assertEqual(row.chunk_text,"Appendix A The wrapped heading\n\nBody paragraph.")
+        self.assertEqual([s["paragraph_index"] for s in row.chunk_metadata["prose_source_units"]],[0,0,1])
+        for bad in (make(second_bold=False),make(x=20),make(barrier=True)):
+            self.assertFalse(verified_printed_toc(bad,policy["printed_toc"],policy["paragraph_layout"]))
+
     def test_json_rows_preserve_null_empty_and_source_row_provenance(self):
         from semantic_chunking_v2 import chunk_semantic_v2
         from processing_profile import load_profile

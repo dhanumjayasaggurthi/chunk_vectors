@@ -38,6 +38,7 @@ def source_processor(path,doc_id,name,profile):
         capture_table_structure=cfg["capture_table_structure"],
         table_cell_x_tolerance=cfg["table_cell_x_tolerance"],
         table_symbol_maps=cfg["table_symbol_maps"],
+        table_ignore_white_fill_edges=cfg["table_ignore_white_fill_edges"],
         max_table_source_json_bytes=cfg["max_table_source_json_bytes"],
         preserve_uninterpreted_visuals=True,
         max_visual_regions_per_page=cfg["max_visual_regions_per_page"],
@@ -324,6 +325,13 @@ def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focu
                 unresolved["unresolved_regions"]+=1
     dump("source_table_grids.json",grids)
     dump("table_duplicate_evidence.json",duplicate_evidence)
+    if profile["chunking"].get("prose_policy")=="strict_section_v1":
+        dump("chunk_token_inventory.json", [
+            {"chunk_index":r["chunk_index"],"page_start":r["page_start"],"page_end":r["page_end"],
+             "content_types":r["content_types"],"section_title":r["section_title"],
+             "tokens":sizes[r["chunk_index"]],"below_soft_minimum":sizes[r["chunk_index"]]<profile["chunking"]["min_tokens"],
+             "source_units":r["chunk_metadata"].get("prose_source_units",[])}
+            for r in native])
     prose_audit=None
     json_rows_checked=None
     note_owners,note_tables=audit_table_note_ownership(struct,native)
@@ -444,6 +452,16 @@ def full_preview(path,spec,profile,output_dir):
     report=write_preview(loaded,profile,output_dir,len(pages),"full_document_native_preview",source_sha,
                          focus_pages=spec["selected_pages"])
     report["staged_replay"]=replay
+    if profile["extraction"].get("table_ignore_white_fill_edges"):
+        actual={e.source_table["sha256"] for page in loaded.pages for e in page.elements if e.source_table}
+        expected=set(spec.get("strict_visible_ruled_grid_sha256s",[]))
+        rejected=set(spec.get("strict_rejected_white_fill_grid_sha256s",[]))
+        if expected:
+            report["visible_ruled_grid_oracle"]={"expected":len(expected),"preserved":len(expected&actual),
+                "false_grid_count":len(rejected&actual),"unexpected_grid_count":len(actual-expected)}
+            if actual!=expected or rejected&actual:
+                report["status"]="QUALIFICATION_FAILED"
+                report["error"]="Rendered visible ruled-grid oracle mismatch"
     if profile["chunking"].get("prose_policy")=="strict_section_v1":
         rows=json.loads((output_dir/"native_chunk_rows.json").read_text(encoding="utf-8"))
         checks=[]
