@@ -2,6 +2,7 @@
 name: regulatory_whole_table_validation
 version: 1
 extraction:
+  enabled: true
   schema: qualification
   table: regulatory_pages
   capture_table_structure: true
