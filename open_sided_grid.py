@@ -126,3 +126,94 @@ def recover_open_sided_grid(page):
         "source_nonspace_glyphs": source_count, "logical_rows_verified": False,
     }
 
+
+
+KEYED_FORMAT="open_sided_ruled_cells_v1"
+
+
+def validate_key_column(value):
+    if value is not None and (type(value) is not int or not 0<=value<33):
+        raise ValueError("native_open_sided_key_column must be null or 0..32")
+    return value
+
+
+def keyed_source_grid(candidate, key_column, *, max_json_bytes=8_000_000):
+    """Promote complete, explicitly ruled bands only, without joining rows.
+
+    The candidate detector has already assigned original glyphs to physical
+    cells. Require a nonempty configured key in every segmented band. Empty
+    keys are ambiguous: retain physical evidence instead of guessing that
+    an adjacent row continues. Full-width spanning bands retain null slots.
+    """
+    from types import SimpleNamespace
+    import hashlib
+    from table_extractor import build_source_table, _json_bytes
+    validate_key_column(key_column)
+    if key_column is None or candidate.get("logical_rows_verified") is not False:
+        return None
+    width=len(candidate["column_boundaries"])-1
+    if not 0<=key_column<width or not candidate["bands"]:
+        return None
+    cells=[]
+    rows=[]
+    for band in candidate["bands"]:
+        physical=band["cells"]
+        if band["kind"]=="segmented" and len(physical)==width:
+            values=[cell["text"] for cell in physical]
+            boxes=[cell["bbox"] for cell in physical]
+            if not values[key_column].strip():
+                return None
+        elif band["kind"]=="spanning" and len(physical)==1 and physical[0]["text"].strip():
+            values=[physical[0]["text"]]+[None]*(width-1)
+            boxes=[physical[0]["bbox"]]+[None]*(width-1)
+        else:
+            return None
+        cells.append(values)
+        rows.append(SimpleNamespace(cells=boxes))
+    if candidate["bands"][0]["kind"]!="segmented":
+        return None
+    result=build_source_table(cells,SimpleNamespace(rows=rows),max_json_bytes=max_json_bytes)
+    result["format"]=KEYED_FORMAT
+    result["open_sided_grid"]={
+        "version":1,"key_column":key_column,"logical_rows_verified":False,
+        "candidate_sha256":hashlib.sha256(_json_bytes(candidate)).hexdigest()}
+    if len(_json_bytes(result))>max_json_bytes:
+        raise ValueError("Keyed open-sided grid exceeds source table budget")
+    return result
+
+
+def validate_keyed_binding(data, candidate):
+    """Require the stored structured grid to match the original physical evidence."""
+    if data.get("format")!=KEYED_FORMAT:
+        return
+    if candidate is None:
+        raise ValueError("Keyed open-sided grid requires physical band evidence")
+    expected=keyed_source_grid(candidate,data["open_sided_grid"]["key_column"],
+                               max_json_bytes=100_000_000)
+    if data!=expected:
+        raise ValueError("Keyed open-sided source grid differs from physical evidence")
+
+
+def replaceable_detected_grids(candidate, results, page, *, tolerance=.25):
+    """Return indices of fully subsumed detector fragments, or None on conflict.
+
+    No unrelated table is removed. All original glyph centers inside a
+    subsumed fragment must also lie inside the recovered grid.
+    """
+    x0,y0,x1,y1=candidate["bbox"]
+    replaced=[]
+    for index,result in enumerate(results):
+        a,b,c,d=result.bbox
+        if min(x1,c)<=max(x0,a) or min(y1,d)<=max(y0,b):
+            continue
+        if (a<x0-tolerance or b<y0-tolerance or c>x1+tolerance or d>y1+tolerance):
+            return None
+        for ch in page.chars:
+            if not ch["text"].strip():
+                continue
+            x=(ch["x0"]+ch["x1"])/2
+            y=(ch["top"]+ch["bottom"])/2
+            if a<=x<c and b<=y<d and not (x0<=x<x1 and y0<=y<y1):
+                return None
+        replaced.append(index)
+    return replaced

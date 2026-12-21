@@ -61,7 +61,7 @@ def physical_cells(chars, xs, ys):
     return cells
 
 
-def audit(path, annotation, *, probe_open_sided=False):
+def audit(path, annotation, *, probe_open_sided=False, keyed_profile=None):
     import fitz
     import pdfplumber
     from pdf_processor import PDFProcessor
@@ -74,6 +74,20 @@ def audit(path, annotation, *, probe_open_sided=False):
     proc = PDFProcessor(str(path), "public-region-audit", Path(path).name,
                         strict=True, capture_rich_text=True, capture_table_structure=True,
                         preserve_uninterpreted_visuals=True, empty_table_policy="preserve_defer")
+    if keyed_profile is not None:
+        from processing_profile import load_profile
+        profile=load_profile(keyed_profile)
+        opts=profile["extraction"]
+        proc=PDFProcessor(str(path),"public-region-audit",Path(path).name,
+            strict=True,capture_rich_text=True,capture_table_structure=True,
+            preserve_uninterpreted_visuals=True,empty_table_policy="preserve_defer",
+            capture_open_sided_evidence=opts["native_open_sided_evidence"],
+            open_sided_key_column=opts["native_open_sided_key_column"])
+        from page_stage import _page_row,extraction_fingerprint
+        from pdf_processor import DocumentStructure
+        from test_open_sided_page_integration import reload_rows
+        fingerprint=extraction_fingerprint(profile)
+        document=DocumentStructure(str(path),Path(path).name,"public-region-audit",annotation["source_pages"])
     results = []
     with fitz.open(path) as source, pdfplumber.open(path) as plumber:
         if source.page_count != annotation["source_pages"]:
@@ -104,6 +118,18 @@ def audit(path, annotation, *, probe_open_sided=False):
                           "native_page_success": True,
                           "detected_grids": [{"rows": g["row_count"], "columns": g["max_columns"]}
                                              for g in grids], **metrics}
+                if keyed_profile is not None:
+                    row=_page_row(native,document,actual,fingerprint)
+                    loaded,_=reload_rows([row],profile)
+                    restored=[el.source_table for el in loaded.pages[0].elements if el.source_table is not None]
+                    assert restored==grids
+                    keyed=[g for g in restored if g["format"]=="open_sided_ruled_cells_v1"]
+                    result["keyed_grid_count"]=len(keyed)
+                    result["keyed_rows"]=sum(g["row_count"] for g in keyed)
+                    result["staged_cell_evidence_roundtrip"]=bool(keyed)
+                    result["all_keyed_logical_rows_unverified"]=all(not g["open_sided_grid"]["logical_rows_verified"] for g in keyed)
+                    if not keyed:
+                        result["keyed_status"]=proc.open_sided_keyed_stats
                 if "physical_cell_annotation" in entry:
                     fixture = entry["physical_cell_annotation"]
                     actual_cells = physical_cells(page.chars, fixture["xs"], fixture["ys"])
@@ -151,6 +177,8 @@ def audit(path, annotation, *, probe_open_sided=False):
             **({"open_sided_probe_gate_met": bool(results) and all(
                 r["open_sided_probe"]["geometry_gate_met"] for r in results)}
                if probe_open_sided else {}),
+            **({"keyed_extraction_gate_met":bool(results) and all(r.get("staged_cell_evidence_roundtrip")
+                and r["all_glyph_centers_uniquely_covered"] for r in results)} if keyed_profile else {}),
             "logical_row_semantics_verified": False,
             "source_to_chunk_verified": False,
             "scope": "Annotated original glyph-center coverage by structured source cells only. "
@@ -164,6 +192,7 @@ def main():
     parser.add_argument("--report", required=True, type=Path)
     parser.add_argument("--require-complete", action="store_true",
                         help="Fail the geometry coverage gate if any annotated glyph is missed or duplicated")
+    parser.add_argument("--keyed-profile", help="Opt-in extraction profile for staged keyed grid qualification")
     parser.add_argument("--probe-open-sided", action="store_true",
                         help="Run experimental recovery independently of production cells")
     parser.add_argument("--require-probe-complete", action="store_true",
@@ -174,11 +203,12 @@ def main():
     if args.report.resolve() in {args.pdf.resolve(), args.annotation.resolve()}:
         parser.error("Report cannot overwrite original or annotation")
     result = audit(args.pdf, json.loads(args.annotation.read_text(encoding="utf-8")),
-                   probe_open_sided=args.probe_open_sided)
+                   probe_open_sided=args.probe_open_sided,keyed_profile=args.keyed_profile)
     args.report.write_text(json.dumps(result, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False))
     return int((args.require_complete and not result["geometry_coverage_gate_met"]) or
-               (args.require_probe_complete and not result["open_sided_probe_gate_met"]))
+               (args.require_probe_complete and not result["open_sided_probe_gate_met"]) or
+               (args.keyed_profile and not result["keyed_extraction_gate_met"]))
 
 
 if __name__ == "__main__":

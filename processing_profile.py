@@ -94,7 +94,7 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
             "embedding.lease_seconds", "embedding.enqueue_page_size",
             "extraction.schema", "extraction.table", "extraction.retained_evidence",
             "extraction.native_table_prepass", "extraction.native_open_grid_body",
-            "extraction.native_open_sided_evidence", "extracted_content.source_hash_column",
+            "extraction.native_open_sided_evidence", "extraction.native_open_sided_key_column", "extracted_content.source_hash_column",
             "extraction.capture_form_widgets", "extraction.table_cell_x_tolerance", "extraction.table_symbol_maps",
             "output.schema", "output.table", "output.text_contract", "embedding.dimensions",
             "deferred_ocr.render_dpi", "deferred_ocr.retained_evidence",
@@ -172,7 +172,7 @@ def validate_profile(profile: dict) -> None:
             "visual_processing", "max_visual_regions_per_page",
             "worker_backend", "worker_recycle_documents", "profile_stage_timings",
             "empty_table_policy", "retained_evidence", "native_table_prepass", "native_open_grid_body",
-            "native_open_sided_evidence",
+            "native_open_sided_evidence", "native_open_sided_key_column",
         }
     for section, allowed in allowed_nested.items():
         unexpected = set(profile[section]) - allowed
@@ -410,6 +410,11 @@ def validate_profile(profile: dict) -> None:
                         or extract.get("chart_descriptions_enabled",True)
                         or extract.get("table_summaries_enabled",False)):
             raise ValueError("Native table options require structured native preserve_defer process extraction")
+        if extract.get("native_open_sided_key_column") is not None:
+            from open_sided_grid import validate_key_column
+            validate_key_column(extract["native_open_sided_key_column"])
+            if not extract.get("native_open_sided_evidence") or extract.get("native_open_grid_body"):
+                raise ValueError("Keyed open-sided grid requires physical evidence without competing body recovery")
         if extract.get("native_open_sided_evidence",False):
             required={"source_hash_column":"source_hash","page_column":"page_number",
                       "page_end_column":"page_end","element_json_column":"elements",

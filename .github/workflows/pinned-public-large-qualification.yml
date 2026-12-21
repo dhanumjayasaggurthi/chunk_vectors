@@ -103,6 +103,9 @@ jobs:
       - name: CFR sampled native evidence integration and chunk parity gate
         if: ${{ !cancelled() && matrix.case == 'cfr_title21_volume8_1171' && steps.native.outcome == 'success' }}
         run: python tests/public_open_sided_page_integration.py --pdf "$RUNNER_TEMP/original.pdf" --annotation tests/cfr_open_sided_layout_annotation.json --report cfr-page-integration.json
+      - name: CFR opt-in keyed structured extraction and staged evidence gate
+        if: ${{ !cancelled() && matrix.case == 'cfr_title21_volume8_1171' && steps.native.outcome == 'success' }}
+        run: python tests/public_table_region_audit.py --pdf "$RUNNER_TEMP/original.pdf" --annotation tests/cfr_table_region_annotation.json --report cfr-keyed-extraction.json --keyed-profile profiles/regulatory_open_sided_extraction.example.yml --require-complete
       - name: CFR annotated structured-cell coverage gate
         if: ${{ !cancelled() && matrix.case == 'cfr_title21_volume8_1171' && steps.native.outcome == 'success' }}
         run: python tests/public_table_region_audit.py --pdf "$RUNNER_TEMP/original.pdf" --annotation tests/cfr_table_region_annotation.json --report cfr-table-coverage.json --require-complete
@@ -120,6 +123,7 @@ jobs:
             cfr-continuation-report.json
             cfr-layout-evidence.json
             cfr-page-integration.json
+            cfr-keyed-extraction.json
           if-no-files-found: warn
           retention-days: 14
 

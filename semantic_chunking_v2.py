@@ -280,6 +280,8 @@ def _units(struct,policy,links=None):
                 continue
             kind=getattr(el.element_type,"value",str(el.element_type))
             source=getattr(el,"source_table",None)
+            if source and source.get("format")=="open_sided_ruled_cells_v1":
+                raise ValueError("OPEN_SIDED_LOGICAL_PROJECTION_UNQUALIFIED: extraction evidence only")
             if (kind=="table" and policy.get("physical_table_body_mode","none")=="lines"
                     and getattr(el,"physical_table_body",None) is not None):
                 if not source:

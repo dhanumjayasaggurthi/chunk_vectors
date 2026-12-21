@@ -300,10 +300,21 @@ def build_source_table(raw_table, table, *, max_json_bytes: int, symbol_maps=Non
 
 def validate_source_table(data, *, max_json_bytes=100_000_000):
     """Validate source grid at the persistence and read boundaries."""
-    if not isinstance(data,dict) or set(data)-{"symbol_normalization"} != {
+    if not isinstance(data,dict) or set(data)-{"symbol_normalization","open_sided_grid"} != {
         "format","source_cells","cell_bboxes","row_count","max_columns","sha256"
-    } or data["format"]!="pdfplumber_cells_v1":
+    } or data["format"] not in ("pdfplumber_cells_v1","open_sided_ruled_cells_v1"):
         raise ValueError("Invalid source table representation")
+    keyed=data["format"]=="open_sided_ruled_cells_v1"
+    if keyed!=("open_sided_grid" in data) or (keyed and "symbol_normalization" in data):
+        raise ValueError("Invalid open-sided grid format")
+    if keyed:
+        info=data["open_sided_grid"]
+        if (not isinstance(info,dict) or set(info)!={"version","key_column","logical_rows_verified","candidate_sha256"}
+                or info["version"]!=1 or info["logical_rows_verified"] is not False
+                or type(info["key_column"]) is not int or not 0<=info["key_column"]<33
+                or not isinstance(info["candidate_sha256"],str)
+                or not re.fullmatch(r"[0-9a-f]{64}",info["candidate_sha256"])):
+            raise ValueError("Invalid keyed open-sided source metadata")
     cells=data["source_cells"]
     boxes=data["cell_bboxes"]
     if (not isinstance(cells,list) or not cells or not isinstance(boxes,list)

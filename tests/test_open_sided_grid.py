@@ -28,6 +28,23 @@ class OpenSidedProbeTests(unittest.TestCase):
         self.assertEqual([[c["text"] for c in b["cells"]] for b in data["bands"]],
                          [["A","B","C"],["S"],["D","",""],["","","E"]])
 
+    def test_keyed_grid_requires_explicit_nonempty_keys_and_keeps_spans(self):
+        from open_sided_grid import keyed_source_grid,validate_keyed_binding
+        from table_extractor import validate_source_table
+        p=fixture()
+        _,candidate=recover_open_sided_grid(p)
+        self.assertIsNone(keyed_source_grid(candidate,0))  # empty key on last band
+        p.chars.append({**p.chars[0],"text":"F","top":44,"bottom":46,"doctop":44})
+        _,candidate=recover_open_sided_grid(p)
+        grid=keyed_source_grid(candidate,0)
+        self.assertEqual(grid["source_cells"],[["A","B","C"],["S",None,None],["D","",""],["F","","E"]])
+        self.assertEqual(grid["cell_bboxes"][1][1:],[None,None])
+        self.assertFalse(grid["open_sided_grid"]["logical_rows_verified"])
+        self.assertEqual(validate_source_table(grid),grid)
+        validate_keyed_binding(grid,candidate)
+        with self.assertRaisesRegex(ValueError,"requires physical"):
+            validate_keyed_binding(grid,None)
+
     def test_missing_separator_rejected(self):
         p=fixture(); p.vertical_edges.pop()
         self.assertEqual(recover_open_sided_grid(p),("UNSYNCHRONIZED_SEGMENTS",None))

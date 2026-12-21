@@ -340,6 +340,11 @@ def load_extracted_document(profile: dict, document_key):
             page_entry.open_sided_band_evidence=validate_evidence(
                 page_evidence,source_sha256=row.get(cfg["source_hash_column"]),
                 physical_page=pg,page_bbox=[0,0,float(width),float(height)])
+        from open_sided_grid import validate_keyed_binding
+        evidence=getattr(page_entry,"open_sided_band_evidence",None)
+        for element in page_entry.elements:
+            if getattr(element,"source_table",None) is not None:
+                validate_keyed_binding(element.source_table,evidence["candidate"] if evidence else None)
         digest.update(f"{width}:{height}:{rotation}".encode("utf-8"))
         page_entry.source_section_title = title
         page_entry.source_page_end = last

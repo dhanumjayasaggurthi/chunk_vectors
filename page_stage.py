@@ -81,10 +81,16 @@ def settings(profile):
         "native_table_prepass":False,
         "native_open_grid_body":False,
         "native_open_sided_evidence":False,
+        "native_open_sided_key_column":None,
         "empty_table_policy":"fail",
         "retained_evidence":None,
     }
     result.update(opts)
+    if result["native_open_sided_key_column"] is not None:
+        from open_sided_grid import validate_key_column
+        validate_key_column(result["native_open_sided_key_column"])
+        if not result["native_open_sided_evidence"] or result["native_open_grid_body"]:
+            raise ValueError("Keyed open-sided grid requires physical evidence without competing body recovery")
     from table_extractor import validate_table_symbol_maps
     validate_table_symbol_maps(result["table_symbol_maps"])
     if result["table_symbol_maps"] and not result["capture_table_structure"]:
@@ -155,6 +161,8 @@ def extraction_fingerprint(profile) -> str:
         semantic["native_open_grid_body_version"]=1
     if cfg["native_open_sided_evidence"]:
         semantic["native_open_sided_evidence_version"]=1
+    if cfg["native_open_sided_key_column"] is not None:
+        semantic["native_open_sided_keyed_grid"]={"version":1,"key_column":cfg["native_open_sided_key_column"]}
     if cfg["capture_form_widgets"]:
         semantic["form_widget_projection_version"]=2
     # Deferred visual preservation changes page content; version it independently.
@@ -435,6 +443,10 @@ def _page_row(page, struct, source, extraction_hash, *, forbid_vector_preview=Fa
             entry["ocr_render_dpi"]=OCR_RENDER_DPI
         geometry.append(entry)
     candidate=getattr(page,"open_sided_candidate",None)
+    from open_sided_grid import validate_keyed_binding
+    for entry in geometry:
+        if "source_table" in entry:
+            validate_keyed_binding(entry["source_table"],candidate)
     if candidate is not None:
         if page.is_blank or getattr(page,"rotation",0):
             raise ValueError("Open-sided evidence requires a nonblank unrotated physical page")
@@ -849,6 +861,7 @@ def stage_one(
             experimental_table_prepass=cfg["native_table_prepass"],
             recover_open_grid_body=cfg["native_open_grid_body"],
             capture_open_sided_evidence=cfg["native_open_sided_evidence"],
+            open_sided_key_column=cfg["native_open_sided_key_column"],
         )
         # Existing native publication and evidence checkpoints are independent.
         evidence=None

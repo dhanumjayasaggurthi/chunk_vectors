@@ -642,6 +642,7 @@ class PDFProcessor:
         recover_open_grid_body: bool = False,
         capture_form_widgets: bool = False,
         capture_open_sided_evidence: bool = False,
+        open_sided_key_column: int | None = None,
         table_cell_x_tolerance: float | None = None,
         table_symbol_maps: dict | None = None,
     ):
@@ -660,6 +661,13 @@ class PDFProcessor:
         if capture_open_sided_evidence and not (strict and capture_table_structure and preserve_uninterpreted_visuals):
             raise ValueError("Open-sided evidence requires strict structured native preservation")
         self.capture_open_sided_evidence = capture_open_sided_evidence
+        if open_sided_key_column is not None:
+            from open_sided_grid import validate_key_column
+            validate_key_column(open_sided_key_column)
+            if not capture_open_sided_evidence or recover_open_grid_body:
+                raise ValueError("Keyed open-sided grid requires physical evidence without competing body recovery")
+        self.open_sided_key_column=open_sided_key_column
+        self.open_sided_keyed_stats={}
         if table_cell_x_tolerance is not None:
             from table_extractor import validate_cell_text_tolerance
             validate_cell_text_tolerance(table_cell_x_tolerance)
@@ -1214,6 +1222,35 @@ class PDFProcessor:
                     status,physical_body=recover_open_grid(
                         plumb_page,detected,max_json_bytes=self.max_table_source_json_bytes)
                 self.open_grid_stats[status]=self.open_grid_stats.get(status,0)+1
+            # Retain original source bands even when promotion fails.
+            if self.capture_open_sided_evidence and not page.rotation and page.cropbox==page.mediabox:
+                if list(plumb_page.bbox)==[0,0,width,height]:
+                    from open_sided_grid import recover_open_sided_grid
+                    status,candidate=recover_open_sided_grid(plumb_page)
+                    if candidate is not None:
+                        pc.open_sided_candidate=candidate
+                    if self.open_sided_key_column is not None:
+                        if candidate is not None:
+                            from open_sided_grid import keyed_source_grid, replaceable_detected_grids
+                            grid=keyed_source_grid(candidate,self.open_sided_key_column,
+                                                   max_json_bytes=self.max_table_source_json_bytes)
+                            indices=replaceable_detected_grids(candidate,staged_table_results,plumb_page)
+                            if grid is None:
+                                status="AMBIGUOUS_KEYED_BANDS"
+                            elif indices is None or any(BBox(*candidate["bbox"]).overlaps(v.bbox)
+                                                        for v in vector_elements):
+                                status="COMPETING_TABLE_REGION"
+                            else:
+                                result=extractor._process_table(grid["source_cells"],page_number,
+                                    len(staged_table_results),"",allow_short=True,preserve_source=True)
+                                if result is None:
+                                    raise ValueError("Recovered keyed grid has no text")
+                                result.bbox=tuple(candidate["bbox"])
+                                result.source_table=grid
+                                staged_table_results=[r for i,r in enumerate(staged_table_results)
+                                                      if i not in indices]+[result]
+                                status="KEYED_PHYSICAL_GRID"
+                        self.open_sided_keyed_stats[status]=self.open_sided_keyed_stats.get(status,0)+1
             table_bboxes = [BBox(*result.bbox) for result in staged_table_results]
         else:
             table_bboxes = self._detect_table_regions(page, plumb_page=plumb_page)
@@ -1226,14 +1263,6 @@ class PDFProcessor:
             if physical_body is not None:
                 el.physical_table_body=physical_body
             table_elements.append(el)
-
-        # Capture evidence without replacing or augmenting ordinary elements.
-        if self.capture_open_sided_evidence and not page.rotation and page.cropbox==page.mediabox:
-            if list(plumb_page.bbox)==[0,0,width,height]:
-                from open_sided_grid import recover_open_sided_grid
-                _, candidate = recover_open_sided_grid(plumb_page)
-                if candidate is not None:
-                    pc.open_sided_candidate = candidate
 
         # ── 6. Blank page check ──────────────────────────────────────────────
         all_elements = text_elements + image_elements + table_elements + vector_elements
