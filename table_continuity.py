@@ -225,7 +225,7 @@ def link_tables(struct, policy):
     return result
 
 
-def iter_logical_table_rows(fragments):
+def iter_logical_table_rows(fragments, *, normalized=False):
     """Iterate a linked table's original rows in source order, without copying.
 
     Yield (page_number, source_row_index, original_cell_list) for every
@@ -266,6 +266,9 @@ def iter_logical_table_rows(fragments):
                 raise ValueError("Repeated multirow header source mismatch")
         elif skip==1 and (not header or _header(element)!=header):
             raise ValueError("Repeated source header mismatch")
+        if normalized:
+            from table_extractor import normalized_source_cells
+            rows=normalized_source_cells(element.source_table)
         for row_index,row in enumerate(rows):
             if row_index>=skip:
                 yield page_number,row_index,row
@@ -277,7 +280,7 @@ def extractive_table_summary(fragments):
     info=fragments[0].table_continuity
     first=last=None
     count=0
-    for page,row_index,row in iter_logical_table_rows(fragments):
+    for page,row_index,row in iter_logical_table_rows(fragments,normalized=True):
         count+=1
         # The first row may be a header; never label it as a clinical result.
         encoded=json.dumps(row,ensure_ascii=False,separators=(",",":"))

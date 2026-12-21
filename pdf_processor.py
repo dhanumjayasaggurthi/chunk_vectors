@@ -643,6 +643,7 @@ class PDFProcessor:
         capture_form_widgets: bool = False,
         capture_open_sided_evidence: bool = False,
         table_cell_x_tolerance: float | None = None,
+        table_symbol_maps: dict | None = None,
     ):
         if type(experimental_table_prepass) is not bool:
             raise ValueError("experimental_table_prepass must be a boolean")
@@ -665,6 +666,12 @@ class PDFProcessor:
             if not (strict and capture_table_structure):
                 raise ValueError("Table cell spacing requires strict structured extraction")
         self.table_cell_x_tolerance = table_cell_x_tolerance
+        if table_symbol_maps is not None:
+            from table_extractor import validate_table_symbol_maps
+            validate_table_symbol_maps(table_symbol_maps)
+            if table_symbol_maps and not (strict and capture_table_structure):
+                raise ValueError("Symbol mapping requires strict structured extraction")
+        self.table_symbol_maps=table_symbol_maps or {}
         self.strict = strict
         self.capture_rich_text = capture_rich_text
         if type(capture_form_widgets) is not bool:
@@ -1185,11 +1192,20 @@ class PDFProcessor:
                     continue
                 result.bbox = tuple(table.bbox)
                 if self.capture_table_structure:
-                    from table_extractor import build_source_table
-                    result.source_table = build_source_table(
+                    from table_extractor import build_source_table, normalized_source_cells
+                    source_table=build_source_table(
                         raw, table,
                         max_json_bytes=self.max_table_source_json_bytes,
+                        symbol_maps=self.table_symbol_maps,
                     )
+                    display=normalized_source_cells(source_table)
+                    if display!=raw:
+                        result=extractor._process_table(display,page_number,idx,"",
+                            allow_short=True,preserve_source=True)
+                        if result is None:
+                            raise ValueError("Symbol normalization lost a nonempty table")
+                        result.bbox=tuple(table.bbox)
+                    result.source_table=source_table
                 staged_table_results.append(result)
             if self.recover_open_grid_body and detected:
                 status="NOT_SINGLE_VALID_GRID"

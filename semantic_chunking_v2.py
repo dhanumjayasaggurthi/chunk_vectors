@@ -95,7 +95,7 @@ def _has_header(el):
 def _physical_body_units(struct,page,element,headings):
     """Source-aligned layout, never a verified logical table projection."""
     from open_grid_recovery import validate_physical_body
-    from table_extractor import validate_source_table
+    from table_extractor import validate_source_table, normalized_source_cells
     box=element.bbox
     body=validate_physical_body(element.physical_table_body,
                                 header_bbox=[box.x0,box.y0,box.x1,box.y1],
@@ -111,7 +111,7 @@ def _physical_body_units(struct,page,element,headings):
           "physical_line_count":len(body["physical_cells"]),
           "detected_header_row_count":len(source["source_cells"]),
           "logical_rows_verified":False}
-    for i,row in enumerate(source["source_cells"],1):
+    for i,row in enumerate(normalized_source_cells(source),1):
         # The header may contain spans and nulls. Do not map its cells to
         # body-column labels or repeat it as a fabricated logical header.
         yield Unit("Detected header row "+str(i)+": "+_markdown_row(row,source["max_columns"]),
@@ -188,7 +188,7 @@ def _whole_grid(fragments, policy):
     add("")
     add(_markdown_row(["Column "+str(i+1) for i in range(columns)],columns))
     add("| "+" | ".join(["---"]*columns)+" |")
-    for _,_,row in iter_logical_table_rows(fragments):
+    for _,_,row in iter_logical_table_rows(fragments,normalized=True):
         if len(row)>columns:
             raise ValueError("Whole table row exceeds source column count")
         add(_markdown_row(row,columns))
@@ -216,7 +216,7 @@ def _whole_grid_summary(fragments, policy, count, section):
     # Bound both the number of tokenizer calls and retained text. Once the
     # summary is full, count remaining rows without tokenizing their values.
     exhausted=False
-    for _,_,row in iter_logical_table_rows(fragments):
+    for _,_,row in iter_logical_table_rows(fragments,normalized=True):
         if not row or not row[0]:
             continue
         label=" ".join(str(row[0]).split())
@@ -304,7 +304,8 @@ def _units(struct,policy,links=None):
                                    info["page_start"],info["page_end"],tuple(headings),"table",
                                    table_id,"",info,whole_table=True)
                     continue
-                rows=source["source_cells"]
+                from table_extractor import normalized_source_cells
+                rows=normalized_source_cells(source)
                 columns=source["max_columns"]
                 header=""
                 if _has_header(el) and rows:

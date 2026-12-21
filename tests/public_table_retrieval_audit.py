@@ -87,7 +87,7 @@ def audit(path, spec, profile_path, report):
     from pdf_processor import PDFProcessor, DocumentStructure
     from processing_profile import load_profile
     from reuse_materialize import prepare_document, quality_summary
-    from table_extractor import inject_table_text_into_elements, validate_source_table
+    from table_extractor import inject_table_text_into_elements, validate_source_table, normalized_source_cells
     from table_continuity import iter_logical_table_rows
     from public_table_region_audit import audited_glyphs
 
@@ -96,7 +96,8 @@ def audit(path, spec, profile_path, report):
     proc=PDFProcessor(str(path),report["sha256"],path.name,strict=True,
                       capture_table_structure=True,capture_rich_text=True,
                       preserve_uninterpreted_visuals=True,empty_table_policy="preserve_defer",
-                      table_cell_x_tolerance=profile.get("extraction",{}).get("table_cell_x_tolerance"))
+                      table_cell_x_tolerance=profile.get("extraction",{}).get("table_cell_x_tolerance"),
+                      table_symbol_maps=profile.get("extraction",{}).get("table_symbol_maps"))
     report["table_cell_x_tolerance"]=profile.get("extraction",{}).get("table_cell_x_tolerance")
     pages=[]
     grids=[]
@@ -132,6 +133,8 @@ def audit(path, spec, profile_path, report):
                                   "rows":data["row_count"],"grid_sha256":data["sha256"],
                                   "bbox":bbox,
                                   "source_cells":data["source_cells"],
+                                  "normalized_cells":normalized_source_cells(data),
+                                  "symbol_normalization":data.get("symbol_normalization"),
                                   "source_cell_bboxes":data["cell_bboxes"],
                                   "page_dimensions":[page.width,page.height],
                                   "native_text_above_grid":[x.text for x in page.elements
@@ -178,7 +181,7 @@ def audit(path, spec, profile_path, report):
         # ordered cell values. Empty physical slots and marks are retained.
         lines=[line for line in row[6].splitlines() if line.startswith("| ")]
         data_lines=lines[2:]  # neutral positional headings and separator
-        source_rows=[values for _,_,values in iter_logical_table_rows(sources[tid])]
+        source_rows=[values for _,_,values in iter_logical_table_rows(sources[tid],normalized=True)]
         width=meta["table_columns"]
         def expected_line(values):
             cells=[str(value if value is not None else "") for value in values]
@@ -194,6 +197,18 @@ def audit(path, spec, profile_path, report):
     if spec["oracle"] is not None:
         page=next(p for p in pages if p.page_number==spec["oracle"]["physical_page"])
         report["independent_mark_oracle"]=check_oracle(page,spec["oracle"])
+        symbol_cells=spec["oracle"].get("symbol_cells",[])
+        if symbol_cells:
+            grid=next(el.source_table for el in page.elements if getattr(el,"source_table",None)
+                      and el.source_table["sha256"]==report["independent_mark_oracle"]["grid_sha256"])
+            normalized=normalized_source_cells(grid)
+            for cell in symbol_cells:
+                actual="".join(normalized[cell["row"]][cell["column"]].split())
+                if actual!=cell["expected"]:
+                    raise AssertionError(f"Independent scientific symbol mismatch: {cell}, observed={actual}")
+            report["independent_symbol_cells_passed"]=len(symbol_cells)
+            report["symbol_source_evidence_retained"]=bool(grid.get("symbol_normalization"))
+            assert report["symbol_source_evidence_retained"]
         expected_pages=spec["oracle"].get("logical_table_pages")
         if expected_pages is not None:
             candidates=[row for row in rows if json.loads(row[13]).get("table_storage_mode")=="whole_v1"

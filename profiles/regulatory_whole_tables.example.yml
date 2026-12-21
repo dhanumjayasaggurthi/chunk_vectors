@@ -6,6 +6,15 @@ extraction:
   table: regulatory_pages
   capture_table_structure: true
   table_cell_x_tolerance: 1.0
+  # Unicode Consortium Adobe Symbol encoding, table 1.0:
+  # https://www.unicode.org/Public/MAPPINGS/VENDORS/ADOBE/symbol.txt
+  # Restrict to the verified Symbol font and selected unambiguous codepoints.
+  table_symbol_maps:
+    Symbol:
+      "F02D": "2212"
+      "F03D": "003D"
+      "F0B1": "00B1"
+      "F0B3": "2265"
 chunking:
   strategy: toc_then_semantic
   boundary_mode: semantic_v2

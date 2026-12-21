@@ -71,6 +71,7 @@ def settings(profile):
         "approved_image_manifest":"",
         "capture_table_structure":False,
         "table_cell_x_tolerance":None,
+        "table_symbol_maps":{},
         "max_table_source_json_bytes":8_000_000,
         "visual_processing":"blocking",
         "max_visual_regions_per_page":256,
@@ -84,6 +85,10 @@ def settings(profile):
         "retained_evidence":None,
     }
     result.update(opts)
+    from table_extractor import validate_table_symbol_maps
+    validate_table_symbol_maps(result["table_symbol_maps"])
+    if result["table_symbol_maps"] and not result["capture_table_structure"]:
+        raise ValueError("Symbol mapping requires structured extraction")
     if result["table_cell_x_tolerance"] is not None:
         from table_extractor import validate_cell_text_tolerance
         validate_cell_text_tolerance(result["table_cell_x_tolerance"])
@@ -140,6 +145,8 @@ def extraction_fingerprint(profile) -> str:
     }
     # Deliberately isolate the opt-in detector from previous native checkpoints.
     # The default identity remains byte-for-byte unchanged.
+    if cfg["table_symbol_maps"]:
+        semantic["table_symbol_policy"]={"version":1,"maps":cfg["table_symbol_maps"]}
     if cfg["table_cell_x_tolerance"] is not None:
         semantic["table_cell_text_policy"]={"version":1,"x_tolerance":cfg["table_cell_x_tolerance"]}
     if cfg["native_table_prepass"]:
@@ -833,6 +840,7 @@ def stage_one(
             approved_image_assets=approved_images,
             capture_table_structure=cfg["capture_table_structure"],
             table_cell_x_tolerance=cfg["table_cell_x_tolerance"],
+            table_symbol_maps=cfg["table_symbol_maps"],
             max_table_source_json_bytes=cfg["max_table_source_json_bytes"],
             preserve_uninterpreted_visuals=cfg["visual_processing"]=="preserve_defer",
             max_visual_regions_per_page=cfg["max_visual_regions_per_page"],

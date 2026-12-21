@@ -121,7 +121,130 @@ def extract_source_cells(table, x_tolerance=None):
     return candidate
 
 
-def build_source_table(raw_table, table, *, max_json_bytes: int):
+def _private_use(char):
+    n=ord(char)
+    return 0xe000<=n<=0xf8ff or 0xf0000<=n<=0xffffd or 0x100000<=n<=0x10fffd
+
+
+def validate_table_symbol_maps(maps):
+    """Explicit, font-specific mappings; ordinary source characters cannot be changed."""
+    if not isinstance(maps,dict) or len(maps)>16:
+        raise ValueError("Invalid table_symbol_maps")
+    for font,entries in maps.items():
+        if not isinstance(font,str) or not 1<=len(font)<=128 or not isinstance(entries,dict) or len(entries)>256:
+            raise ValueError("Invalid table_symbol_maps font")
+        for source,target in entries.items():
+            if not all(isinstance(v,str) and re.fullmatch(r"[0-9A-F]{4,6}",v) for v in (source,target)):
+                raise ValueError("Symbol mapping must use uppercase Unicode hexadecimal")
+            if int(source,16)>0x10ffff or int(target,16)>0x10ffff:
+                raise ValueError("Invalid symbol mapping scalar")
+            a,b=chr(int(source,16)),chr(int(target,16))
+            if not _private_use(a) or _private_use(b) or b.isspace() or ord(b)<32 or 0xd800<=ord(b)<=0xdfff:
+                raise ValueError("Invalid private-use symbol mapping")
+    return maps
+
+
+def _symbol_font(font):
+    # PDF subset prefixes contain six uppercase letters followed by '+'.
+    return re.sub(r"^[A-Z]{6}\+","",font)
+
+
+def _symbol_evidence(data, table, maps):
+    """Resolve a symbol only with matching source-cell glyph count and font mapping.
+
+    Unknown, mixed or mismatched glyphs are retained verbatim and reported.
+    No glyph is inferred from adjacent text, values or an LLM.
+    """
+    from collections import Counter
+    if not maps:
+        return None
+    needed=[(i,j,Counter(c for c in value if _private_use(c)))
+            for i,row in enumerate(data["source_cells"]) for j,value in enumerate(row)
+            if isinstance(value,str) and any(_private_use(c) for c in value)]
+    if not needed:
+        return None
+    glyphs=[]
+    for ch in table.page.chars:
+        for c in ch["text"]:
+            if _private_use(c):
+                glyphs.append((c,(ch["x0"]+ch["x1"])/2,
+                               (ch["top"]+ch["bottom"])/2,str(ch.get("fontname",""))))
+    records=[]
+    for i,j,counts in needed:
+        box=data["cell_bboxes"][i][j]
+        for char,count in sorted(counts.items()):
+            fonts=Counter(font for c,x,y,font in glyphs if c==char and box is not None
+                          and box[0]<=x<box[2] and box[1]<=y<box[3])
+            targets={maps.get(_symbol_font(font),{}).get(f"{ord(char):04X}") for font in fonts}
+            replacement=None
+            reason="UNMAPPED_OR_MIXED_FONT"
+            if sum(fonts.values())!=count:
+                reason="GLYPH_COUNT_MISMATCH"
+            elif len(targets)==1 and None not in targets:
+                replacement=chr(int(next(iter(targets)),16))
+                reason="FONT_MAPPING"
+            records.append({"row":i,"column":j,"source":char,"count":count,
+                            "fonts":dict(sorted(fonts.items())),"replacement":replacement,
+                            "status":reason})
+    return {"version":1,"records":records,
+            "sha256":hashlib.sha256(_json_bytes([data["sha256"],records])).hexdigest()}
+
+
+def normalized_source_cells(data):
+    """Display projection; raw source_cells and their hash remain authoritative."""
+    cells=data["source_cells"]
+    evidence=data.get("symbol_normalization")
+    if not evidence:
+        return cells
+    cells=[list(row) for row in cells]
+    for record in evidence["records"]:
+        if record["replacement"] is not None:
+            i,j=record["row"],record["column"]
+            cells[i][j]=cells[i][j].replace(record["source"],record["replacement"])
+    return cells
+
+
+def _validate_symbol_evidence(data):
+    from collections import Counter
+    evidence=data.get("symbol_normalization")
+    if evidence is None:
+        return
+    if not isinstance(evidence,dict) or set(evidence)!={"version","records","sha256"} or evidence["version"]!=1:
+        raise ValueError("Invalid symbol normalization evidence")
+    cells=data["source_cells"]
+    expected={(i,j,c):n for i,row in enumerate(cells) for j,value in enumerate(row)
+              if isinstance(value,str) for c,n in Counter(ch for ch in value if _private_use(ch)).items()}
+    records=evidence["records"]
+    if not isinstance(records,list):
+        raise ValueError("Invalid symbol normalization records")
+    seen=set()
+    for record in records:
+        if not isinstance(record,dict) or set(record)!={"row","column","source","count","fonts","replacement","status"}:
+            raise ValueError("Invalid symbol normalization record")
+        i,j,c,n=record["row"],record["column"],record["source"],record["count"]
+        if type(i) is not int or type(j) is not int or not isinstance(c,str) or len(c)!=1 or type(n) is not int:
+            raise ValueError("Invalid symbol normalization locator")
+        key=(i,j,c)
+        if key in seen or expected.get(key)!=n:
+            raise ValueError("Symbol normalization source mismatch")
+        seen.add(key)
+        fonts=record["fonts"]
+        if not isinstance(fonts,dict) or any(not isinstance(k,str) or type(v) is not int or v<1 for k,v in fonts.items()):
+            raise ValueError("Invalid symbol normalization font evidence")
+        replacement=record["replacement"]
+        status=record["status"]
+        if replacement is None:
+            if status not in ("UNMAPPED_OR_MIXED_FONT","GLYPH_COUNT_MISMATCH"):
+                raise ValueError("Invalid unresolved symbol status")
+        elif (status!="FONT_MAPPING" or not isinstance(replacement,str) or len(replacement)!=1
+              or _private_use(replacement) or replacement.isspace() or ord(replacement)<32
+              or 0xd800<=ord(replacement)<=0xdfff or sum(fonts.values())!=n):
+            raise ValueError("Invalid normalized symbol evidence")
+    if seen!=set(expected) or evidence["sha256"]!=hashlib.sha256(_json_bytes([data["sha256"],records])).hexdigest():
+        raise ValueError("Symbol normalization checksum or coverage mismatch")
+
+
+def build_source_table(raw_table, table, *, max_json_bytes: int, symbol_maps=None):
     """Preserve pdfplumber's raw matrix and per-cell geometry, without inference.
 
     None, empty strings, whitespace, newlines and long cell text are retained.
@@ -165,6 +288,11 @@ def build_source_table(raw_table, table, *, max_json_bytes: int):
         "max_columns": max(map(len,cells),default=0),
         "sha256": hashlib.sha256(_json_bytes(cells)).hexdigest(),
     }
+    if symbol_maps:
+        evidence=_symbol_evidence(data,table,validate_table_symbol_maps(symbol_maps))
+        if evidence is not None:
+            data["symbol_normalization"]=evidence
+            _validate_symbol_evidence(data)
     if len(_json_bytes(data)) > max_json_bytes:
         raise ValueError("TABLE_SOURCE_BUDGET_EXCEEDED: refuse to truncate original cells")
     return data
@@ -172,7 +300,7 @@ def build_source_table(raw_table, table, *, max_json_bytes: int):
 
 def validate_source_table(data, *, max_json_bytes=100_000_000):
     """Validate source grid at the persistence and read boundaries."""
-    if not isinstance(data,dict) or set(data) != {
+    if not isinstance(data,dict) or set(data)-{"symbol_normalization"} != {
         "format","source_cells","cell_bboxes","row_count","max_columns","sha256"
     } or data["format"]!="pdfplumber_cells_v1":
         raise ValueError("Invalid source table representation")
@@ -199,6 +327,7 @@ def validate_source_table(data, *, max_json_bytes=100_000_000):
                 raise ValueError("Invalid source table cell geometry")
     if hashlib.sha256(_json_bytes(cells)).hexdigest()!=data["sha256"]:
         raise ValueError("Source table checksum mismatch")
+    _validate_symbol_evidence(data)
     if len(_json_bytes(data))>max_json_bytes:
         raise ValueError("Source table exceeds permitted JSON budget")
     return data

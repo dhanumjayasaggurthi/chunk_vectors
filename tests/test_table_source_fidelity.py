@@ -41,6 +41,25 @@ class TableSourceFidelityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"structured extraction"):
             validate_profile(p)
 
+    def test_symbol_normalization_is_font_scoped_and_keeps_source(self):
+        from table_extractor import build_source_table,validate_source_table,normalized_source_cells
+        raw=[["\uf0b1 3","\uf0b1 7","\uf0b3 28",None,""]]
+        boxes=[(0,0,10,10),(10,0,20,10),(20,0,30,10),None,(40,0,50,10)]
+        chars=[{"text":"\uf0b1","x0":1,"x1":2,"top":1,"bottom":2,"fontname":"ABCDEF+Symbol"},
+               {"text":"\uf0b1","x0":11,"x1":12,"top":1,"bottom":2,"fontname":"Wingdings"},
+               {"text":"\uf0b3","x0":21,"x1":22,"top":1,"bottom":2,"fontname":"Symbol"}]
+        table=SimpleNamespace(rows=[SimpleNamespace(cells=boxes)],page=SimpleNamespace(chars=chars))
+        maps={"Symbol":{"F0B1":"00B1","F0B3":"2265"}}
+        source=build_source_table(raw,table,max_json_bytes=2_000_000,symbol_maps=maps)
+        self.assertEqual(source["source_cells"],raw)
+        self.assertEqual(normalized_source_cells(source),[["± 3","\uf0b1 7","≥ 28",None,""]])
+        self.assertEqual(validate_source_table(json.loads(json.dumps(source))),source)
+        self.assertEqual(source["symbol_normalization"]["records"][1]["status"],"UNMAPPED_OR_MIXED_FONT")
+        broken=copy.deepcopy(source)
+        broken["symbol_normalization"]["records"][0]["replacement"]="−"
+        with self.assertRaisesRegex(ValueError,"checksum"):
+            validate_source_table(broken)
+
     def _sample(self):
         from table_extractor import build_source_table
         raw = [
