@@ -79,6 +79,32 @@ class SemanticChunkV2Tests(unittest.TestCase):
         self.assertEqual(named[0].chunk_text,"1. SAFETY\n\nFirst body.")
         self.assertNotIn("Before heading.",named[0].chunk_text)
         self.assertEqual(verified_printed_toc(doc,dict(cfg,min_confirmations=3)),[])
+        # Equal support for two offsets is ambiguous; do not guess.
+        doc.pages.extend([page(6,"1. Safety"),page(7,"2. Results")])
+        self.assertEqual(verified_printed_toc(doc,cfg),[])
+
+
+    def test_wrapped_printed_toc_heading_is_one_source_unit(self):
+        from semantic_chunking_v2 import verified_printed_toc, chunk_semantic_v2
+        from processing_profile import load_profile
+        policy=load_profile("profiles/regulatory_strict_prose.example.yml")["chunking"]
+        policy=dict(policy,printed_toc=dict(policy["printed_toc"],
+                    min_confirmations=2,min_entries_per_page=2))
+        def page(n,*texts):
+            return PageContent(page_number=n,width=600,height=800,
+                elements=[PageElement(ElementType.TEXT,BBox(0,i*20,500,(i+1)*20),
+                    text=t,reading_order=i) for i,t in enumerate(texts)])
+        doc=DocumentStructure(file_path="test.pdf",file_name="test.pdf",doc_id="f"*64,
+            page_count=4,pages=[page(1,"Appendix A\nSchedule of Activities........ 2",
+                                      "2. Results........ 3"),
+                                page(3,"Appendix A\nSchedule of Activities","Body."),
+                                page(4,"2. Results","Second body.")])
+        self.assertEqual([x.title for x in verified_printed_toc(doc,policy["printed_toc"])],
+                         ["Appendix A Schedule of Activities","2. Results"])
+        rows=chunk_semantic_v2(doc,policy)
+        target=[c for c in rows if c.section_title=="Appendix A Schedule of Activities"]
+        self.assertEqual(len(target),1)
+        self.assertEqual(target[0].chunk_text,"Appendix A Schedule of Activities\n\nBody.")
 
     def test_json_rows_preserve_null_empty_and_source_row_provenance(self):
         from semantic_chunking_v2 import chunk_semantic_v2

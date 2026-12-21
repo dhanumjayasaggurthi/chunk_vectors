@@ -346,6 +346,18 @@ def full_preview(path,spec,profile,output_dir):
     report=write_preview(loaded,profile,output_dir,len(pages),"full_document_native_preview",source_sha,
                          focus_pages=spec["selected_pages"])
     report["staged_replay"]=replay
+    if profile["chunking"].get("prose_policy")=="strict_section_v1":
+        rows=json.loads((output_dir/"native_chunk_rows.json").read_text(encoding="utf-8"))
+        checks=[]
+        for expected in spec.get("strict_heading_oracles",[]):
+            page,title=expected["physical_page"],expected["title"]
+            matching=[r["chunk_index"] for r in rows if r["page_start"]<=page<=r["page_end"]
+                      and " ".join(r["section_title"].split()).casefold()==" ".join(title.split()).casefold()]
+            checks.append({"physical_page":page,"title":title,"matching_chunk_indexes":matching})
+        report["strict_heading_oracle_checks"]=checks
+        if any(not c["matching_chunk_indexes"] for c in checks):
+            report["status"]="QUALIFICATION_FAILED"
+            report["error"]="Verified source section title missing"
     (output_dir/"preview_manifest.json").write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
     return report
 
@@ -373,7 +385,7 @@ def main():
             if args.local_pdf is None:
                 acquire(spec["url"],path,settings)
             report=full_preview(path,spec,load_profile(args.profile or settings["profile"]),args.output_dir)
-        return 0
+        return 0 if report.get("status")=="PREVIEW_GENERATED" else 1
     except Exception as exc:
         report["error"]=type(exc).__name__+": "+str(exc)
         diagnostic=args.output_dir/"failed_public_page.json"

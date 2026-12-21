@@ -121,6 +121,10 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
         if result["chunking"].get("boundary_mode")=="semantic_v2"
         else result
     )
+    if result["chunking"].get("prose_policy")=="strict_section_v1":
+        # Version opt-in strict semantics without changing existing
+        # semantic-v2 or legacy fingerprints.
+        identity["strict_prose_implementation_version"]=2
     canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     result["_fingerprint"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return result

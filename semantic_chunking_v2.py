@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import hashlib
+import json
 import re
 
 from chunker import Chunk, _make_chunk_id
@@ -85,11 +86,24 @@ def verified_printed_toc(struct,config):
         by_page[page.page_number]=blocks
         entries=set()
         for block in blocks:
-            matches=[m for line in block.splitlines()
-                     if (m:=pattern.fullmatch(line.strip()))]
-            if not matches:
-                combined=pattern.fullmatch(" ".join(block.split()))
-                matches=[combined] if combined else []
+            # Wrapped entries may occupy several native lines in a single
+            # source block. Never concatenate across separate source blocks.
+            matches=[]
+            prefix=[]
+            for line in block.splitlines():
+                if not line.strip():
+                    prefix=[]
+                    continue
+                part=line.strip()
+                hit=pattern.fullmatch(part)
+                combined=pattern.fullmatch(" ".join(prefix+[part])) if prefix else hit
+                if hit or combined:
+                    matches.append(combined or hit)
+                    prefix=[]
+                else:
+                    prefix.append(part)
+                    if len(" ".join(prefix))>config["max_title_chars"]:
+                        prefix=[]
             for m in matches:
                 title=" ".join(m.group("title").split())
                 number=int(m.group("page"))

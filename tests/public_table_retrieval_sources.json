@@ -14,6 +14,11 @@
         113
       ],
       "source_sha256": "3f05089d21bbb632d07c43f24b42182132b3feec555748d2d2738959d9ba933d",
+      "strict_heading_oracles": [
+        {"physical_page": 25, "title": "1. BACKGROUND"},
+        {"physical_page": 26, "title": "1.2 BACKGROUND ON FARICIMAB"},
+        {"physical_page": 111, "title": "Appendix 1 Schedule of Activities"}
+      ],
       "oracle": {
         "physical_page": 111,
         "columns": 11,
