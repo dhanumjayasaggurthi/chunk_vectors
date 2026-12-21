@@ -1,0 +1,210 @@
+"""Selected-page real-original regression for intact table publication.
+
+No credentials, live database, embeddings, AI calls or generated PDF substitutes.
+The independent row-mark oracle is deliberately separate from extraction.
+Unpinned public acquisitions are exploratory until their recorded SHA-256 is
+independently confirmed. Projection parity does not certify detector recall.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import hashlib
+import json
+import re
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+
+
+def digest(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source,"sha256").hexdigest()
+
+
+def acquire(url, target, settings):
+    import requests
+    size=0
+    with requests.get(url,stream=True,timeout=(settings["connect_timeout"],settings["read_timeout"])) as response:
+        response.raise_for_status()
+        with target.open("xb") as out:
+            for data in response.iter_content(65536):
+                size+=len(data)
+                if size>settings["max_download_bytes"]:
+                    raise ValueError("PUBLIC_SOURCE_BYTE_LIMIT")
+                out.write(data)
+
+
+def norm(value):
+    return " ".join(str(value or "").split())
+
+
+def check_oracle(page, spec):
+    """Check exact marked and blank physical cells, never infer a mark."""
+    matches=[]
+    for element in page.elements:
+        grid=getattr(element,"source_table",None)
+        if not grid or grid["max_columns"]!=spec["columns"]:
+            continue
+        if all(sum(norm(row[0]).startswith(item["label_prefix"])
+                   for row in grid["source_cells"] if row)==1 for item in spec["rows"]):
+            matches.append(grid)
+    if len(matches)!=1:
+        raise AssertionError("Expected exactly one source grid matching independent labels and column count")
+    grid=matches[0]
+    checks=[]
+    for expected in spec["rows"]:
+        i=next(i for i,row in enumerate(grid["source_cells"])
+               if row and norm(row[0]).startswith(expected["label_prefix"]))
+        row,boxes=grid["source_cells"][i],grid["cell_bboxes"][i]
+        if len(row)!=spec["columns"] or any(b is None for b in boxes[1:]):
+            raise AssertionError(f"Missing physical body cell: {expected['label_prefix']}")
+        marks=[j for j,value in enumerate(row) if j and norm(value).casefold()=="x"]
+        others=[j for j,value in enumerate(row) if j and
+                (value is None or norm(value).casefold() not in ("","x"))]
+        if marks!=expected["marked_columns"] or others:
+            raise AssertionError(f"Incorrect mark/blank association: {expected['label_prefix']}; marks={marks}, unresolved={others}")
+        checks.append({"label":expected["label_prefix"],"marked_columns":marks,
+                       "blank_columns":[j for j in range(1,spec["columns"]) if j not in marks]})
+    return {"columns":grid["max_columns"],"rows":checks,"grid_sha256":grid["sha256"]}
+
+
+def audit(path, spec, profile_path, report):
+    import fitz
+    import pdfplumber
+    from configurable_chunking import chunk_with_profile
+    from pdf_processor import PDFProcessor, DocumentStructure
+    from processing_profile import load_profile
+    from reuse_materialize import prepare_document, quality_summary
+    from table_extractor import inject_table_text_into_elements, validate_source_table
+    from table_continuity import iter_logical_table_rows
+    from public_table_region_audit import audited_glyphs
+
+    start=time.monotonic()
+    profile=load_profile(profile_path)
+    proc=PDFProcessor(str(path),report["sha256"],path.name,strict=True,
+                      capture_table_structure=True,capture_rich_text=True,
+                      preserve_uninterpreted_visuals=True,empty_table_policy="preserve_defer")
+    pages=[]
+    grids=[]
+    with fitz.open(path) as pdf, pdfplumber.open(path) as plumber:
+        report["physical_pages"]=pdf.page_count
+        report["renderer"]=str(fitz.VersionBind)
+        report["pdfplumber"]=str(pdfplumber.__version__)
+        if not pdf.is_pdf or pdf.is_encrypted or pdf.page_count!=spec["expected_pages"]:
+            raise AssertionError("Unexpected original PDF format/page count")
+        for number in spec["selected_pages"]:
+            source_page=plumber.pages[number-1]
+            page=proc._analyse_page(pdf[number-1],number,plumb_page=source_page)
+            if page.error:
+                raise AssertionError(f"Native page error {number}")
+            tables=page.staged_table_results or []
+            if tables:
+                inject_table_text_into_elements(page.elements,tables,strict=True)
+            for el in page.elements:
+                data=getattr(el,"source_table",None)
+                if data:
+                    validate_source_table(data)
+                    boxes=[b for row in data["cell_bboxes"] for b in row if b is not None]
+                    bbox=[el.bbox.x0,el.bbox.y0,el.bbox.x1,el.bbox.y1]
+                    grids.append({"page":number,"columns":data["max_columns"],
+                                  "rows":data["row_count"],"grid_sha256":data["sha256"],
+                                  "detected_region_coverage":audited_glyphs(source_page.chars,bbox,boxes)})
+            pages.append(page)
+            source_page.close()
+    report["selected_pages"]=spec["selected_pages"]
+    report["detected_grids"]=grids
+    report["native_seconds"]=round(time.monotonic()-start,3)
+    struct=DocumentStructure(str(path),path.name,report["sha256"],
+                             spec["expected_pages"],pages=pages)
+    baseline=copy.deepcopy(profile["chunking"])
+    baseline.pop("whole_table_max_bytes")
+    baseline["table_storage_mode"]="row_chunks"
+    report["legacy_row_projection_chunks"]=len(chunk_with_profile(struct,baseline))
+    start=time.monotonic()
+    rows=prepare_document(struct,profile)
+    report["materialize_seconds"]=round(time.monotonic()-start,3)
+    report["quality"]=quality_summary(rows,profile["chunking"])
+    if report["quality"]["structural_errors"]:
+        raise AssertionError("Publication ordering, link or budget invariant failed")
+    sources={}
+    for page in pages:
+        for element in page.elements:
+            if getattr(element,"source_table",None):
+                info=getattr(element,"table_continuity",None)
+                if info:
+                    sources.setdefault(info["table_id"],[]).append(element)
+    whole_rows={}
+    for row in rows:
+        meta=json.loads(row[13])
+        if meta.get("table_storage_mode")!="whole_v1":
+            continue
+        tid=meta["table_id"]
+        if tid in whole_rows:
+            raise AssertionError("Duplicate whole table")
+        # Independent comparison of every projected line against original
+        # ordered cell values. Empty physical slots and marks are retained.
+        lines=[line for line in row[6].splitlines() if line.startswith("| ")]
+        data_lines=lines[2:]  # neutral positional headings and separator
+        source_rows=[values for _,_,values in iter_logical_table_rows(sources[tid])]
+        width=meta["table_columns"]
+        def expected_line(values):
+            cells=[str(value if value is not None else "") for value in values]
+            cells+=[""]*(width-len(cells))
+            return "| "+" | ".join(v.replace("|",r"\|").replace("\n"," ").replace("\r"," ") for v in cells)+" |"
+        if data_lines!=[expected_line(values) for values in source_rows]:
+            raise AssertionError("Projected grid differs from ordered original source cells")
+        whole_rows[tid]=len(source_rows)
+    if set(whole_rows)!=set(sources):
+        raise AssertionError("Detected source grids missing from whole-table projection")
+    report["projected_grids"]=len(whole_rows)
+    report["projected_source_rows"]=sum(whole_rows.values())
+    if spec["oracle"] is not None:
+        page=next(p for p in pages if p.page_number==spec["oracle"]["physical_page"])
+        report["independent_mark_oracle"]=check_oracle(page,spec["oracle"])
+        report["scope"]="selected native cell/mark and projection regression only"
+    else:
+        report["scope"]="diagnostic only; no independent cell/mark oracle"
+    report["status"]="PASS_SELECTED_ORACLE" if spec["oracle"] else "DIAGNOSTIC_ONLY"
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest",default="tests/public_table_retrieval_sources.json")
+    parser.add_argument("--case",required=True)
+    parser.add_argument("--local-pdf",type=Path)
+    parser.add_argument("--expected-sha256")
+    parser.add_argument("--report",type=Path,required=True)
+    args=parser.parse_args()
+    settings=json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+    spec=next(item for item in settings["cases"] if item["name"]==args.case)
+    expected=args.expected_sha256 or spec.get("source_sha256")
+    report={"case":args.case,"url":spec["url"],"expected_sha256":expected,
+            "status":"FAILED","stage":"acquisition","independently_pinned":bool(expected)}
+    try:
+        with tempfile.TemporaryDirectory(prefix="public-table-audit-") as dirname:
+            path=args.local_pdf or (Path(dirname)/"source.pdf")
+            if args.local_pdf is not None and not expected:
+                raise ValueError("Local original requires an independently verified SHA-256")
+            if not args.local_pdf:
+                acquire(spec["url"],path,settings)
+            report["source_bytes"]=path.stat().st_size
+            report["sha256"]=digest(path)
+            if expected and report["sha256"]!=expected:
+                raise ValueError("Original SHA-256 mismatch")
+            report["stage"]="native_projection_and_oracle"
+            audit(path,spec,settings["profile"],report)
+        return 0
+    except Exception as exc:
+        report["error"]=type(exc).__name__+": "+str(exc)
+        return 1
+    finally:
+        args.report.write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+        print(json.dumps(report,ensure_ascii=False),flush=True)
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

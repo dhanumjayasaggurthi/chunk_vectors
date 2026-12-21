@@ -216,3 +216,8 @@ tail -f ingestion.log
 Inspect `resource_plan` in plan/preflight and `adaptive admission` / `guard_metrics` in ingestion logs for effective cores, memory headroom, thresholds and actual admission limit. The supervisor restarts explicitly classified transient failures (exit 76), including source admission timeout and selected source/SQLSTATE errors, up to five retries by default with 60, 120, 240, 480, 900 second delays. It keeps the existing lock, refuses restart if previous children remain, and resumes existing checkpoints. Override via `INGEST_RESTART_MAX_ATTEMPTS`, `INGEST_RESTART_INITIAL_SECONDS`, `INGEST_RESTART_MAX_SECONDS` (zero attempts disables). Generic exit 1, configuration errors, terminal OCR asset failures and intentional stop (75) are not automatically retried. Stop during backoff cancels the next attempt. Retries are bounded; permanent pressure still requires operator action. This is process-level recovery, not automatic host reboot or dynamic cross-server shard takeover.
 
 No changes to semantic profiles, persisted fingerprints, database tables, source content, rendering DPI or quality gates. The 2 GiB bootstrap estimate and worker scaling require real large-document load qualification; they do not guarantee optimal throughput or eliminate OOM risk.
+
+
+## Intact-table qualification (opt-in, not rollout)
+
+Read [TABLE_RETRIEVAL_QUALIFICATION.md](TABLE_RETRIEVAL_QUALIFICATION.md) for the exact profile, source gates, downstream SmartHub lookup/truncation findings and release blockers. The sample `profiles/regulatory_whole_tables.example.yml` is not a production deployment policy. Keep active defaults, source evidence and existing publications unchanged pending qualification and owner approval.

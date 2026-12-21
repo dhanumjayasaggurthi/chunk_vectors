@@ -24,6 +24,8 @@ def check(item,cfg,download):
                     if size>download["max_download_bytes"]:
                         raise ValueError("Public fixture exceeds download budget")
                     out.write(data)
+        with source.open("rb") as original:
+            source_sha256=hashlib.file_digest(original,"sha256").hexdigest()
         expected={}
         asset_sha={}
         expected_text={}
@@ -104,7 +106,7 @@ def check(item,cfg,download):
             assert asset_sha[asset["part"]]==asset["sha256"]
         assert not list(out.rglob("*.docx"))
         assert not list(out.rglob("*.xml"))
-        return {"source":item["name"],"source_bytes":size,"counts":expected,
+        return {"source":item["name"],"source_bytes":size,"source_sha256":source_sha256,"counts":expected,
                 "prepared_logical_chunks":len(rows),"logical_chunk_token_max":prepared["quality"]["token_max"],
                 "indexed_source_characters":prepared["indexed_source_characters"],"withheld_review_blocks":prepared["withheld_review_blocks"],
                 "logical_block_counts":block_counts,"exact_native_text_tokens":sum(map(len,expected_text.values())),

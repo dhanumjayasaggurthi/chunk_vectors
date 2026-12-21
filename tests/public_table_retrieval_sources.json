@@ -1,0 +1,80 @@
+{
+  "profile": "profiles/regulatory_whole_tables.example.yml",
+  "max_download_bytes": 104857600,
+  "connect_timeout": 15,
+  "read_timeout": 90,
+  "cases": [
+    {
+      "name": "balaton_soa",
+      "url": "https://cdn.clinicaltrials.gov/large-docs/05/NCT04740905/Prot_000.pdf",
+      "expected_pages": 145,
+      "selected_pages": [
+        111,
+        112
+      ],
+      "source_sha256": null,
+      "oracle": {
+        "physical_page": 111,
+        "columns": 11,
+        "rows": [
+          {
+            "label_prefix": "Main informed consent",
+            "marked_columns": [
+              1
+            ]
+          },
+          {
+            "label_prefix": "Physical examination",
+            "marked_columns": [
+              1,
+              10
+            ]
+          },
+          {
+            "label_prefix": "Vital signs",
+            "marked_columns": [
+              1,
+              2,
+              10
+            ]
+          },
+          {
+            "label_prefix": "NEI VFQ-25",
+            "marked_columns": [
+              2,
+              9,
+              10
+            ]
+          },
+          {
+            "label_prefix": "Pregnancy test",
+            "marked_columns": [
+              1,
+              2,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10
+            ]
+          }
+        ],
+        "column_index_basis": "zero-based; assessment column 0; screening 1, visit day 1 2, visit day 7 3, week 4 4, week 8 5, week 12 6, week 16 7, week 20 8, week 24 9, ET 10",
+        "annotation_basis": "Independent rendered public PDF physical page 111 visually reviewed 2026-12-21. Pin exact source checksum after acquisition. Selected rows only; not full table certification."
+      }
+    },
+    {
+      "name": "fda_bmer_761340",
+      "url": "https://www.accessdata.fda.gov/drugsatfda_docs/nda/2025/761340Orig1s000MultidisciplineR.pdf",
+      "expected_pages": 116,
+      "selected_pages": [
+        114
+      ],
+      "source_sha256": null,
+      "oracle": null,
+      "annotation_basis": "Official FDA review; public text index identifies schedule page. Render unavailable during review; diagnostic only, no independent mark oracle."
+    }
+  ]
+}

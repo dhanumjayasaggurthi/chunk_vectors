@@ -1,0 +1,62 @@
+name: Public regulatory table-to-retrieval qualification
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/public-table-retrieval-qualification.yml
+      - tests/public_table_retrieval_audit.py
+      - tests/public_table_retrieval_sources.json
+      - profiles/regulatory_whole_tables.example.yml
+      - pdf_processor.py
+      - table_extractor.py
+      - table_continuity.py
+      - semantic_chunking_v2.py
+      - reuse_materialize.py
+      - fast_embedding_runtime.py
+      - processing_profile.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  public-pdf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [balaton_soa, fda_bmer_761340]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install "PyMuPDF==1.28.2" "pdfplumber==0.11.10" pillow requests psycopg2-binary pgvector tiktoken PyYAML
+      - run: cp config.ini.example config.ini
+      - name: Selected real-source native grid and publication audit
+        run: python tests/public_table_retrieval_audit.py --case "${{ matrix.case }}" --report public-table-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-table-${{ matrix.case }}
+          path: public-table-report.json
+          retention-days: 14
+  public-docx:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install requests psycopg2-binary pgvector tiktoken PyYAML
+      - run: cp config.ini.example config.ini
+      - name: Real official DOCX source evidence and logical chunks (not intact-grid qualification)
+        run: python tests/public_docx_evidence_benchmark.py tests/public_docx_evidence_sources.json profiles/docx_evidence_example.json public-docx-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-docx-source-logical
+          path: public-docx-report.json
+          retention-days: 14

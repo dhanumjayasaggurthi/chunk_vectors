@@ -1,0 +1,45 @@
+# Table fidelity and SmartHub retrieval contract — qualification checkpoint (2026-12-21)
+
+**Release: NO-GO.** Existing qualification branch `fix/native-only-postgres-qualification`, direct draft [PR #10](https://github.com/dhanumjayasaggurthi/chunk_vectors/pull/10) to `main`. Main at initial comparison `86e48c81bbba622acb4982949df9fdf954b6f02d`, branch `691e114b31c4ffccce14befde34dd726f8f09793`: 613 ahead, 0 behind. This is a full integration PR, not a narrow patch. Check live head and CI before resuming.
+
+## Contract and decisions
+
+- Preserve existing page JSON, chunk tables, IDs, database columns and bounded processing architecture. No production DDL, credential/model/quota changes or live writes occurred. Existing active profiles were not changed.
+- Ordering change `691e114`: final physical page-start order, remapped neighbor and summary source IDs, no mixed unrelated table packing, exact text/geometry duplicate suppression only. Same-page OCR/model observations follow native content; exact within-page layout placement is **not** qualified.
+- Candidate `e860867aaa8d279c5b4cea74154467ed2f7093fa`: opt-in `chunking.table_storage_mode: whole_v1`, explicit `whole_table_max_bytes`, one complete **detected** logical grid in Markdown plus one bounded extractive first-column lookup summary. Multi-level physical source rows and blank slots retained; neutral positional Markdown headings are not source headers; source JSON retains actual geometry/nulls. This does not recover missing detector columns, infer spans/marks, or certify the original grid. Conservative continuation matching can leave ambiguous multi-page tables separate. Footnote association, scanned tables, flattened marks, full logical DOCX tables and exact section/paragraph policy remain outstanding.
+- Existing note column, configured exact `existing_chunks.exclude_note_value`, marks raw grid rows as intentionally unembedded. New discovery, queued-task and persistence checks use the configured marker. No new fields or tables. Use the same explicit marker in **every** embedding profile for this publication; legacy profiles that omit it do not exclude raw grids. Do not mix whole-mode and old vector writers. Preserve the note on any approved copy to the existing final table. The template is a qualification example, not a deployment profile or permission to initialize tables. Translation is disabled in whole mode; DOCX whole mode explicitly rejects.
+- First-column summary is deterministic and bounded, not an AI-generated exhaustive semantic summary. Additional values may be omitted explicitly. Never use the summary alone as numeric/visit evidence.
+- Fingerprints distinguish opt-in semantics. Do not blindly recapture/publish all documents or overwrite existing vector IDs; qualify in disposable environment, then plan approved per-document atomic replacement, re-embedding and consumer-cache invalidation.
+
+## SmartHub main review (90d28013fef9192b421871fdc74f9f7d5572e34e)
+
+Reviewed `backend/data_api.py` (`_run_retrieval`, `exec_retrieve`, `exec_get_rows`), `backend/data_api_retrieval.py` (configurable response fields), `backend/data_api_mcp.py`. REST retrieval fetches ranked matching rows and optional configured metadata lookups, no automatic table expansion. MCP `search` recursively truncates text fields at `DATA_API_MCP_MAX_FIELD_CHARS` default 2000; actual deployed configuration and consumer transport unknown. Do not merely raise the global cap. Use REST exact row lookup, or have API team implement explicitly bounded lossless get-table operation with same authorization and byte guards. No SmartHub changes performed.
+
+For existing 16-column final table, expose existing chunk_id, doc_id, chunk_index, chunk_total, section_title, page_start/end, content_types, chunk_text, file_name under approved allowlist. Keep vectors registered with actual model but do not return them in matches. Optional note only for authorized QA. In the candidate mode only, one raw table immediately precedes its single summary; fetch using exact doc_id + chunk_index=summary_index-1, require content_types=['table'], same page span and approved publication generation. For richer existing tables use chunk_metadata.source_chunk_id exact lookup (preferred). Do not assume legacy summaries are adjacent. REST /rows supports exact filters and sort, no new schema. Check response limits and avoid using truncated content for factual answers.
+
+## Real-source evidence and reproducible gates
+
+Historical evidence already in this repo: CFR 1171-page full native capture succeeded on older revisions, but independent pages 415–417 structured glyph coverage was 2,557/15,916 (16.1%); open-sided physical bands recovered in isolated probe, not logical production grids. FDA HCQ 8732-page original acquired previously; full extraction gate not established. FDA MedWatch widgets unresolved; CIOMS 15 unchecked source states on older revision. Do not conflate past evidence with current candidate.
+
+New real public sample: ClinicalTrials.gov NCT04740905 public protocol, browser indexed 145 physical pages. Independently rendered physical page 111: eleven columns, multi-level merged header, sparse x marks. Five selected row mark/blank patterns are recorded in `tests/public_table_retrieval_sources.json`; no original source SHA was obtainable in this chat. FDA BMER 761340 indexed 116 pages; page 114 source rendering unavailable; diagnostic only. NIH official IND/IDE DOCX template URL added to public DOCX benchmark; no claim that whole DOCX tables are reconstructed.
+
+Local workspace could not resolve github.com or download the ClinicalTrials.gov original; no local full repo execution, real-original extraction, database integration, provider calls or throughput run in this session. The PR workflow runs tests with real original downloads (no private inputs); results must be read before qualification. Current source acquisition may fail. Reports include exact observed SHA, page counts, selected cell checks, timings, mechanical projection parity. First successful acquisition must be independently pinned before release. Existing strict CFR and large-original gates are not weakened.
+
+Observed CI for candidate `e860867`: [ingestion suite 50825897004](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50825897004) SUCCESS; [embedding suite 50825896448](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50825896448) SUCCESS; [pinned originals 50825896534](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50825896534) and [rich document 50825896490](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50825896490) in progress at last observation. Later commit requires its own CI observation.
+
+Run from repo root in authorized disposable environment (not production):
+```bash
+python -m unittest discover -s tests -p 'test_semantic_chunking_v2.py' -v
+python -m unittest discover -s tests -p 'test_fast_embedding_runtime.py' -v
+python tests/public_table_retrieval_audit.py --case balaton_soa --report balaton-table-report.json
+python tests/public_table_retrieval_audit.py --case fda_bmer_761340 --report fda-table-report.json
+python tests/public_docx_evidence_benchmark.py tests/public_docx_evidence_sources.json profiles/docx_evidence_example.json public-docx-report.json
+```
+
+## Ordered next actions (no release until evidence)
+
+1. Read latest PR #10 exact head and all workflow/job results. Inspect public reports. Pin the actual acquired source SHA only after verifying against the independently reviewed original. Fix test failures, not thresholds. Report missing sources separately from algorithm failures.
+2. For SoA oracle mismatches, inspect existing native cell geometry versus original image, then qualify a bounded geometry fallback. For open-sided layouts use existing evidence/probe, not invented logical rows. Validate merged headers, repeated headers, row/column associations, symbols, numeric signs, empty cells, footnotes, rotated/wide tables, scans and forms. Preserve unresolved status. Fix these before calling extraction accurate.
+3. Complete DOCX whole-table logical locator support with existing retained OOXML gridSpan/vMerge evidence; no fake physical pages. Complete configurable exact section/paragraph semantics and exceptional oversized-paragraph embedding plan.
+4. Confirm final-table copy mapping and downstream REST/MCP consumer contract with team. Test exact raw table fetch, same-snapshot consistency, no truncated marks, actual model identity/dimensions and intentional null-vector accounting. Do not edit production or SmartHub without approval.
+5. Measure representative full pipeline at production-like scale. 200,000 / 48h = 4,167 successful docs/hour (69.44/min); earlier 98 successes/1324.324s = 4.44/min per observed host; ideal minimum ~16 equivalent hosts before overhead. No new throughput guarantee. Measure page-size strata, OCR/visual share, quota, DB write rates, tail latency and retries, and full 6000+ original. No blanket LLM per page.

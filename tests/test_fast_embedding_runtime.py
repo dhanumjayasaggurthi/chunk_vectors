@@ -16,6 +16,29 @@ runtime=importlib.import_module("fast_embedding_runtime")
 
 
 class TestEmbeddingRecovery(TestCase):
+    def test_configured_raw_table_marker_is_an_exact_bound_predicate(self):
+        self.assertEqual(runtime._eligible_note({"note":'"note"'}),("",[]))
+        cfg={"note":'"embedding_processing_note"',"exclude_note_value":"RAW_TABLE_NO_EMBEDDING"}
+        self.assertEqual(runtime._eligible_note(cfg,"s."),
+                         (' AND s."embedding_processing_note" IS DISTINCT FROM %s',
+                          ["RAW_TABLE_NO_EMBEDDING"]))
+
+    def test_excluded_or_absent_queued_row_never_calls_provider_or_writes_note(self):
+        conn=mock.MagicMock()
+        cursor=conn.cursor.return_value.__enter__.return_value
+        cursor.fetchall.return_value=[]
+        cfg={"id":'"id"',"text":'"text"',"vec":'"vec"',"table":'"s"."t"',
+             "note":'"note"',"exclude_note_value":"RAW_TABLE_NO_EMBEDDING"}
+        with mock.patch.object(runtime,"db",return_value=conn), \
+             mock.patch.object(runtime,"release"), \
+             mock.patch.object(runtime,"mark") as mark, \
+             mock.patch.object(runtime,"do_batch") as batch:
+            runtime.process(cfg,None,"claim",["raw"],threading.Event())
+        self.assertIn('"note" IS DISTINCT FROM %s',cursor.execute.call_args.args[0])
+        self.assertEqual(cursor.execute.call_args.args[1],("raw","RAW_TABLE_NO_EMBEDDING"))
+        self.assertEqual(mark.call_args.args[3:5],("SKIPPED",None))
+        batch.assert_not_called()
+
     def test_publication_feed_is_bounded_and_final_scan_recovers_missed_hints(self):
         feed=runtime.PublicationFeed(capacity=1)
         feed.notify("first")

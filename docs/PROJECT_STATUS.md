@@ -1,11 +1,15 @@
 # Project continuity and qualification checkpoint
 
-**Last updated:** 2026-12-20 (America/New_York)  
+**Last updated:** 2026-12-21 (America/New_York)  
 **Status:** IN PROGRESS — NOT RELEASE QUALIFIED. No production deployment or merge authorized by this checkpoint.
 
 This document is the resumption entry point for future sessions. It is a dated snapshot of evidence, not a substitute for checking the live PR and current code. For design/contracts read [ARCHITECTURE.md](ARCHITECTURE.md); for commands and recovery read [OPERATIONS.md](OPERATIONS.md); for fidelity/release criteria read [PRODUCTION_QUALIFICATION.md](PRODUCTION_QUALIFICATION.md); for operator-observed quota ceilings read [GCP_QUOTAS.md](GCP_QUOTAS.md). Update this checkpoint at the end of each work session.
 
-## Latest checkpoint — OCR fragmentation and delivery capacity (2026-12-20)
+## Latest checkpoint — table fidelity, intact-grid policy and SmartHub (2026-12-21)
+
+**Read [TABLE_RETRIEVAL_QUALIFICATION.md](TABLE_RETRIEVAL_QUALIFICATION.md) first for the latest work.** Direct draft PR #10 to main on the same qualification branch. Current candidate includes page-order/link repair, configurable whole-detected-grid projection, explicit embedding exclusion and selected real-source regression workflow. This is not a production extraction or retrieval qualification; native open-sided coverage, scanned cells, merged headers, footnotes, DOCX whole tables, downstream contract and throughput are unresolved. No production writes, no schema changes. Resume from the live PR and current CI; historical evidence below is not current-commit evidence.
+
+## Previous checkpoint — OCR fragmentation and delivery capacity (2026-12-20)
 
 Operator-provided test inventory: 103 source references, 99 SUCCESS, four FAILED (UntranslatableCharacter, VISUAL_NUMERIC_OBSERVATION, two ValueError). The native page and retrieval error tables shown were empty; inspect failure-stage receipts and local logs, not just those tables. Published chunk totals: native 27,492 (1,399 under 50 chars), table_summary 6,523, OCR 736 (211 under 50 chars, 169 under 10 chars), visual_model 54. These are operator observations, not independent semantic validation.
 

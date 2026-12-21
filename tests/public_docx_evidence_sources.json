@@ -7,6 +7,10 @@
     {
       "name": "mhra_computerised_systems",
       "url": "https://assets.publishing.service.gov.uk/media/6ab26840fe72ed1e2b02ee66/GCP_Inspection_Dossier_Template_Computerised_Systems_Sept_2026.docx"
+    },
+    {
+      "name": "nih_ind_ide_protocol_template",
+      "url": "https://osp.od.nih.gov/wp-content/uploads/2022/11/Protocol-Template-Version-1.0-040717.docx"
     }
   ],
   "connect_timeout": 15,
