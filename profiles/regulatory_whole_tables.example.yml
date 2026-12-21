@@ -12,6 +12,7 @@ extraction:
   table_summaries_enabled: false
   visual_processing: preserve_defer
   empty_table_policy: preserve_defer
+  empty_table_boundary_word_evidence: true
   worker_backend: processes
   table_cell_x_tolerance: 1.0
   # Unicode Consortium Adobe Symbol encoding, table 1.0:

@@ -211,6 +211,35 @@ class EmptyTableDeferredTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"source cell text"):
                     preserve(elements,raw=[["X"]])
 
+    def test_empty_candidate_gap_words_are_preserved_only_with_positive_evidence(self):
+        import fitz
+        import pdfplumber
+        from pdf_processor import BBox,ElementType,PageElement,_preserve_empty_table_candidate
+        filename=Path(self.temp.name)/"gap-words.pdf"
+        with fitz.open() as doc:
+            p=doc.new_page(width=612,height=792)
+            p.insert_text((65,65),"X Y")
+            doc.save(filename)
+        table=SimpleNamespace(bbox=(55,48,100,100),cells=[(55,48,58,75),(55,75,100,100)])
+        with fitz.open(filename) as doc,pdfplumber.open(filename) as source:
+            p=doc[0]
+            page=source.pages[0]
+            elements=[PageElement(ElementType.TEXT,BBox(*b[:4]),text=b[4]) for b in p.get_text("blocks")]
+            def preserve(allow,els=elements):
+                return _preserve_empty_table_candidate(table,[[""],[""]],page,1,10,0,
+                    candidate_index=0,native_page=p,text_elements=els,allow_boundary_words=allow)
+            with self.assertRaisesRegex(ValueError,"source PDF words"):
+                preserve(False)
+            result=preserve(True)
+            self.assertFalse(result.source_table)
+            self.assertFalse(result.unresolved_region["structured_table_recovered"])
+            self.assertEqual(elements[0].text.strip(),"X Y")
+            with self.assertRaisesRegex(ValueError,"source PDF words"):
+                preserve(True,[])
+            table.cells.append((58,48,100,75))
+            with self.assertRaisesRegex(ValueError,"source PDF words"):
+                preserve(True)
+
     def test_profile_semantic_versioning_and_safety_validation(self):
         from page_stage import extraction_fingerprint
         from processing_profile import validate_profile

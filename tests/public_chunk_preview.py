@@ -42,6 +42,7 @@ def source_processor(path,doc_id,name,profile):
         preserve_uninterpreted_visuals=True,
         max_visual_regions_per_page=cfg["max_visual_regions_per_page"],
         empty_table_policy=cfg["empty_table_policy"],
+        empty_table_boundary_word_evidence=cfg["empty_table_boundary_word_evidence"],
         capture_form_widgets=cfg["capture_form_widgets"],
         experimental_table_prepass=cfg["native_table_prepass"],
         recover_open_grid_body=cfg["native_open_grid_body"],
@@ -199,6 +200,7 @@ def diagnose_failed_page(path,number,output_dir):
                 cells=grid.extract()
                 report["source_candidates"].append({
                     "index":index,"bbox":list(grid.bbox),"cell_rows":cells[:20],
+                    "cell_bboxes":[list(c) for c in grid.cells[:40]],
                     "nonempty_cells":sum(bool(str(v or "").strip()) for r in cells for v in r),
                     "word_count":len(words),"word_sample":words[:40],
                     "native_text_in_candidate":native.get_textbox(fitz.Rect(*grid.bbox))[:1200]})

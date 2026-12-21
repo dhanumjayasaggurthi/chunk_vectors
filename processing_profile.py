@@ -171,7 +171,7 @@ def validate_profile(profile: dict) -> None:
             "capture_table_structure", "max_table_source_json_bytes", "table_cell_x_tolerance", "table_symbol_maps",
             "visual_processing", "max_visual_regions_per_page",
             "worker_backend", "worker_recycle_documents", "profile_stage_timings",
-            "empty_table_policy", "retained_evidence", "native_table_prepass", "native_open_grid_body",
+            "empty_table_policy", "empty_table_boundary_word_evidence", "retained_evidence", "native_table_prepass", "native_open_grid_body",
             "native_open_sided_evidence", "native_open_sided_key_column",
         }
     for section, allowed in allowed_nested.items():
@@ -436,6 +436,12 @@ def validate_profile(profile: dict) -> None:
         if type(recycled) is not int or not 0<=recycled<=10000:
             raise ValueError("extraction.worker_recycle_documents must be 0..10000")
         table_policy=extract.get("empty_table_policy","fail")
+        boundary_words=extract.get("empty_table_boundary_word_evidence",False)
+        if type(boundary_words) is not bool:
+            raise ValueError("empty_table_boundary_word_evidence must be boolean")
+        if boundary_words and not (table_policy=="preserve_defer" and extract.get("capture_table_structure",False)
+                and extract.get("visual_processing")=="preserve_defer" and not extract.get("ocr_enabled",True)):
+            raise ValueError("Boundary word evidence requires strict native structured preservation")
         if table_policy not in ("fail","preserve_defer"):
             raise ValueError("extraction.empty_table_policy must be fail or preserve_defer")
         if table_policy=="preserve_defer" and (

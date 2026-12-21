@@ -83,9 +83,16 @@ def settings(profile):
         "native_open_sided_evidence":False,
         "native_open_sided_key_column":None,
         "empty_table_policy":"fail",
+        "empty_table_boundary_word_evidence":False,
         "retained_evidence":None,
     }
     result.update(opts)
+    if type(result["empty_table_boundary_word_evidence"]) is not bool:
+        raise ValueError("empty_table_boundary_word_evidence must be boolean")
+    if result["empty_table_boundary_word_evidence"] and not (
+            result["empty_table_policy"]=="preserve_defer" and result["capture_table_structure"]
+            and result["visual_processing"]=="preserve_defer" and not result["ocr_enabled"]):
+        raise ValueError("Boundary word evidence requires strict native structured preservation")
     if result["native_open_sided_key_column"] is not None:
         from open_sided_grid import validate_key_column
         validate_key_column(result["native_open_sided_key_column"])
@@ -166,6 +173,8 @@ def extraction_fingerprint(profile) -> str:
     if cfg["capture_form_widgets"]:
         semantic["form_widget_projection_version"]=2
     # Deferred visual preservation changes page content; version it independently.
+    if cfg["empty_table_boundary_word_evidence"]:
+        semantic["empty_table_boundary_word_evidence_version"]=1
     if cfg["empty_table_policy"]!="fail":
         semantic["empty_table_policy"]=cfg["empty_table_policy"]
         semantic["unresolved_source_region_format"]=1
@@ -857,6 +866,7 @@ def stage_one(
             preserve_uninterpreted_visuals=cfg["visual_processing"]=="preserve_defer",
             max_visual_regions_per_page=cfg["max_visual_regions_per_page"],
             empty_table_policy=cfg["empty_table_policy"],
+            empty_table_boundary_word_evidence=cfg["empty_table_boundary_word_evidence"],
             profile_page_timings=cfg["profile_stage_timings"],
             experimental_table_prepass=cfg["native_table_prepass"],
             recover_open_grid_body=cfg["native_open_grid_body"],

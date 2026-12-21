@@ -320,10 +320,55 @@ def _verified_blank_widget_boundary_words(table, words, plumb_page, native_page,
     return not remaining
 
 
+def _verified_empty_cell_boundary_words(table,words,plumb_page,native_page,text_elements):
+    """An empty grid can touch independently retained native text in its gaps.
+
+    Prove no nonspace original glyph center belongs to any detected cell.
+    Then require exact independent clipped native text and local retained word
+    evidence. This only preserves an unresolved region; it never promotes a
+    table, erases native words, infers redaction, or certifies visual content.
+    """
+    import math
+    if native_page is None or native_page.rotation!=0 or native_page.cropbox!=native_page.mediabox:
+        return False
+    if any(abs(a-b)>.1 for a,b in zip(native_page.rect,plumb_page.bbox)):
+        return False
+    cells=getattr(table,"cells",None)
+    if not cells or len(cells)>10000:
+        return False
+    if any(len(c)!=4 or not all(math.isfinite(v) for v in c) or c[0]>=c[2] or c[1]>=c[3] for c in cells):
+        return False
+    coords=tuple(table.bbox)
+    # Use original (uncropped) glyph centers, as the table extractor does.
+    for ch in plumb_page.chars:
+        if not ch["text"].strip():
+            continue
+        x=(ch["x0"]+ch["x1"])/2
+        y=(ch["top"]+ch["bottom"])/2
+        if coords[0]<=x<coords[2] and coords[1]<=y<coords[3]:
+            if any(a<=x<c and b<=y<d for a,b,c,d in cells):
+                return False
+    compact=lambda s:"".join(s.split())
+    expected=[]
+    for word in words:
+        value=word.get("text")
+        if not isinstance(value,str) or not compact(value):
+            return False
+        wb=BBox(*(float(word[k]) for k in ("x0","top","x1","bottom")))
+        if not wb.area or not all(math.isfinite(v) for v in (wb.x0,wb.y0,wb.x1,wb.y1)):
+            return False
+        matched=[el for el in text_elements if el.element_type==ElementType.TEXT
+                 and el.bbox.overlaps(wb) and compact(value) in compact(el.text)]
+        if len(matched)!=1:
+            return False
+        expected.append(compact(value))
+    return bool(expected) and compact(native_page.get_textbox(_fitz().Rect(*coords)))=="".join(expected)
+
+
 def _preserve_empty_table_candidate(table, raw, plumb_page, page_number: int,
                                     max_regions: int, retained_regions: int,
                                     *, candidate_index: int, native_page=None,
-                                    text_elements=(), valid_tables=()) -> PageElement:
+                                    text_elements=(), valid_tables=(), allow_boundary_words=False) -> PageElement:
     """Defer empty candidates with no words or verified native caption/nested words.
 
     Original PDF bytes + exact page and bbox remain authoritative. We never
@@ -355,6 +400,8 @@ def _preserve_empty_table_candidate(table, raw, plumb_page, page_number: int,
                 coords, words, plumb_page, native_page, text_elements)
             or _verified_blank_widget_boundary_words(
                 table, words, plumb_page, native_page, text_elements, valid_tables)
+            or (allow_boundary_words and _verified_empty_cell_boundary_words(
+                table,words,plumb_page,native_page,text_elements))
         ):
             raise ValueError("Unresolved table candidate contains source PDF words")
     except (TypeError, AttributeError) as exc:
@@ -637,6 +684,7 @@ class PDFProcessor:
         preserve_uninterpreted_visuals: bool = False,
         max_visual_regions_per_page: int = 256,
         empty_table_policy: str = "fail",
+        empty_table_boundary_word_evidence: bool = False,
         profile_page_timings: bool = False,
         experimental_table_prepass: bool = False,
         recover_open_grid_body: bool = False,
@@ -695,6 +743,12 @@ class PDFProcessor:
         if empty_table_policy=="preserve_defer" and not preserve_uninterpreted_visuals:
             raise ValueError("empty_table_policy=preserve_defer requires source preservation")
         self.empty_table_policy = empty_table_policy
+        if type(empty_table_boundary_word_evidence) is not bool:
+            raise ValueError("empty_table_boundary_word_evidence must be boolean")
+        if empty_table_boundary_word_evidence and not (strict and capture_table_structure
+                and preserve_uninterpreted_visuals and empty_table_policy=="preserve_defer"):
+            raise ValueError("Boundary word evidence requires strict native structured preservation")
+        self.empty_table_boundary_word_evidence=empty_table_boundary_word_evidence
         if type(profile_page_timings) is not bool:
             raise ValueError("profile_page_timings must be a boolean")
         self.profile_page_timings = profile_page_timings
@@ -1162,6 +1216,7 @@ class PDFProcessor:
                                 len(vector_elements),
                                 candidate_index=idx, native_page=page,
                                 text_elements=text_elements, valid_tables=valid_tables,
+                                allow_boundary_words=self.empty_table_boundary_word_evidence,
                             )
                         except ValueError as exc:
                             raise RuntimeError(
