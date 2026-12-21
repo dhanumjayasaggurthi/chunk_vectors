@@ -233,3 +233,8 @@ python tests/public_table_continuation_audit.py --pdf /approved/public/cfr21v8.p
 ```
 
 These are no-write public audits (mock DB cursor). Verify source hash, coverage, actual staged row comparisons and full selected page group separately. The candidate profile is not a production deployment policy; existing semantic chunking explicitly refuses keyed open-sided logical projection. Do not enable on active publication tables, bypass the guard or mutate SmartHub. See [current status](PROJECT_STATUS.md) for exact revision evidence.
+
+
+### Read-only table-note evidence qualification
+
+`python -m unittest discover -s tests -p test_table_note_evidence.py -v` and `python tests/public_table_retrieval_audit.py --case balaton_soa --report balaton-note-evidence.json`. The latter downloads the hash-pinned public original and tests caption scope and selected marker geometry. `profiles/regulatory_table_note_evidence.example.json` is a read-only qualification profile, not a production ingestion setting. Keep raw note blocks and unverified boundary/definition status; do not synthesize note bodies or feed unresolved markers into factual retrieval. See [current status](PROJECT_STATUS.md).

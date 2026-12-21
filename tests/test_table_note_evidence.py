@@ -1,0 +1,51 @@
+"""Synthetic negative/positive guards; real original gate lives separately."""
+import json
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+from table_note_evidence import collect_note_scope,cell_marker_evidence,settings
+
+PROFILE=json.loads((Path(__file__).resolve().parents[1]/"profiles/regulatory_table_note_evidence.example.json").read_text())
+
+
+def el(text,box,order,kind="text",runs=None):
+    return NS(text=text,bbox=NS(**dict(zip(("x0","y0","x1","y1"),box))),
+              reading_order=order,element_type=NS(value=kind),runs=runs or [])
+
+
+def page(number,elements):
+    return NS(page_number=number,width=100,height=100,elements=elements,error="",is_blank=False)
+
+
+class TableNoteEvidenceTests(unittest.TestCase):
+    def test_scope_matches_caption_with_optional_colon_and_stops_at_next_table(self):
+        t=el("",[10,35,90,90],2,"table")
+        t.table_continuity={"fragment_index":0,"table_id":"T","source_pages":[1]}
+        one=page(1,[el("Table 1\nVisit schedule",[10,10,90,20],0),t])
+        two=page(2,[el("Schedule (cont.)",[10,2,90,9],0),
+            el("Table 1: Visit schedule",[10,10,90,20],1),el("Notes: original",[10,25,90,40],2)])
+        three=page(3,[el("Schedule (cont.)",[10,2,90,9],0),
+            el("Table 2: Visit schedule",[10,10,90,20],1)])
+        got=collect_note_scope([one,two,three],[t],PROFILE)
+        self.assertEqual([x["physical_page"] for x in got["note_pages"]],[2])
+        self.assertEqual(got["status"],"NEXT_DIFFERENT_CAPTION")
+        self.assertFalse(got["note_body_ranges_verified"])
+        two.elements[0].text="Schedule"
+        self.assertEqual(collect_note_scope([one,two,three],[t],PROFILE)["note_pages"],[])
+
+    def test_only_flagged_unique_cell_geometry_promotes_reference(self):
+        t=el("",[10,20,90,70],2,"table")
+        t.source_table={"sha256":"hash","cell_bboxes":[[[10,20,50,70],[50,20,90,70]]]}
+        run=lambda text,b,flags:{"text":text,"bbox":b,"flags":flags,"font":"Test","size_pt":6}
+        p=page(1,[el("a",[10,20,90,70],0,runs=[
+            run("a",[30,22,33,25],1),run("b",[55,22,58,25],0),run("c",[48,22,52,25],1)]),t])
+        got=cell_marker_evidence(p,t,PROFILE)
+        self.assertEqual([(r["marker"],r["row"],r["column"]) for r in got["references"]],[("a",0,0)])
+        self.assertEqual(len(got["marker_run_diagnostics"]),3)
+
+    def test_invalid_profile(self):
+        with self.assertRaises(ValueError):
+            settings({**PROFILE,"caption_pattern":".*"})
+        with self.assertRaises(ValueError):
+            settings({**PROFILE,"max_following_pages":100})

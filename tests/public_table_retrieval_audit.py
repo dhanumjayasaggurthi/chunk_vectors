@@ -100,6 +100,7 @@ def audit(path, spec, profile_path, report):
                       table_symbol_maps=profile.get("extraction",{}).get("table_symbol_maps"))
     report["table_cell_x_tolerance"]=profile.get("extraction",{}).get("table_cell_x_tolerance")
     pages=[]
+    note_probe_pages=[]
     grids=[]
     with fitz.open(path) as pdf, pdfplumber.open(path) as plumber:
         report["physical_pages"]=pdf.page_count
@@ -143,6 +144,20 @@ def audit(path, spec, profile_path, report):
                                   "detected_region_coverage":audited_glyphs(source_page.chars,bbox,boxes)})
             pages.append(page)
             source_page.close()
+        if spec.get("note_oracle"):
+            # Same public original and native extractor; keep probe pages
+            # separate from the existing table projection/mark gate.
+            for number in spec["note_oracle"]["probe_pages"]:
+                source_page=plumber.pages[number-1]
+                try:
+                    native=proc._analyse_page(pdf[number-1],number,plumb_page=source_page)
+                    if native.error:
+                        raise AssertionError(f"Note probe page error {number}")
+                    if getattr(native,"staged_table_results",None):
+                        inject_table_text_into_elements(native.elements,native.staged_table_results,strict=True)
+                    note_probe_pages.append(native)
+                finally:
+                    source_page.close()
     report["selected_pages"]=spec["selected_pages"]
     report["detected_grids"]=grids
     report["native_seconds"]=round(time.monotonic()-start,3)
@@ -224,6 +239,40 @@ def audit(path, spec, profile_path, report):
     else:
         report["scope"]="diagnostic only; no independent cell/mark oracle"
     report["status"]="PASS_SELECTED_ORACLE" if spec["oracle"] else "DIAGNOSTIC_ONLY"
+    if spec.get("note_oracle"):
+        from table_note_evidence import collect_note_scope,cell_marker_evidence
+        spec_notes=spec["note_oracle"]
+        note_profile=json.loads(Path(spec_notes["profile"]).read_text(encoding="utf-8"))
+        linked=[fragments for fragments in sources.values()
+                if fragments[0].table_continuity["source_pages"]==spec["oracle"]["logical_table_pages"]]
+        if len(linked)!=1:
+            raise AssertionError("Note probe requires one already-qualified table group")
+        fragments=linked[0]
+        scope=collect_note_scope(pages+note_probe_pages,fragments,note_profile)
+        got=[p["physical_page"] for p in scope["note_pages"]]
+        markers=[]
+        for p,fragment in zip(pages,fragments):
+            if p.page_number in spec["oracle"]["logical_table_pages"]:
+                markers.append(cell_marker_evidence(p,fragment,note_profile))
+        refs=[r for item in markers for r in item["references"]]
+        selected=[]
+        for oracle in spec_notes["selected_markers"]:
+            matches=[r for r in refs if r["physical_page"]==oracle["page"] and
+                r["column"]==oracle["column"] and r["marker"]==oracle["marker"] and
+                next(p for p in pages if p.page_number==r["physical_page"]).page_number==oracle["page"] and
+                next(el for el in fragments if el.table_continuity["source_pages"][el.table_continuity["fragment_index"]]==r["physical_page"]
+                    ).source_table["source_cells"][r["row"]][r["column"]].startswith(oracle["label_prefix"])]
+            selected.append({**oracle,"matched":len(matches)==1})
+        # Diagnostic includes exact public-source notes and parser flags, not
+        # a production assertion of complete note-body/marker semantics.
+        report["note_evidence"]={"scope":scope,"expected_note_pages":spec_notes["expected_note_pages"],
+            "actual_note_pages":got,"caption_scope_gate_met":got==spec_notes["expected_note_pages"] and scope["status"]=="NEXT_DIFFERENT_CAPTION",
+            "selected_marker_checks":selected,"selected_marker_gate_met":all(x["matched"] for x in selected),
+            "marker_diagnostics":markers,"note_body_ranges_verified":False}
+        if not report["note_evidence"]["caption_scope_gate_met"] or not report["note_evidence"]["selected_marker_gate_met"]:
+            report["status"]="FAILED_NOTE_EVIDENCE"
+            raise AssertionError("Explicit caption scope or selected source marker evidence did not match original")
+
 
 
 def main():

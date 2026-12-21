@@ -89,3 +89,6 @@ See the [latest checkpoint](PROJECT_STATUS.md#latest-checkpoint--independently-m
 ## Extraction-only keyed source-grid checkpoint (2026-12-21)
 
 At reviewed `428ed70`, the opt-in CFR keyed structured extraction gate passed selected pages 415–417 (100% of 15,916 annotated glyph centers and staged evidence replay), whereas default baseline coverage remains 16.1%. Independent intermediate-band association passed pages 416–419. Follow-up staged actual-row and caption linkage gate is separate, source-bound, and remains qualification-only. No relaxation of source coverage, semantic publication, or production throughput criteria. Current exact CI and blockers: [PROJECT_STATUS.md](PROJECT_STATUS.md) and [TABLE_RETRIEVAL_QUALIFICATION.md](TABLE_RETRIEVAL_QUALIFICATION.md).
+
+
+At `0961fff` the actual staged CFR continuation gate passed four sampled pages and 30,829 annotated glyph centers, source-row order and selected cell associations. The default baseline gate remains red and open-sided semantic publication prohibited. New table-note scope and superscript source-evidence tests are independent of that gate; full note-body boundaries, marker-to-definition association, scanned/borderless and all-document recall remain unqualified. See current checkpoint for subsequent observed results.

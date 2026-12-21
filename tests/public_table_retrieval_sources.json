@@ -116,6 +116,55 @@
             "expected": "(≥28)"
           }
         ]
+      },
+      "note_oracle": {
+        "profile": "profiles/regulatory_table_note_evidence.example.json",
+        "probe_pages": [
+          114,
+          115,
+          116,
+          117,
+          118
+        ],
+        "expected_note_pages": [
+          114,
+          115,
+          116,
+          117
+        ],
+        "selected_markers": [
+          {
+            "page": 111,
+            "column": 0,
+            "marker": "d",
+            "label_prefix": "Main informed consent"
+          },
+          {
+            "page": 111,
+            "column": 0,
+            "marker": "f",
+            "label_prefix": "Physical examination"
+          },
+          {
+            "page": 111,
+            "column": 0,
+            "marker": "g",
+            "label_prefix": "Vital signs"
+          },
+          {
+            "page": 111,
+            "column": 0,
+            "marker": "h",
+            "label_prefix": "NEI VFQ-25"
+          },
+          {
+            "page": 111,
+            "column": 0,
+            "marker": "k",
+            "label_prefix": "Pregnancy test"
+          }
+        ],
+        "annotation_basis": "Physical page 111 visually inspected, selected raised markers. Official PDF text index identifies same Table 1 caption on physical pages 114–117 and Table 2 starting on 118. Rendering note pages was unavailable, so full note-body ranges and definition contents are NOT independently qualified."
       }
     },
     {

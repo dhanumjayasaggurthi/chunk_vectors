@@ -10,6 +10,9 @@ on:
       - pdf_processor.py
       - table_extractor.py
       - table_continuity.py
+      - table_note_evidence.py
+      - profiles/regulatory_table_note_evidence.example.json
+      - tests/test_table_note_evidence.py
       - semantic_chunking_v2.py
       - reuse_materialize.py
       - fast_embedding_runtime.py
@@ -34,6 +37,8 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install "PyMuPDF==1.28.2" "pdfplumber==0.11.10" pillow requests psycopg2-binary pgvector tiktoken PyYAML
       - run: cp config.ini.example config.ini
+      - name: Table note evidence guard regressions
+        run: python -m unittest discover -s tests -p test_table_note_evidence.py -v
       - name: Selected real-source native grid and publication audit
         run: python tests/public_table_retrieval_audit.py --case "${{ matrix.case }}" --report public-table-report.json
       - uses: actions/upload-artifact@v4

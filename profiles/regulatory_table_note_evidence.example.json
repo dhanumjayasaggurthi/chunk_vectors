@@ -1,0 +1,10 @@
+{
+  "caption_pattern": "(?im)^[ \\t]*table[ \\t]+(?P<table_id>[A-Za-z0-9.-]+)[ \\t]*:?[ \\t\\r\\n]+(?P<title>[^\\r\\n]+?)[ \\t]*$",
+  "continued_pattern": "(?i)\\bcont(?:inued)?\\.?\\b",
+  "notes_start_pattern": "(?i)^\\s*notes\\s*:",
+  "marker_pattern": "[a-z](?:\\s*,\\s*[a-z])*",
+  "max_following_pages": 8,
+  "caption_top_fraction": 0.35,
+  "cell_tolerance_pt": 0.75,
+  "max_evidence_bytes": 1048576
+}
