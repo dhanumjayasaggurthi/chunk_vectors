@@ -96,3 +96,6 @@ At `0961fff` the actual staged CFR continuation gate passed four sampled pages a
 At `01b39c9`, explicit BALATON note scope and selected five source superscript cell locators passed. New structural definition-boundary and marker-token link gates still require independent confirmation. These do not establish full footnote recall, original scientific-symbol fidelity outside cells or production publication. API work deferred.
 
 At tested `0d3a730`, selected BALATON structural note evidence passed (23 definition labels, five boundary checks, 55 detected marker-token links; no unassigned source blocks). This does not qualify complete note text, full recall, staged persistence or publication. Release criteria unchanged.
+
+
+Staged note replay and actual-row preview are independent read-only qualification gates. Full native preview, even if successful, is not complete extraction certification (unresolved visual assets, independent source recall, note publication, OCR and logical association remain separate). Existing production guards remain unchanged. See PROJECT_STATUS.md.

@@ -242,3 +242,12 @@ These are no-write public audits (mock DB cursor). Verify source hash, coverage,
 The note evidence profile additionally validates structural hanging-indent definitions and exact source-marker token links; these are candidate evidence only. Every unassigned source block or conflicting note label prevents a successful structural definition candidate. Keep full source scope; footer classifications are separate and retained. Review actual public note-oracle results in PROJECT_STATUS.md before any further publication design.
 
 At tested `0d3a730` the public BALATON note definition candidate recovered 23 labels, five selected note boundaries and 55 detected marker-token links. See PROJECT_STATUS.md for actual CI links and remaining qualifications; do not enable production note publication from this read-only adapter.
+
+
+### Actual PostgreSQL-style public chunk preview (no writes)
+
+`python tests/public_table_retrieval_audit.py --case balaton_soa --report public-table-report.json --preview-dir selected-chunk-preview`
+
+`python tests/public_chunk_preview.py --case balaton_soa --output-dir full-chunk-preview`
+
+Only hash-pinned public originals; optional `--local-pdf` still requires matching source hash. Output: native_chunk_rows.json (materializer rows plus marker and null vector), legacy16_preview.csv and JSON (read-only legacy shape, not insert-ready, ID convention not migrated), source_table_grids.json and preview_manifest.json. CSV content_types encoded as JSON arrays; use JSON to inspect typed arrays. No DB timestamp/embedding generation; no API. Inspect manifest for actual scope, unresolved evidence and status before drawing conclusions.

@@ -80,7 +80,7 @@ def check_oracle(page, spec):
     return {"columns":grid["max_columns"],"rows":checks,"grid_sha256":grid["sha256"]}
 
 
-def audit(path, spec, profile_path, report):
+def audit(path, spec, profile_path, report, preview_dir=None):
     import fitz
     import pdfplumber
     from configurable_chunking import chunk_with_profile
@@ -93,11 +93,8 @@ def audit(path, spec, profile_path, report):
 
     start=time.monotonic()
     profile=load_profile(profile_path)
-    proc=PDFProcessor(str(path),report["sha256"],path.name,strict=True,
-                      capture_table_structure=True,capture_rich_text=True,
-                      preserve_uninterpreted_visuals=True,empty_table_policy="preserve_defer",
-                      table_cell_x_tolerance=profile.get("extraction",{}).get("table_cell_x_tolerance"),
-                      table_symbol_maps=profile.get("extraction",{}).get("table_symbol_maps"))
+    from public_chunk_preview import source_processor
+    proc=source_processor(path,report["sha256"],path.name,profile)
     report["table_cell_x_tolerance"]=profile.get("extraction",{}).get("table_cell_x_tolerance")
     pages=[]
     note_probe_pages=[]
@@ -293,6 +290,39 @@ def audit(path, spec, profile_path, report):
                    ("caption_scope_gate_met","selected_marker_gate_met","definition_structure_gate_met")):
             report["status"]="FAILED_NOTE_EVIDENCE"
             raise AssertionError("Explicit caption scope, selected marker or note boundary evidence did not match original")
+        # Replay the actual retained page rows and reconstruct note evidence
+        # using the existing reader. No new note persistence format or table.
+        from public_chunk_preview import staged_replay,write_preview
+        from table_continuity import link_tables
+        from urllib.parse import urlsplit
+        replay_pages=sorted(pages+note_probe_pages,key=lambda p:p.page_number)
+        replay_struct=DocumentStructure(spec["url"],Path(urlsplit(spec["url"]).path).name,
+            struct.doc_id,spec["expected_pages"],pages=replay_pages)
+        restored,replay=staged_replay(replay_pages,replay_struct,profile,report["sha256"])
+        restored_groups=link_tables(restored,profile["chunking"])
+        restored_fragments=[group for group in restored_groups.values()
+             if group[0].table_continuity["source_pages"]==spec["oracle"]["logical_table_pages"]]
+        if len(restored_fragments)!=1:
+            raise AssertionError("Staged note replay lost source table")
+        restored_fragments=restored_fragments[0]
+        restored_scope=collect_note_scope(restored.pages,restored_fragments,note_profile)
+        restored_by_page={p.page_number:p for p in restored.pages}
+        restored_markers=[cell_marker_evidence(restored_by_page[n],el,note_profile)
+                          for n,el in zip(spec["oracle"]["logical_table_pages"],restored_fragments)]
+        restored_defs=definition_candidates(restored_scope,note_profile)
+        restored_links=link_marker_candidates(
+            [r for item in restored_markers for r in item["references"]],restored_defs,note_profile)
+        replay.update(scope_equal=restored_scope==scope,markers_equal=restored_markers==markers,
+                      definitions_equal=restored_defs==definitions,links_equal=restored_links==links)
+        replay["gate_met"]=all(replay[k] for k in
+            ("scope_equal","markers_equal","definitions_equal","links_equal"))
+        report["note_evidence"]["staged_replay"]=replay
+        if not replay["gate_met"]:
+            report["status"]="FAILED_NOTE_REPLAY"
+            raise AssertionError("Staged note reconstruction differs from native evidence")
+        if preview_dir is not None:
+            report["chunk_preview"]=write_preview(restored,profile,preview_dir,len(restored.pages),
+                "selected_pages_native_preview",report["sha256"],focus_pages=spec["selected_pages"])
 
 
 
@@ -303,6 +333,7 @@ def main():
     parser.add_argument("--local-pdf",type=Path)
     parser.add_argument("--expected-sha256")
     parser.add_argument("--report",type=Path,required=True)
+    parser.add_argument("--preview-dir",type=Path)
     args=parser.parse_args()
     settings=json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     spec=next(item for item in settings["cases"] if item["name"]==args.case)
@@ -321,7 +352,7 @@ def main():
             if expected and report["sha256"]!=expected:
                 raise ValueError("Original SHA-256 mismatch")
             report["stage"]="native_projection_and_oracle"
-            audit(path,spec,settings["profile"],report)
+            audit(path,spec,settings["profile"],report,args.preview_dir)
         return 0
     except Exception as exc:
         report["error"]=type(exc).__name__+": "+str(exc)

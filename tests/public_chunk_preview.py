@@ -1,0 +1,245 @@
+"""Read-only actual materializer output for a hash-pinned public PDF.
+
+No DB writes, cloud calls, translation or embeddings. CSV legacy16 is an
+explicit view of actual rows, not an insertion script, migration or ID contract.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+
+LEGACY_COLUMNS=("chunk_id","doc_id","file_name","file_path","chunk_index","chunk_total",
+                "chunk_level","section_title","page_start","page_end","content_types","chunk_text",
+                "chunk_vector","created_at","updated_at","embedding_processing_note")
+NATIVE_COLUMNS=("chunk_id","doc_id","profile_hash","chunk_index","file_path","file_name",
+                "native_text","chunk_text","page_start","page_end","section_title","headers",
+                "document_metadata","chunk_metadata","content_types","metadata_evidence")
+
+
+def source_processor(path,doc_id,name,profile):
+    from pdf_processor import PDFProcessor
+    from page_stage import settings
+    cfg=settings(profile)
+    if (cfg["ocr_enabled"] or cfg["chart_descriptions_enabled"] or cfg["table_summaries_enabled"]
+            or cfg["visual_processing"]!="preserve_defer" or not cfg["capture_rich_text"]
+            or not cfg["capture_table_structure"]):
+        raise ValueError("Public preview requires native structured preserve-defer profile")
+    return PDFProcessor(str(path),doc_id,name,strict=True,
+        max_render_pixels=cfg["max_render_pixels"],
+        capture_rich_text=cfg["capture_rich_text"],
+        capture_table_structure=cfg["capture_table_structure"],
+        table_cell_x_tolerance=cfg["table_cell_x_tolerance"],
+        table_symbol_maps=cfg["table_symbol_maps"],
+        max_table_source_json_bytes=cfg["max_table_source_json_bytes"],
+        preserve_uninterpreted_visuals=True,
+        max_visual_regions_per_page=cfg["max_visual_regions_per_page"],
+        empty_table_policy=cfg["empty_table_policy"],
+        capture_form_widgets=cfg["capture_form_widgets"],
+        experimental_table_prepass=cfg["native_table_prepass"],
+        recover_open_grid_body=cfg["native_open_grid_body"],
+        capture_open_sided_evidence=cfg["native_open_sided_evidence"],
+        open_sided_key_column=cfg["native_open_sided_key_column"])
+
+
+def staged_replay(pages,struct,profile,source_sha):
+    from page_stage import _page_row,extraction_fingerprint
+    from test_open_sided_page_integration import reload_rows
+    fingerprint=extraction_fingerprint(profile)
+    rows=[_page_row(p,struct,source_sha,fingerprint) for p in pages]
+    loaded,digest=reload_rows(rows,profile)
+    if [p.page_number for p in loaded.pages]!=[p.page_number for p in pages]:
+        raise AssertionError("Staged replay lost or reordered physical pages")
+    for original,replayed in zip(pages,loaded.pages):
+        # All persisted source cells, rich runs, text, geometry and order.
+        before=[(e.reading_order,e.text,e.bbox,e.runs,e.source_table) for e in original.elements]
+        after=[(e.reading_order,e.text,e.bbox,e.runs,e.source_table) for e in replayed.elements]
+        if before!=after:
+            raise AssertionError(f"Staged native element mismatch p{original.page_number}")
+    return loaded,{"native_pages":len(rows),"extraction_fingerprint":fingerprint,
+                   "reloaded_content_fingerprint":digest,"native_element_parity":True,
+                   "database_cursor_mocked":True,"live_database_writes":False}
+
+
+def project_rows(rows,profile):
+    from reuse_materialize import native_publication_rows,quality_summary
+    import tiktoken
+    quality=quality_summary(rows,profile["chunking"])
+    if quality["structural_errors"]:
+        raise ValueError("Preview structural validation failed: "+str(quality["structural_errors"]))
+    native=[]
+    legacy=[]
+    token_count=tiktoken.get_encoding(profile["chunking"]["tokenizer"])
+    sizes=[]
+    for row in native_publication_rows(rows):
+        record=dict(zip(NATIVE_COLUMNS,row))
+        for key in ("headers","document_metadata","chunk_metadata","content_types","metadata_evidence"):
+            record[key]=json.loads(record[key])
+        meta=record["chunk_metadata"]
+        raw=meta.get("table_storage_mode")=="whole_v1" and meta.get("embedding_eligible") is False
+        marker=profile["existing_chunks"]["exclude_note_value"] if raw else None
+        record["chunk_vector"]=None
+        record["embedding_processing_note"]=marker
+        native.append(record)
+        old={k:record.get(k) for k in LEGACY_COLUMNS}
+        old.update(chunk_total=len(rows),chunk_level="section" if record["headers"] else "page",
+                   created_at=None,updated_at=None)
+        legacy.append(old)
+        sizes.append(len(token_count.encode(record["chunk_text"],disallowed_special=())))
+    by_id={r["chunk_id"]:r for r in native}
+    for r in native:
+        if r["content_types"]==["table_summary"]:
+            source=by_id.get(r["chunk_metadata"]["source_chunk_id"])
+            if source is None or source["chunk_index"]+1!=r["chunk_index"]:
+                raise AssertionError("Preview summary adjacency/source ID mismatch")
+    return native,legacy,quality,sizes
+
+
+def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focus_pages=()):
+    from reuse_materialize import prepare_document
+    from collections import Counter
+    rows=prepare_document(struct,profile)
+    native,legacy,quality,sizes=project_rows(rows,profile)
+    output_dir.mkdir(parents=True,exist_ok=True)
+    def dump(name,obj):
+        (output_dir/name).write_text(json.dumps(obj,ensure_ascii=False,indent=2,allow_nan=False)+"\n",
+                                     encoding="utf-8")
+    dump("native_chunk_rows.json",native)
+    dump("legacy16_preview.json",legacy)
+    with (output_dir/"legacy16_preview.csv").open("w",encoding="utf-8",newline="") as stream:
+        writer=csv.DictWriter(stream,fieldnames=LEGACY_COLUMNS)
+        writer.writeheader()
+        for row in legacy:
+            writer.writerow({**row,"content_types":json.dumps(row["content_types"],ensure_ascii=False)})
+    grids=[]
+    unresolved=Counter()
+    for page in struct.pages:
+        for element in page.elements:
+            if element.source_table:
+                grids.append({"physical_page":page.page_number,"reading_order":element.reading_order,
+                              "source_table":element.source_table,
+                              "table_continuity":getattr(element,"table_continuity",None)})
+            if getattr(element,"visual_asset",None):
+                unresolved["visual_assets"]+=1
+            if getattr(element,"unresolved_region",None):
+                unresolved["unresolved_regions"]+=1
+    dump("source_table_grids.json",grids)
+    def slim(r):
+        meta=r["chunk_metadata"]
+        return {"chunk_index":r["chunk_index"],"chunk_id":r["chunk_id"],
+                "page_start":r["page_start"],"page_end":r["page_end"],
+                "content_types":r["content_types"],"section_title":r["section_title"],
+                "tokens":sizes[r["chunk_index"]],
+                "embedding_processing_note":r["embedding_processing_note"],
+                "source_chunk_id":meta.get("source_chunk_id"),
+                "table_source_pages":meta.get("table_source_pages"),
+                "table_columns":meta.get("table_columns"),
+                "table_logical_rows":meta.get("table_logical_rows"),
+                "chunk_text_excerpt":r["chunk_text"][:180]}
+    # Bounded console preview; all actual rows/text are in artifacts.
+    focus=set(focus_pages)
+    matching=[r for r in native if focus.intersection(range(r["page_start"],r["page_end"]+1))]
+    if not matching:
+        matching=native[:8]
+    sample=matching[:18]
+    selected_table=next((r for r in matching if r["content_types"]==["table"]
+                        and r["chunk_metadata"].get("table_storage_mode")=="whole_v1"),None)
+    table_sample=None
+    if selected_table:
+        m=selected_table["chunk_metadata"]
+        next_row=native[selected_table["chunk_index"]+1]
+        lines=selected_table["chunk_text"].splitlines()
+        table_sample={"raw_chunk":slim(selected_table),"summary_chunk":slim(next_row),
+                      "first_markdown_lines":lines[:12],
+                      "summary_source_link_matches":next_row["chunk_metadata"]["source_chunk_id"]==selected_table["chunk_id"],
+                      "markdown_lines":sum(line.startswith("| ") for line in lines)}
+    report={"status":"PREVIEW_GENERATED","scope":scope,"source_sha256":source_sha,
+            "physical_pages_processed":source_pages,"chunk_count":len(native),
+            "profile_hash":profile["_fingerprint"],"doc_id":struct.doc_id,
+            "file_name":struct.file_name,"file_path":struct.file_path,
+            "content_type_counts":dict(Counter("+".join(r["content_types"]) for r in native)),
+            "source_grid_count":len(grids),"quality":quality,"unresolved_native_evidence":dict(unresolved),
+            "row_sample":list(map(slim,sample)),"table_sample":table_sample,
+            "legacy16_is_read_only_projection":True,"production_chunk_ids_verified":False,
+            "vectors_generated":False,"timestamps_assigned":False,"database_writes":False,
+            "note_association_published":False,"full_source_fidelity_verified":False}
+    dump("preview_manifest.json",report)
+    return report
+
+
+def full_preview(path,spec,profile,output_dir):
+    from table_extractor import inject_table_text_into_elements
+    from pdf_processor import DocumentStructure
+    from page_stage import settings
+    from public_table_retrieval_audit import digest
+    source_sha=digest(path)
+    if source_sha!=spec["source_sha256"]:
+        raise ValueError("Pinned source SHA-256 mismatch")
+    cfg=settings(profile)
+    name=Path(urlsplit(spec["url"]).path).name
+    proc=source_processor(path,source_sha,name,profile)
+    pages=[]
+    toc=[]
+    count=None
+    for batch in proc.iter_page_batches(batch_pages=cfg["page_batch_size"],
+                                       max_window_raster_bytes=cfg["max_window_raster_bytes"]):
+        count=batch.page_count
+        toc=batch.toc
+        for page in batch.pages:
+            if page.error:
+                raise ValueError(f"Native full preview failed on physical page {page.page_number}: {page.error}")
+            if getattr(page,"staged_table_results",None):
+                inject_table_text_into_elements(page.elements,page.staged_table_results,strict=True)
+            pages.append(page)
+    if count!=spec["expected_pages"] or [p.page_number for p in pages]!=list(range(1,count+1)):
+        raise ValueError("Full preview physical page inventory mismatch")
+    struct=DocumentStructure(spec["url"],name,source_sha,count,pages=pages,toc=toc,has_toc=bool(toc))
+    loaded,replay=staged_replay(pages,struct,profile,source_sha)
+    report=write_preview(loaded,profile,output_dir,len(pages),"full_document_native_preview",source_sha,
+                         focus_pages=spec["selected_pages"])
+    report["staged_replay"]=replay
+    (output_dir/"preview_manifest.json").write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+    return report
+
+
+def main():
+    from public_table_retrieval_audit import acquire
+    from processing_profile import load_profile
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest",default="tests/public_table_retrieval_sources.json")
+    parser.add_argument("--case",required=True)
+    parser.add_argument("--local-pdf",type=Path)
+    parser.add_argument("--output-dir",type=Path,required=True)
+    args=parser.parse_args()
+    settings=json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+    spec=next(s for s in settings["cases"] if s["name"]==args.case)
+    if not spec.get("source_sha256"):
+        raise ValueError("Full preview requires pinned public original")
+    args.output_dir.mkdir(parents=True,exist_ok=True)
+    report={"status":"FAILED","scope":"full_document_native_preview","source_sha256":spec["source_sha256"]}
+    start=time.monotonic()
+    try:
+        with tempfile.TemporaryDirectory(prefix="public-preview-") as tmp:
+            path=args.local_pdf or Path(tmp)/"original.pdf"
+            if args.local_pdf is None:
+                acquire(spec["url"],path,settings)
+            report=full_preview(path,spec,load_profile(settings["profile"]),args.output_dir)
+        return 0
+    except Exception as exc:
+        report["error"]=type(exc).__name__+": "+str(exc)
+        return 1
+    finally:
+        report["elapsed_seconds"]=round(time.monotonic()-start,3)
+        (args.output_dir/"preview_manifest.json").write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+        print(json.dumps({"full_preview":report},ensure_ascii=False),flush=True)
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
