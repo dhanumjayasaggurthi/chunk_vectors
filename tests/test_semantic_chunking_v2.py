@@ -54,6 +54,51 @@ def config(**overrides):
 
 
 class SemanticChunkV2Tests(unittest.TestCase):
+    def test_printed_toc_requires_unique_corroborated_offset_and_source_heading(self):
+        from semantic_chunking_v2 import verified_printed_toc, chunk_semantic_v2
+        from processing_profile import load_profile
+        policy=load_profile("profiles/regulatory_strict_prose.example.yml")["chunking"]
+        cfg=dict(policy["printed_toc"],min_confirmations=2,min_entries_per_page=2)
+        policy=dict(policy,printed_toc=cfg)
+        def page(n,*texts):
+            return PageContent(page_number=n,width=600,height=800,
+                elements=[PageElement(ElementType.TEXT,BBox(0,i*20,500,(i+1)*20),
+                    text=t,reading_order=i) for i,t in enumerate(texts)])
+        doc=DocumentStructure(file_path="test.pdf",file_name="test.pdf",doc_id="e"*64,
+            page_count=5,pages=[page(1,"1. Safety........ 2","2. Results........ 3",
+                                      "3. Unmatched........ 4"),
+                                page(3,"Before heading.","1. SAFETY","First body."),
+                                page(4,"2. Results","Second body."),
+                                page(5,"Not a heading.")])
+        toc=verified_printed_toc(doc,cfg)
+        self.assertEqual([(x.title,x.page_number) for x in toc],
+                         [("1. Safety",3),("2. Results",4)])
+        chunks=chunk_semantic_v2(doc,policy)
+        named=[c for c in chunks if c.section_title=="1. SAFETY"]
+        self.assertEqual(len(named),1)
+        self.assertEqual(named[0].chunk_text,"1. SAFETY\n\nFirst body.")
+        self.assertNotIn("Before heading.",named[0].chunk_text)
+        self.assertEqual(verified_printed_toc(doc,dict(cfg,min_confirmations=3)),[])
+
+    def test_json_rows_preserve_null_empty_and_source_row_provenance(self):
+        from semantic_chunking_v2 import chunk_semantic_v2
+        from processing_profile import load_profile
+        doc=document_with_continued_table()
+        doc.pages=doc.pages[:1]
+        doc.page_count=1
+        table=doc.pages[0].elements[1]
+        rows=[["Activity","Visit",None],["", "−0.5","x|\n y"]]
+        table.source_table={"max_columns":3,"source_cells":rows}
+        policy=load_profile("profiles/regulatory_strict_prose.example.yml")["chunking"]
+        raw=next(c for c in chunk_semantic_v2(doc,policy)
+                 if c.chunk_metadata.get("table_storage_mode")=="whole_v1")
+        decoded=[json.loads(line) for line in raw.chunk_text.splitlines() if line.startswith("{")]
+        self.assertEqual(decoded[0]["column_count"],3)
+        self.assertEqual([record["cells"] for record in decoded[1:]],rows)
+        self.assertEqual([record["source_row_index"] for record in decoded[1:]],[0,1])
+        self.assertEqual(raw.chunk_metadata["table_header_projection"],"json_rows_v1")
+        self.assertFalse(raw.chunk_metadata["embedding_eligible"])
+
     def test_strict_prose_whole_or_standalone_and_exact_source_ownership(self):
         from semantic_chunking_v2 import chunk_semantic_v2
         import hashlib

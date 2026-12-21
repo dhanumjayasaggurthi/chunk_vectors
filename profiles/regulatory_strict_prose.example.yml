@@ -64,6 +64,15 @@ chunking:
   preserve_headers: false
   prose_policy: strict_section_v1
   default_section_title: Default section
+  printed_toc:
+    entry_pattern: '(?P<title>.+?)\s*\.{5,}\s*(?P<page>[0-9]+)'
+    exclude_title_pattern: '(?i)^(?:table|figure)\s+[0-9]'
+    depth_pattern: '^(?P<number>[0-9]+(?:\.[0-9]+)*)(?:\.)?\s+'
+    max_title_chars: 240
+    min_entries_per_page: 3
+    min_confirmations: 5
+    max_page_offset: 32
+  table_grid_projection: json_rows_v1
   tokenizer: cl100k_base
   ocr_context_mode: page_regions_v1
 metadata:

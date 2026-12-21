@@ -103,6 +103,97 @@ def project_rows(rows,profile):
     return native,legacy,quality,sizes
 
 
+def audit_strict_prose(struct,profile,native):
+    """Compare published unit text and ownership against retained native blocks.
+
+    This verifies staged-to-chunk projection, not independently rendered PDF
+    recall or semantic paragraph boundaries.
+    """
+    import hashlib
+    from collections import defaultdict,Counter
+    from semantic_chunking_v2 import _redundant_native_cells,grid_text_duplicate_evidence
+    policy=profile["chunking"]
+    expected={}
+    suppressed=[]
+    for page in struct.pages:
+        if page.is_blank or page.error:
+            continue
+        elements=sorted((e for e in page.elements if e.text or getattr(e,"source_table",None)),
+                        key=lambda e:e.reading_order)
+        redundant=_redundant_native_cells(page,elements,policy)
+        proved,_=grid_text_duplicate_evidence(page,elements,policy)
+        redundant.update(proved)
+        for i,el in enumerate(elements):
+            if getattr(el.element_type,"value","")!="text" or not el.text.strip():
+                continue
+            if id(el) in redundant:
+                suppressed.append([page.page_number,el.reading_order,i])
+            else:
+                expected[(page.page_number,el.reading_order,i)]=el.text
+        if not elements and page.raw_text.strip():
+            expected[(page.page_number,None,None)]=page.raw_text
+    owners=defaultdict(list)
+    seen=set()
+    issues=[]
+    for record in native:
+        if record["content_types"]!=["text"]:
+            continue
+        sources=record["chunk_metadata"].get("prose_source_units",[])
+        parts=record["chunk_text"].split("\n\n")
+        if len(parts)!=len(sources):
+            issues.append({"chunk_index":record["chunk_index"],"error":"unit_count"})
+            continue
+        for part,source in zip(parts,sources):
+            key=tuple(source[k] for k in ("physical_page","reading_order","element_index"))
+            n=source["unit_index"]
+            if (key,n) in seen or hashlib.sha256(part.encode()).hexdigest()!=source["text_sha256"]:
+                issues.append({"chunk_index":record["chunk_index"],"error":"duplicate_or_hash"})
+            seen.add((key,n))
+            owners[key].append((n,part,record["chunk_index"]))
+    def canonical(value):
+        return " ".join(value.split())
+    for key in set(expected)|set(owners):
+        actual=" ".join(part for _,part,_ in sorted(owners.get(key,[])))
+        if key not in expected or canonical(expected[key])!=canonical(actual):
+            issues.append({"locator":key,"error":"source_text_mismatch"})
+    repeated=Counter(r["chunk_text"] for r in native if r["content_types"]==["text"])
+    return {"expected_native_blocks":len(expected),"owned_native_blocks":len(owners),
+            "source_unit_count":len(seen),"suppressed_duplicate_block_locators":suppressed,
+            "exact_repeat_groups":sum(n>1 for n in repeated.values()),
+            "default_section_rows":sum(r["section_title"]==policy["default_section_title"] for r in native),
+            "issues":issues,"retained_native_text_ownership_verified":not issues,
+            "independent_pdf_recall_verified":False,
+            "source_blocks":[{"locator":key,"text":value,
+                              "owners":[{"unit_index":n,"chunk_index":idx,"text":part}
+                                        for n,part,idx in sorted(owners.get(key,[]))]}
+                             for key,value in expected.items()]}
+
+
+def audit_json_table_rows(struct,native):
+    """Check every encoded row against the normalized source grid and locator."""
+    from table_continuity import iter_logical_table_rows
+    groups={}
+    for page in struct.pages:
+        for el in page.elements:
+            info=getattr(el,"table_continuity",None)
+            if info and getattr(el,"source_table",None):
+                groups.setdefault(info["table_id"],[]).append(el)
+    checked=0
+    for record in native:
+        meta=record["chunk_metadata"]
+        if meta.get("table_header_projection")!="json_rows_v1":
+            continue
+        decoded=[json.loads(line) for line in record["chunk_text"].splitlines()
+                 if line.startswith("{")]
+        expected=[{"physical_page":page,"source_row_index":i,"cells":row}
+                  for page,i,row in iter_logical_table_rows(groups[meta["table_id"]],normalized=True)]
+        if (not decoded or decoded[0]!={"projection":"json_rows_v1","column_count":meta["table_columns"]}
+                or decoded[1:]!=expected):
+            raise AssertionError("JSON raw table cell or row provenance mismatch")
+        checked+=len(expected)
+    return checked
+
+
 def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focus_pages=()):
     from reuse_materialize import prepare_document
     from collections import Counter
@@ -137,6 +228,16 @@ def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focu
                 unresolved["unresolved_regions"]+=1
     dump("source_table_grids.json",grids)
     dump("table_duplicate_evidence.json",duplicate_evidence)
+    prose_audit=None
+    json_rows_checked=None
+    if profile["chunking"].get("prose_policy")=="strict_section_v1":
+        prose_audit=audit_strict_prose(struct,profile,native)
+        dump("prose_source_audit.json",prose_audit)
+        prose_audit={k:v for k,v in prose_audit.items() if k not in ("source_blocks","suppressed_duplicate_block_locators")}
+        if prose_audit["issues"]:
+            raise AssertionError("Strict retained native prose ownership mismatch")
+    if profile["chunking"].get("table_grid_projection")=="json_rows_v1":
+        json_rows_checked=audit_json_table_rows(struct,native)
     def slim(r):
         meta=r["chunk_metadata"]
         return {"chunk_index":r["chunk_index"],"chunk_id":r["chunk_id"],
@@ -176,6 +277,7 @@ def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focu
                 "status_counts":dict(Counter(d["status"] for d in duplicate_evidence)),
                 "focus_pages":[d for d in duplicate_evidence if d["physical_page"] in focus]},
             "row_sample":list(map(slim,sample)),"table_sample":table_sample,
+            "prose_ownership_audit":prose_audit,"json_table_rows_checked":json_rows_checked,
             "legacy16_is_read_only_projection":True,"production_chunk_ids_verified":False,
             "vectors_generated":False,"timestamps_assigned":False,"database_writes":False,
             "note_association_published":False,"full_source_fidelity_verified":False}

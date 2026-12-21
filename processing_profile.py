@@ -138,7 +138,7 @@ def validate_profile(profile: dict) -> None:
                      "small_chunk_max_pages", "small_chunk_max_tables", "ocr_context_mode",
                      "table_storage_mode", "whole_table_max_bytes", "table_caption_pattern",
                      "table_continued_pattern", "table_max_header_rows", "table_text_dedup_mode", "table_text_dedup_tolerance_pt",
-                     "prose_policy", "default_section_title"},
+                     "prose_policy", "default_section_title", "printed_toc", "table_grid_projection"},
         "embedding": {"enabled", "reuse_existing", "batch_size",
                       "dimensions", "deployment", "model", "progress_every_batches",
                       "batch_tokens", "rpm", "tpm", "max_attempts",
@@ -327,6 +327,31 @@ def validate_profile(profile: dict) -> None:
             raise ValueError("Strict prose requires semantic-v2 whole tables, no overlap, header copies, packing or heuristic page joins and a valid default section")
     elif "default_section_title" in chunking:
         raise ValueError("default_section_title requires strict_section_v1")
+    printed=chunking.get("printed_toc")
+    if "printed_toc" in chunking:
+        fields={"entry_pattern","exclude_title_pattern","depth_pattern",
+                "max_title_chars","min_entries_per_page","min_confirmations","max_page_offset"}
+        if prose!="strict_section_v1" or not isinstance(printed,dict) or set(printed)!=fields:
+            raise ValueError("printed_toc requires strict prose and all configuration fields")
+        for key,groups in (("entry_pattern",{"title","page"}),("exclude_title_pattern",set()),
+                           ("depth_pattern",{"number"})):
+            value=printed[key]
+            if not isinstance(value,str) or not 1<=len(value)<=512:
+                raise ValueError("Invalid printed_toc."+key)
+            try:
+                compiled=re.compile(value)
+            except re.error as exc:
+                raise ValueError("Invalid printed_toc regex") from exc
+            if not groups.issubset(compiled.groupindex):
+                raise ValueError("Missing named printed_toc regex groups")
+        for key,lower,upper in (("max_title_chars",16,512),("min_entries_per_page",2,100),
+                                ("min_confirmations",2,1000),("max_page_offset",0,128)):
+            if type(printed[key]) is not int or not lower<=printed[key]<=upper:
+                raise ValueError("Invalid printed_toc."+key)
+    projection=chunking.get("table_grid_projection","markdown_v1")
+    if projection not in ("markdown_v1","json_rows_v1") or (
+            projection=="json_rows_v1" and storage!="whole_v1"):
+        raise ValueError("Invalid table_grid_projection or incompatible storage mode")
     dedup=chunking.get("table_text_dedup_mode","exact_cell")
     tolerance=chunking.get("table_text_dedup_tolerance_pt",1.0)
     if dedup not in ("exact_cell","grid_glyph_parity_v1"):

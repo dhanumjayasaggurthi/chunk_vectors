@@ -41,6 +41,106 @@ class Unit:
 
 
 
+def _heading_key(text):
+    return " ".join(text.split()).casefold()
+
+
+def _heading_at(lines,index,levels,max_length):
+    """Exact source lines only; never consume a prefix of a body line."""
+    result=None
+    parts=[]
+    for end in range(index,len(lines)):
+        if not lines[end].strip():
+            break
+        parts.append(lines[end].strip())
+        value=" ".join(parts)
+        key=_heading_key(value)
+        if len(key)>max_length:
+            break
+        if key in levels:
+            result=(levels[key],value,end+1)
+    return result
+
+
+def verified_printed_toc(struct,config):
+    """Read dot-leader entries and corroborate each against physical headings.
+
+    A unique document-wide page offset must be independently supported by
+    configured minimum distinct entries. Missing and ambiguous entries are
+    never promoted. No filename or document-specific rules.
+    """
+    from collections import Counter
+    from pdf_processor import TocEntry
+    pattern=re.compile(config["entry_pattern"])
+    exclude=re.compile(config["exclude_title_pattern"])
+    depth=re.compile(config["depth_pattern"])
+    candidates=set()
+    index_pages=set()
+    by_page={}
+    for page in struct.pages:
+        if page.error or page.is_blank:
+            continue
+        blocks=[el.text for el in page.elements
+                if getattr(el.element_type,"value","")=="text" and el.text]
+        by_page[page.page_number]=blocks
+        entries=set()
+        for block in blocks:
+            matches=[m for line in block.splitlines()
+                     if (m:=pattern.fullmatch(line.strip()))]
+            if not matches:
+                combined=pattern.fullmatch(" ".join(block.split()))
+                matches=[combined] if combined else []
+            for m in matches:
+                title=" ".join(m.group("title").split())
+                number=int(m.group("page"))
+                if (0<number and 0<len(title)<=config["max_title_chars"]
+                        and not exclude.search(title)):
+                    entries.add((title,number))
+        if len(entries)>=config["min_entries_per_page"]:
+            index_pages.add(page.page_number)
+            candidates.update(entries)
+    if not candidates:
+        return []
+    levels={_heading_key(title):1 for title,_ in candidates}
+    max_length=max(map(len,levels))
+    matches_by_page={}
+    for page,blocks in by_page.items():
+        if page in index_pages:
+            continue
+        found=Counter()
+        for block in blocks:
+            lines=block.splitlines()
+            for i in range(len(lines)):
+                hit=_heading_at(lines,i,levels,max_length)
+                if hit:
+                    found[_heading_key(hit[1])]+=1
+        matches_by_page[page]=found
+    offsets=Counter()
+    limit=config["max_page_offset"]
+    for title,number in candidates:
+        key=_heading_key(title)
+        for offset in range(-limit,limit+1):
+            if matches_by_page.get(number+offset,{}).get(key)==1:
+                offsets[offset]+=1
+    ranked=offsets.most_common(2)
+    if (not ranked or ranked[0][1]<config["min_confirmations"]
+            or len(ranked)>1 and ranked[0][1]==ranked[1][1]):
+        return []
+    offset=ranked[0][0]
+    result=[]
+    seen=set()
+    for title,number in sorted(candidates,key=lambda entry:(entry[1],entry[0])):
+        page=number+offset
+        key=_heading_key(title)
+        if (page,key) in seen or matches_by_page.get(page,{}).get(key)!=1:
+            continue
+        seen.add((page,key))
+        match=depth.match(title)
+        level=len(match.group("number").split(".")) if match else 1
+        result.append(TocEntry(level=level,title=title,page_number=page))
+    return result
+
+
 def _paragraph_units(page, el, headings, known_titles, source_end,
                      edge_fraction=0.20, strict_levels=None):
     # Page adjacency and missing punctuation alone can merge unrelated
@@ -52,15 +152,21 @@ def _paragraph_units(page, el, headings, known_titles, source_end,
         if not paragraph:
             continue
         text_lines=[]
-        for line in paragraph.splitlines():
-            stripped=line.strip()
+        lines=paragraph.splitlines()
+        i=0
+        longest=max(map(len,strict_levels),default=0) if strict_levels is not None else 0
+        while i<len(lines):
+            stripped=lines[i].strip()
             if not stripped:
+                i+=1
                 continue
             if strict_levels is None:
                 matched=_heading(stripped,known_titles)
+                i+=1
             else:
-                depth=strict_levels.get(stripped.casefold())
-                matched=(depth,stripped) if depth is not None else None
+                hit=_heading_at(lines,i,strict_levels,longest)
+                matched=hit[:2] if hit else None
+                i=hit[2] if hit else i+1
             if matched:
                 if text_lines:
                     yield Unit(" ".join(text_lines),page.page_number,
@@ -251,6 +357,18 @@ def _whole_grid(fragments, policy):
             raise ValueError("WHOLE_TABLE_BYTE_LIMIT")
         lines.append(line)
 
+    if policy.get("table_grid_projection")=="json_rows_v1":
+        add("[SOURCE TABLE — JSON ROWS]")
+        add(json.dumps({"projection":"json_rows_v1","column_count":columns},
+                       ensure_ascii=False,separators=(",",":")))
+        for page,row_index,row in iter_logical_table_rows(fragments,normalized=True):
+            if len(row)>columns:
+                raise ValueError("Whole table row exceeds source column count")
+            # null and "" remain distinct; row length is original, no padding.
+            add(json.dumps({"physical_page":page,"source_row_index":row_index,"cells":row},
+                           ensure_ascii=False,separators=(",",":")))
+        return "\n".join(lines)
+
     # Always retain all physical header rows, including multi-level spans.
     # Markdown needs one header row; use neutral positional labels instead.
     add("Detected grid; positional column labels below are not source headers. "
@@ -319,9 +437,13 @@ def _whole_grid_summary(fragments, policy, count, section):
 
 def _units(struct,policy,links=None):
     strict=policy.get("prose_policy")=="strict_section_v1"
-    known_titles={t.title.strip().casefold() for t in struct.toc}
+    toc=struct.toc
+    printed=bool(strict and policy.get("printed_toc") and not toc)
+    if printed:
+        toc=verified_printed_toc(struct,policy["printed_toc"])
+    known_titles={t.title.strip().casefold() for t in toc}
     toc_by_page={}
-    for item in struct.toc:
+    for item in toc:
         toc_by_page.setdefault(item.page_number,[]).append(item)
     headings=[]
     table_row_numbers={}
@@ -329,19 +451,20 @@ def _units(struct,policy,links=None):
         if page.is_blank or page.error:
             continue
         toc_entries=toc_by_page.get(page.page_number,[])
-        strict_levels={item.title.strip().casefold():item.level for item in toc_entries} if strict else None
+        strict_levels={_heading_key(item.title):item.level for item in toc_entries} if strict else None
         if toc_entries:
             first=toc_entries[0]
             # When the first TOC title is visible on its declared page,
             # change sections at that source line, not at the page start.
-            visible= strict and any(
-                line.strip().casefold()==first.title.strip().casefold()
+            visible=strict and any(
+                _heading_at(lines,i,{_heading_key(first.title):first.level},len(_heading_key(first.title)))
                 for el in page.elements if getattr(el.element_type,"value","")=="text"
-                for line in el.text.splitlines())
-            if not visible:
+                for lines in [el.text.splitlines()] for i in range(len(lines)))
+            if not visible and not printed:
                 headings=headings[:max(0,first.level-1)]+[first.title]
         source_title=getattr(page,"source_section_title","")
-        if source_title:
+        if source_title and (not strict or not printed and not toc_entries
+                             and (not headings or headings[-1]!=source_title)):
             headings=[source_title]
         source_end=getattr(page,"source_page_end",page.page_number)
         elements=sorted(
@@ -867,7 +990,7 @@ def chunk_semantic_v2(struct,policy):
             item.chunk_metadata.update(table_storage_mode="whole_v1",
                                        embedding_eligible=False,
                                        source_facts_verified=False,
-                                       table_header_projection="positional_labels")
+                                       table_header_projection=("json_rows_v1" if policy.get("table_grid_projection")=="json_rows_v1" else "positional_labels"))
         item._section_path=first.path
         chunks.append(item)
 
