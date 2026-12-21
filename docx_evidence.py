@@ -386,6 +386,161 @@ def iter_logical_blocks(root,capture_id,*,config):
             yield block
 
 
+def table_grids_from_blocks(blocks, *, max_slots):
+    """Extract sparse, source-located Word grids from retained OOXML tokens.
+
+    Rows and cells are kept in physical source order. Spans come exclusively
+    from tblGrid/gridBefore/gridAfter/gridSpan/vMerge, never from text or
+    visual guesswork. Nested tables have their own grids. No dense expansion
+    or duplication of merged values; no invented physical pages.
+    """
+    if type(max_slots) is not int or max_slots<1:
+        raise ValueError("Invalid DOCX grid slot budget")
+
+    def key(locator):
+        return locator["part"],tuple(locator["token_path"])
+
+    def ancestor(block,tag):
+        return next((key(x["locator"]) for x in reversed(block["table_ancestry"])
+                     if x["tag"]==tag),None)
+
+    def property_nodes(block,parent,tag):
+        return [child for prop in block.get("source_properties",())
+                if prop["tag"]==parent
+                for child in prop.get("children",()) if child["tag"]==tag]
+
+    def value(block,parent,tag,default):
+        nodes=property_nodes(block,parent,tag)
+        if len(nodes)>1:
+            raise ValueError("Ambiguous DOCX grid property: "+tag)
+        return nodes[0].get("attributes",{}).get("w:val") if nodes else default
+
+    def integer(block,parent,tag,default,minimum):
+        raw=value(block,parent,tag,str(default))
+        if not isinstance(raw,str) or not re.fullmatch(r"[0-9]{1,10}",raw):
+            raise ValueError("Invalid DOCX grid property: "+tag)
+        n=int(raw)
+        if not minimum<=n<=max_slots:
+            raise ValueError("DOCX grid property exceeds slot budget: "+tag)
+        return n
+
+    tables={}
+    rows={}
+    cells={}
+    for block in blocks:
+        kind=block["kind"]
+        loc=key(block["locator"])
+        if kind=="table":
+            declared=property_nodes(block,"w:tblGrid","w:gridCol")
+            if len(declared)>max_slots:
+                raise ValueError("DOCX declared column budget exceeded")
+            tables[loc]={"format":"docx_sparse_grid_v1",
+                         "table_id":block["block_id"],"locator":block["locator"],
+                         "source_docx_sha256":block["source_docx_sha256"],
+                         "parent_cell":ancestor(block,"w:tc"),
+                         "declared_columns":len(declared) or None,
+                         "source_grid_columns":declared,
+                         "rows":[],"issues":[],"pagination":"NOT_RENDERED"}
+            if block["review_context"]:
+                tables[loc]["issues"].append("TABLE_REVIEW_CONTEXT")
+        elif kind=="row":
+            table=tables[ancestor(block,"w:tbl")]
+            row={"locator":block["locator"],"row_id":block["block_id"],
+                 "grid_before":integer(block,"w:trPr","w:gridBefore",0,0),
+                 "grid_after":integer(block,"w:trPr","w:gridAfter",0,0),
+                 "repeated_header":value(block,"w:trPr","w:tblHeader","ABSENT"),
+                 "cells":[]}
+            rows[loc]=row
+            table["rows"].append(row)
+            if block["review_context"]:
+                table["issues"].append("ROW_REVIEW_CONTEXT")
+        elif kind=="cell":
+            row=rows[ancestor(block,"w:tr")]
+            table=tables[ancestor(block,"w:tbl")]
+            merge_nodes=property_nodes(block,"w:tcPr","w:vMerge")
+            merge=value(block,"w:tcPr","w:vMerge","ABSENT")
+            if merge_nodes and merge is None:
+                merge="continue"
+            if merge not in ("ABSENT","restart","continue"):
+                table["issues"].append("UNSUPPORTED_VERTICAL_MERGE")
+            if property_nodes(block,"w:tcPr","w:hMerge"):
+                table["issues"].append("LEGACY_HORIZONTAL_MERGE")
+            cell={"locator":block["locator"],"cell_id":block["block_id"],
+                  "column_span":integer(block,"w:tcPr","w:gridSpan",1,1),
+                  "vertical_merge":merge,"paragraphs":[],"nested_table_ids":[],
+                  "review_context":list(block["review_context"])}
+            cells[loc]=cell
+            row["cells"].append(cell)
+        elif kind in ("paragraph","unscoped_text"):
+            owner=ancestor(block,"w:tc")
+            if owner is not None:
+                cell=cells[owner]
+                cell["paragraphs"].append({"block_id":block["block_id"],
+                    "locator":block["locator"],"segments":block["segments"],
+                    "review_context":block["review_context"],
+                    "relationships":block["relationships"]})
+
+    # A vertical continuation must match the identical span in the immediately
+    # preceding row. Never copy the anchor value into a continuation cell.
+    for table in tables.values():
+        parent=table.pop("parent_cell")
+        if parent is not None:
+            parent_cell=cells[parent]
+            parent_cell["nested_table_ids"].append(table["table_id"])
+        active={}
+        slots=0
+        for row in table["rows"]:
+            column=row["grid_before"]
+            next_active={}
+            for cell in row["cells"]:
+                end=column+cell["column_span"]
+                if end>max_slots:
+                    raise ValueError("DOCX grid column budget exceeded")
+                span=(column,end)
+                cell["column_start"]=column
+                cell["column_end_exclusive"]=end
+                cell["vertical_merge_anchor_id"]=None
+                merge=cell["vertical_merge"]
+                if merge=="restart":
+                    next_active[span]=cell["cell_id"]
+                    cell["vertical_merge_anchor_id"]=cell["cell_id"]
+                elif merge=="continue":
+                    if span not in active:
+                        table["issues"].append("ORPHAN_VERTICAL_MERGE")
+                    else:
+                        next_active[span]=active[span]
+                        cell["vertical_merge_anchor_id"]=active[span]
+                    if any(s["text"].strip() for p in cell["paragraphs"]
+                           for s in p["segments"]):
+                        table["issues"].append("VERTICAL_CONTINUATION_HAS_SOURCE_TEXT")
+                if cell["review_context"] or any(p["review_context"] for p in cell["paragraphs"]):
+                    table["issues"].append("CELL_REVIEW_CONTEXT")
+                column=end
+            active=next_active
+            row["source_slot_count"]=column+row["grid_after"]
+            slots+=row["source_slot_count"]
+            if slots>max_slots:
+                raise ValueError("DOCX table slot budget exceeded")
+            if (table["declared_columns"] is not None
+                    and row["source_slot_count"]!=table["declared_columns"]):
+                table["issues"].append("ROW_WIDTH_DIFFERS_FROM_DECLARED_GRID")
+        if table["declared_columns"] is None:
+            table["issues"].append("UNDECLARED_GRID")
+        if not table["rows"]:
+            table["issues"].append("EMPTY_TABLE")
+        table["issues"]=sorted(set(table["issues"]))
+        table["structure_status"]="EXPLICIT_GRID" if not table["issues"] else "REVIEW_REQUIRED"
+        table["rendered_layout_verified"]=False
+    return iter(tables.values())
+
+
+def iter_table_grids(root,capture_id,*,config):
+    """Read-only reconstruction; existing retained evidence remains authoritative."""
+    cfg=settings(config)
+    return table_grids_from_blocks(iter_logical_blocks(root,capture_id,config=cfg),
+                                   max_slots=cfg["max_xml_nodes"])
+
+
 def logical_summary(root,capture_id,*,config):
     """Bounded counters for logical adapter acceptance; no DB or cloud writes."""
     counts={}
@@ -405,7 +560,7 @@ def logical_summary(root,capture_id,*,config):
 
 def main(argv=None):
     parser=argparse.ArgumentParser()
-    parser.add_argument("action",choices=("capture","verify","logical-summary"))
+    parser.add_argument("action",choices=("capture","verify","logical-summary","table-grids"))
     parser.add_argument("--root",required=True)
     parser.add_argument("--profile",required=True)
     parser.add_argument("--file")
@@ -422,6 +577,11 @@ def main(argv=None):
     else:
         if not args.capture_id:
             parser.error("verify requires --capture-id")
+        if args.action=="table-grids":
+            # Emit one bounded grid per line; no document-wide dense matrix.
+            for table in iter_table_grids(args.root,args.capture_id,config=cfg):
+                print(json.dumps(table,ensure_ascii=True,sort_keys=True))
+            return
         result=(logical_summary(args.root,args.capture_id,config=cfg)
                 if args.action=="logical-summary" else verify(args.root,args.capture_id,config=cfg))
     print(json.dumps(result,ensure_ascii=True,sort_keys=True))

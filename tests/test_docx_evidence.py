@@ -95,6 +95,44 @@ class DocxEvidenceTests(unittest.TestCase):
             self.assertEqual(sum(len(b["relationships"]) for b in blocks),4)
             self.assertEqual(logical_summary(out,cid,config=CONFIG)["native_text_tokens"],cap["counts"]["w:t"])
 
+    def test_explicit_table_grid_spans_and_nested_cell_ownership(self):
+        from docx_evidence import iter_table_grids
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            src=root/"source.docx"
+            fixture(src)
+            out=root/"out"
+            cap=capture(src,out,policy_id="test",authorized_derivatives=True,config=CONFIG)
+            src.unlink()
+            outer,nested=list(iter_table_grids(out,cap["capture_id"],config=CONFIG))
+            self.assertEqual(outer["declared_columns"],2)
+            self.assertEqual(outer["structure_status"],"EXPLICIT_GRID")
+            first=outer["rows"][0]["cells"][0]
+            second=outer["rows"][1]["cells"][0]
+            self.assertEqual(first["column_span"],2)
+            self.assertEqual(second["vertical_merge_anchor_id"],first["cell_id"])
+            self.assertEqual(second["nested_table_ids"],[nested["table_id"]])
+            self.assertFalse(any(s["text"] for p in second["paragraphs"] for s in p["segments"]))
+            self.assertEqual(nested["structure_status"],"REVIEW_REQUIRED")
+            self.assertIn("UNDECLARED_GRID",nested["issues"])
+            self.assertEqual([s["text"] for p in nested["rows"][0]["cells"][0]["paragraphs"]
+                              for s in p["segments"]],["Nested"])
+
+    def test_orphan_vertical_merge_is_not_filled(self):
+        from docx_evidence import iter_table_grids
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            src=root/"source.docx"
+            document=f'''<w:document xmlns:w="{W}"><w:body><w:tbl>
+            <w:tblGrid><w:gridCol/></w:tblGrid>
+            <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr>
+            </w:tbl></w:body></w:document>'''
+            fixture(src,document=document)
+            cap=capture(src,root/"out",policy_id="test",authorized_derivatives=True,config=CONFIG)
+            grid=next(iter_table_grids(root/"out",cap["capture_id"],config=CONFIG))
+            self.assertIn("ORPHAN_VERTICAL_MERGE",grid["issues"])
+            self.assertIsNone(grid["rows"][0]["cells"][0]["vertical_merge_anchor_id"])
+
     def test_nested_paragraph_and_revision_text_not_duplicated(self):
         from docx_evidence import iter_logical_blocks
         with tempfile.TemporaryDirectory() as tmp:

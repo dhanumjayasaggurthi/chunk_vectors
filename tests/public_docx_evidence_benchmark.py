@@ -11,6 +11,43 @@ import requests
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from docx_evidence import capture,verify,read_evidence,iter_logical_blocks,W,STORY
 
+def original_grid_signatures(xml):
+    """Independent direct OOXML inventory of table/row/cell ownership.
+
+    Compare source tokens, physical order, spans and vertical merge
+    instructions. Do not use retained-manifest locators or grid code.
+    """
+    ns=lambda name:f"{{{W}}}{name}"
+    result=[]
+    def val(node,path,default):
+        prop=node.find(path)
+        return default if prop is None else prop.get(ns("val"))
+    def walk(node,table=None,row=None,cell=None):
+        if node.tag==ns("tbl"):
+            table={"declared_columns":len(node.findall(f"{ns('tblGrid')}/{ns('gridCol')}")) or None,
+                   "rows":[]}
+            result.append(table)
+            row=cell=None
+        elif node.tag==ns("tr"):
+            row={"grid_before":int(val(node,f"{ns('trPr')}/{ns('gridBefore')}","0")),
+                 "grid_after":int(val(node,f"{ns('trPr')}/{ns('gridAfter')}","0")),
+                 "cells":[]}
+            table["rows"].append(row)
+            cell=None
+        elif node.tag==ns("tc"):
+            merge=val(node,f"{ns('tcPr')}/{ns('vMerge')}","ABSENT")
+            cell={"column_span":int(val(node,f"{ns('tcPr')}/{ns('gridSpan')}","1")),
+                  "vertical_merge":merge if merge is not None else "continue",
+                  "tokens":[]}
+            row["cells"].append(cell)
+        elif node.tag==ns("t") and cell is not None:
+            cell["tokens"].append(node.text or "")
+        for child in node:
+            walk(child,table,row,cell)
+    walk(xml)
+    return result
+
+
 def check(item,cfg,download):
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
@@ -29,11 +66,13 @@ def check(item,cfg,download):
         expected={}
         asset_sha={}
         expected_text={}
+        expected_grids={}
         with zipfile.ZipFile(source) as z:
             for part in z.namelist():
                 if STORY.fullmatch(part):
                     xml=ET.fromstring(z.read(part))
                     expected_text[part]=[node.text or "" for node in xml.iter(f"{{{W}}}t")]
+                    expected_grids[part]=original_grid_signatures(xml)
                     for tag in ("p","tbl","tr","tc","t","gridSpan","vMerge"):
                         key="w:"+tag
                         expected[key]=expected.get(key,0)+sum(1 for _ in xml.iter(f"{{{W}}}{tag}"))
@@ -73,6 +112,26 @@ def check(item,cfg,download):
             assert actual==text, f"Logical text token mismatch in {part}"
         for kind,tag in (("paragraph","w:p"),("table","w:tbl"),("row","w:tr"),("cell","w:tc")):
             assert block_counts.get(kind,0)==expected.get(tag,0)
+        from docx_evidence import table_grids_from_blocks
+        grids=list(table_grids_from_blocks(logical_blocks.values(),max_slots=cfg["max_xml_nodes"]))
+        observed_grids={}
+        for grid in grids:
+            assert "page_start" not in grid
+            signature={"declared_columns":grid["declared_columns"],"rows":[]}
+            for row in grid["rows"]:
+                cells=[]
+                for cell in row["cells"]:
+                    segments=[s for p in cell["paragraphs"] for s in p["segments"] if s["tag"]=="w:t"]
+                    tokens=[s["text"] for s in sorted(segments,key=lambda s:s["locator"]["token_path"])]
+                    cells.append({"column_span":cell["column_span"],
+                        "vertical_merge":cell["vertical_merge"],"tokens":tokens})
+                signature["rows"].append({"grid_before":row["grid_before"],
+                                          "grid_after":row["grid_after"],"cells":cells})
+            observed_grids.setdefault(grid["locator"]["part"],[]).append(signature)
+        for part,expected_grid in expected_grids.items():
+            assert observed_grids.get(part,[])==expected_grid, f"OOXML table cell/span/text mismatch: {part}"
+        assert len(grids)==expected["w:tbl"]
+        grid_review=[{"table_id":g["table_id"],"issues":g["issues"]} for g in grids if g["issues"]]
         from reuse_materialize import prepare_docx_document
         profile=download["materialization_profile"]
         rows,prepared=prepare_docx_document(out,cid,profile,config=cfg,
@@ -108,6 +167,8 @@ def check(item,cfg,download):
         assert not list(out.rglob("*.xml"))
         return {"source":item["name"],"source_bytes":size,"source_sha256":source_sha256,"counts":expected,
                 "prepared_logical_chunks":len(rows),"logical_chunk_token_max":prepared["quality"]["token_max"],
+                "table_grid_source_parity":True,"explicit_table_grids":len(grids)-len(grid_review),
+                "table_grids_requiring_review":grid_review,
                 "indexed_source_characters":prepared["indexed_source_characters"],"withheld_review_blocks":prepared["withheld_review_blocks"],
                 "logical_block_counts":block_counts,"exact_native_text_tokens":sum(map(len,expected_text.values())),
                 "asset_parts":post["asset_parts"],"unique_assets":post["unique_assets"],
