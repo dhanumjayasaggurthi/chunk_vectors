@@ -121,10 +121,19 @@ def main():
     cfg=json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
     reports=[]
     for item in config["sources"]:
-        report=check(item,cfg,config)
+        try:
+            report=check(item,cfg,config)
+            report["status"]="PASS_SOURCE_LOGICAL_EVIDENCE"
+        except requests.RequestException as exc:
+            report={"source":item["name"],"status":"FAILED_ACQUISITION",
+                    "error":type(exc).__name__+": "+str(exc)}
+        except Exception as exc:
+            report={"source":item["name"],"status":"FAILED_VALIDATION",
+                    "error":type(exc).__name__+": "+str(exc)}
         print(json.dumps(report),flush=True)
         reports.append(report)
     Path(sys.argv[3]).write_text(json.dumps(reports,indent=2),encoding="utf-8")
+    return 1 if any(not r["status"].startswith("PASS_") for r in reports) else 0
 
 if __name__=="__main__":
-    main()
+    raise SystemExit(main())

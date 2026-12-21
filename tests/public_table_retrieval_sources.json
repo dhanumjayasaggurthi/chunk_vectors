@@ -10,7 +10,8 @@
       "expected_pages": 145,
       "selected_pages": [
         111,
-        112
+        112,
+        113
       ],
       "source_sha256": null,
       "oracle": {
@@ -62,7 +63,12 @@
           }
         ],
         "column_index_basis": "zero-based; assessment column 0; screening 1, visit day 1 2, visit day 7 3, week 4 4, week 8 5, week 12 6, week 16 7, week 20 8, week 24 9, ET 10",
-        "annotation_basis": "Independent rendered public PDF physical page 111 visually reviewed 2026-12-21. Pin exact source checksum after acquisition. Selected rows only; not full table certification."
+        "annotation_basis": "Independent rendered public PDF physical page 111 visually reviewed 2026-12-21. Pin exact source checksum after acquisition. Selected rows only; not full table certification. Public text index independently identifies the same Table 1 title on physical pages 111–113, followed by notes beginning on page 114. Continuation gate requires all three table pages. Footnote association is not certified by this gate.",
+        "logical_table_pages": [
+          111,
+          112,
+          113
+        ]
       }
     },
     {

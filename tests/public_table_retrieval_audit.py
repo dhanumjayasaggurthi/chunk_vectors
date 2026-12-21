@@ -101,7 +101,7 @@ def audit(path, spec, profile_path, report):
             page=proc._analyse_page(pdf[number-1],number,plumb_page=source_page)
             if page.error:
                 raise AssertionError(f"Native page error {number}")
-            tables=page.staged_table_results or []
+            tables=getattr(page,"staged_table_results",None) or []
             if tables:
                 inject_table_text_into_elements(page.elements,tables,strict=True)
             for el in page.elements:
@@ -112,6 +112,10 @@ def audit(path, spec, profile_path, report):
                     bbox=[el.bbox.x0,el.bbox.y0,el.bbox.x1,el.bbox.y1]
                     grids.append({"page":number,"columns":data["max_columns"],
                                   "rows":data["row_count"],"grid_sha256":data["sha256"],
+                                  "bbox":bbox,
+                                  "source_cells":data["source_cells"],
+                                  "source_cell_bboxes":data["cell_bboxes"],
+                                  "page_dimensions":[page.width,page.height],
                                   "detected_region_coverage":audited_glyphs(source_page.chars,bbox,boxes)})
             pages.append(page)
             source_page.close()
@@ -165,6 +169,13 @@ def audit(path, spec, profile_path, report):
     if spec["oracle"] is not None:
         page=next(p for p in pages if p.page_number==spec["oracle"]["physical_page"])
         report["independent_mark_oracle"]=check_oracle(page,spec["oracle"])
+        expected_pages=spec["oracle"].get("logical_table_pages")
+        if expected_pages is not None:
+            candidates=[row for row in rows if json.loads(row[13]).get("table_storage_mode")=="whole_v1"
+                        and json.loads(row[13]).get("table_source_pages")==expected_pages]
+            report["independent_continuation_oracle"]={"expected_pages":expected_pages,"matching_tables":len(candidates)}
+            if len(candidates)!=1:
+                raise AssertionError("Expected exactly one intact logical table spanning independently identified continuation pages")
         report["scope"]="selected native cell/mark and projection regression only"
     else:
         report["scope"]="diagnostic only; no independent cell/mark oracle"
