@@ -1,224 +1,308 @@
-# chunk_vectors
+# Regulatory ingestion and vector processing
 
-Existing PDF ingestion/RAG plus an opt-in **distributed, resumable PostgreSQL
-embedding backfill**. Normal document ingestion remains the default when
-`--embed-existing` is not specified.
+One configuration-driven Python pipeline for PDF/DOCX ingestion and existing PostgreSQL text-column embeddings. Sources: PostgreSQL inventory of S3 paths, direct S3 listing, or NAS. Destination: PostgreSQL + pgvector. No external queue or mandatory translation.
 
-## Live embedding dashboard (Streamlit)
+**Start here:** this README is the deployment entry point. For resuming engineering work across sessions, read [current qualification status and handoff](docs/PROJECT_STATUS.md) first on the active PR branch; verify its recorded revision against live CI. [Architecture and retrieval contract](docs/ARCHITECTURE.md) is the team handoff. [Operations and recovery](docs/OPERATIONS.md) covers troubleshooting, retention, monitoring and qualification.
 
-A **read-only leadership and engineering UI** has three views:
+> Production use does not establish semantic accuracy or throughput qualification for every document class. Successful publication is a mechanical check, not scientific validation. See [production fidelity and release qualification](docs/PRODUCTION_QUALIFICATION.md) and [confirmed GCP project quotas](docs/GCP_QUOTAS.md) before changing extraction semantics or provider allocations.
 
-- **Executive overview:** actual distinct `doc_id` documents, fully embedded
-  documents (every chunk vector present), partially embedded/not-started
-  documents, unresolved notes, chunk coverage, and highest-backlog documents.
-- **Document explorer:** enter any indexed `doc_id` to inspect the document's
-  total/embedded/missing chunk counts, source `chunk_total` consistency,
-  individual chunk readiness and per-row processing notes.
-- **Engineering operations:** distributed job status, active worker claims,
-  failure reasons/history, recent in-browser throughput and RPM/TPM caps.
+## 1. Install and configure once
 
-Leadership coverage is computed from the **source table across all runs**,
-not from a single job's overlapping/pilot task ledger. The heavier document
-aggregation is cached for **10 minutes** and has a 60-second DB timeout.
-It reads metadata and vector NULL status, not `chunk_text` or vector values.
+Linux is required for the default adaptive guard and fd-safe disposal. Use Python 3.10+ (3.11 is a reasonable baseline); verify the exact interpreter and pinned renderer before deploying. Use your approved package index.
 
 ```bash
-# Background dashboard on port 8501:
-bash start_dashboard.sh
-tail -f dashboard.log
-
-# Alternatively, run interactively:
-./venv/bin/python -m streamlit run embedding_dashboard.py \
-  --server.address 127.0.0.1 --server.port 8501
-```
-
-For remote access, forward port 8501 securely over SSH; **do not expose
-Streamlit directly on an unauthenticated public interface**.
-This dashboard is read-only; it cannot pause/restart a running backfill.
-See [dashboard deployment and monitoring](docs/EMBEDDING_DASHBOARD.md).
-
-## Quick start: immbot approved embeddings
-
-Use `profiles/immbot_approved_1536.json` for
-`regulatory.palm_paw.doc_chunks_immbot_approved`:
-`chunk_id` (unique chunk key), `chunk_text`, `chunk_vector`
-(`vector(1536)`), and `embedding_processing_note`.
-
-**Confirmed source snapshot and pilot results (November 2026):**
-
-| Measurement | Observed |
-| --- | ---: |
-| Total source rows | 1,094,208 |
-| NULL vectors before pilot | 770,268 |
-| Existing populated vectors before pilot | 323,940 |
-| Unique, valid `chunk_id` index | Yes |
-| Approx. input tokens/chunk (8,012-row sample) | 990 average; 2,571 p95 |
-| Gateway-reported embedding token limit | 1,000,000 TPM |
-| Confirmed RPM allocation | **Unknown** |
-| Pilot request caps | **30 RPM / 750,000 TPM** (conservative, not guaranteed entitlement) |
-| Pilot settings | 4 workers, 128 texts, 24,000 tokens/batch |
-| Pilot `--max-files 1000` result | **991 SUCCESS / 9 FAILED** |
-| Pilot measurement window | **112.4 s; 529.2 successful rows/min** |
-| Pilot failures | 9 `INPUT_TOO_LONG`; text exceeded model per-input token limit |
-
-At the same throughput, the remaining ~769k NULL vectors would require
-roughly **24 hours** before allowing for variability. This is an *extrapolation
-from a short pilot*, not a completion SLA. The 1M-TPM header does not prove
-any particular RPM quota; request-rate tuning still needs measurement.
-
-### Linux
-
-From the checked-out repository directory with an existing `config.ini`:
-
-```bash
+git fetch origin
+git merge --ff-only origin/feat/regulatory-production-hardening
+python --version
 python -m pip install -r requirements.txt
-
-# No vector writes; validate mapping and count eligible rows:
-EMBED_MODE=dry-run ./start_embed.sh
-
-# Safety default: <=1,000-row pilot only (uses the same pilot job if rerun):
-./start_embed.sh
-tail -f embedlogs.log
-
-# Full backfill is deliberate; no --max-files cap:
-EMBED_MODE=full EMBED_CONFIRM_FULL=YES ./start_embed.sh
+python -m pip check
+python -c 'import fitz; print(fitz.VersionBind)'
 ```
 
-The launcher uses its own directory by default (no hardcoded production host
-path). It starts in the background, writes `embed.pid`/`embedlogs.log`, and
-prevents a duplicate process **on the same host**. PostgreSQL leases coordinate
-workers across different hosts.
+New installation only: copy config.production.ini.example to config.ini; chmod 600 config.ini. For an existing deployment, merge missing settings, preserve credentials and active profile paths. The launcher auto-selects .venv/bin/python or venv/bin/python; set PY explicitly if needed. Do not commit credentials, config.ini, receipts, or regulatory source material. Have the DBA install pgvector, provision the destination schema and grant only required access. Source connection is read-only; destination needs approved DDL/write permissions. Use an isolated destination for qualification; incompatible existing tables are not automatically migrated.
 
-### Windows (PowerShell)
+| File | Responsibility |
+|---|---|
+| config.ini | Source/destination connections, S3, credentials, model endpoints, paths, authorizations, stage switches |
+| DEPLOYMENT.policy (YAML) | Native extraction, chunking, metadata rules, embedding policy, OCR limits |
+| DEPLOYMENT.batch_profile (JSON) | Capture workers, resource guard, timeout, pool recycling, disk floor |
+| RETENTION.visual_profile (JSON) | Render DPI, selection, raster/vector/figure evidence |
+| DEPLOYMENT.visual_llm_profile (JSON) | Vision model, revision, prompt, response contract |
+| DEPLOYMENT.visual_llm_execution (JSON) | Vision workers, RPM/TPM, retries and bounds |
+| DEPLOYMENT.docx_profile (JSON) | DOCX evidence limits |
 
-```powershell
-python -m pip install -r requirements.txt
-.\start_embed.ps1 -Mode dry-run
-.\start_embed.ps1 -Mode pilot -Workers 4
-.\start_embed.ps1 -Mode full -ConfirmFull -Workers 4
+Use the production example profiles or your already configured pilot profiles; do not mix incompatible semantic profiles against an existing publication. Model/deployment must match config.ini and the vision JSON; renderer must match installed PyMuPDF (currently pinned 1.28.2).
+
+### PostgreSQL inventory
+
+```ini
+[PATHS]
+source_type = postgres
+
+[POSTGRES_SOURCE]
+schema = YOUR_SOURCE_SCHEMA
+table = YOUR_INVENTORY_TABLE
+path_column = YOUR_S3_PATH_COLUMN
+filename_column =
+row_id_column =
+path_mode = bucket_key
+fetch_size = 1000
 ```
 
-### Configuration
+| Stored path | path_mode | filename_column |
+|---|---|---|
+| /example-bucket/landing/a.pdf | bucket_key | optional |
+| example-bucket/landing/a.pdf | bucket_key | optional |
+| s3://example-bucket/landing/a.pdf | uri | optional |
+| s3://example-bucket/landing (prefix) | prefix | required |
 
-**The profile is the canonical source for embedding settings.** The immbot
-profile currently contains `rpm=30`, `tpm=900000`, `batch_size=128`,
-`batch_tokens=48000`, `max_attempts=5`, `timeout_seconds=90`, and
-`lease_seconds=300`. `start_embed.sh` uses 4 workers by default and honors
-optional environment overrides:
+A full path determines format; a missing, extensionless or mismatched filename falls back to the object basename. row_id_column is optional upstream record identity, not a new required column. Canonical URI determines document ID. Empty/unsupported records are accounted, not downloaded. Source table needs no SQL view or mutation. Optional host/port/database/user/password in POSTGRES_SOURCE override destination connection values; otherwise inherited. Full object modes derive bucket/key per row; [S3] bucket/prefix may be blank. Use approved AWS profile, explicit credentials, or IAM/environment credentials; do not embed secrets in profiles. For direct listing, source_type=s3 with bucket/prefix; for NAS, source_type=nas with docs_root/source_root. Leave DEPLOYMENT.inventory blank for remote intake.
 
-| Linux environment | Profile/behavior |
-| --- | --- |
-| `EMBED_PROFILE` | Full path to another profile |
-| `EMBED_WORKERS` | Worker threads; default `4` |
-| `EMBED_MODE` | `dry-run`, `pilot` (default), `full` |
-| `EMBED_MAX_FILES` | Pilot task cap; default `1000` |
-| `EMBED_CONFIRM_FULL` | Must be `YES` with `EMBED_MODE=full` |
-| `EMBED_RPM`, `EMBED_TPM` | Override `embedding.rpm`, `embedding.tpm` |
-| `EMBED_BATCH_SIZE`, `EMBED_BATCH_TOKENS` | Override batch limits |
-| `EMBED_MAX_ATTEMPTS` | Override API retries |
-| `EMBED_TIMEOUT_SECONDS`, `EMBED_LEASE_SECONDS` | Override timeout/lease |
-| `EMBED_RETRY_FAILED=1` | Requeue failed tasks (only after resolving failures) |
-| `EMBED_RESCAN=1` | Rediscover additional/missing source vectors |
+### Common workload switches
 
-Example **only after checking live quota and coordinating workers**:
+Merge into existing INI sections (do not replace sections or duplicate keys).
+
+```ini
+[PIPELINE]
+text_contract = multilingual_v1
+enable_translation = false
+enable_embeddings = false
+table_summaries_enabled = false
+
+[DEPLOYMENT]
+authorized_ocr = true
+authorized_visual_llm = true
+authorized_translation = true
+authorized_embedding = true
+translation_english_proof =
+translation_language_routing = provider
+native_table_prepass = false
+native_open_grid_body = false
+overlap_enrichment = true
+overlap_embeddings = false
+embedding_max_chunks = 0
+retain_capture_evidence = false
+retain_failed_evidence = true
+shard_count = 1
+shard_index = 0
+
+[ENRICHMENT]
+enabled = false
+metadata = false
+table_summaries = false
+```
+
+Authorizations are approvals, not execution switches; set true only for approved services. Configure GCP OCR/translation and Azure vision/embedding endpoints and credentials, embedding dimensions and quota. Set RETENTION.authorized_page_derivatives and authorized_receipt_storage true only if storage permitted; authorized_docx_derivatives true if DOCX required and approved. Create distinct writable evidence, receipts and download directories matching configured absolute paths. Do not keep successful captures during bulk ingestion unless required by policy. Disk reserves and spool limits are separate.
+
+### Table, chart and metadata settings
+
+In the active deployment policy YAML, merge:
+
+```yaml
+extraction:
+  enabled: true
+  worker_backend: processes
+  visual_processing: preserve_defer
+  empty_table_policy: preserve_defer
+  capture_rich_text: true
+  capture_table_structure: true
+  ocr_enabled: false
+  chart_descriptions_enabled: false
+  table_summaries_enabled: false
+
+chunking:
+  strategy: toc_then_semantic
+  boundary_mode: semantic_v2
+  table_row_mode: rows
+  table_summary_mode: extractive
+  table_continuation: conservative
+  min_tokens: 120
+  max_tokens: 800
+  overlap_tokens: 80
+  preserve_headers: true
+
+metadata:
+  inherit_document_fields: true
+
+embedding:
+  enabled: false
+  reuse_existing: true
+```
+
+The three false extraction AI flags are mandatory for retained native evidence; deferred OCR/vision are controlled by authorization flags, not these legacy switches. table_summary_mode: none (no summaries), structural (structure metadata), extractive (source-grounded separate searchable summary chunks in multilingual_v1 plus metadata). Chart/image descriptions are selected-page qualitative visual_model chunks; there is no independent chart-only on/off switch or exact chart-digitization guarantee. Disabling vision blocks documents requiring it. Optional LLM table narrative enrichment is separate and bounded; enable ENRICHMENT.enabled/table_summaries and explicitly run python production.py enrich --doc-id DOC_ID --apply for one document. Not automatic bulk enrichment; review candidates remain metadata.
+
+Define document/chunk metadata in the YAML, not Python. Example to merge into metadata.document:
+
+```yaml
+sponsor_name:
+  method: label
+  label: Sponsor
+  type: string
+  enabled: true
+  required: false
+  first_pages: 25
+  match_policy: unique
+```
+
+Missing/conflicting optional values are not invented; use metadata_evidence for page/offset when available. New fields live in JSONB without schema migration. The fixed named projections in multilingual_v1 are listed in the architecture guide.
+
+## 2. Start the pipeline
 
 ```bash
-EMBED_MODE=full EMBED_CONFIRM_FULL=YES EMBED_WORKERS=8 \
-EMBED_RPM=30 EMBED_TPM=900000 EMBED_BATCH_TOKENS=48000 ./start_embed.sh
+python source_check.py --sample 1000 --head 3
+python production.py plan
+python production.py preflight --before-init
+python production.py init --apply
+python production.py preflight
 ```
 
-Do **not** change deployment RPM/TPM on a live shared quota ledger: the engine
-persists them in PostgreSQL and rejects inconsistent process settings.
-Coordinate configuration changes when workers are stopped.
+source_check is for PostgreSQL inventory: bounded read-only validation and HEAD checks, no downloads or destination writes. Increase sample if valid records are sparse. Remote preflight does not exercise every S3 object or provider. Stop if validation fails. The launcher repeats init and run preflight.
 
-### Logs and progress
+| Command | Workload |
+|---|---|
+| bash start.sh --ingest | Download, capture, deferred OCR/vision, chunk, metadata, publish |
+| bash start.sh --status | Managed ingestion process status (not DB coverage) |
+| bash start.sh --stop | Request cooperative stop; drain admitted work, no automatic force |
+| bash start.sh --restart | Gracefully stop, then start/resume in the foreground |
+| bash start.sh --force-stop | Explicit emergency termination of verified ingestion session only |
+| bash start.sh --translate | Finite English-target backfill of published pending documents |
+| bash start.sh --translate --retry-failed | Include failed translation jobs |
+| bash start.sh --embed | Continuous current-profile embedding watcher (15 s default) |
+| bash start.sh --embed --once | Finite embedding run |
+| bash start.sh --translate --embed | Translation followed by finite embeddings if translation succeeds |
 
-Linux `start_embed.sh` detaches the process with `nohup`. Check it
-using `ps -fp "$(cat embed.pid)"`; watch output with
-`tail -f embedlogs.log`. The centralized logger also writes
-`logs/epod_pipeline.log`. New process starts print an
-`embedding_started` record containing `job_key`, then one
-`embedding_progress` record every **60 seconds** and a final summary.
-These log enhancements do not affect an already-running worker; consult
-the PostgreSQL `embedding_runtime.runs` (created_at) and
-`embedding_runtime.tasks` (updated_at) tables immediately.
+Same config for all commands; no translation proof file needed. Start native ingestion now, then run embeddings concurrently if multilingual search is required. For English-only retrieval, translate intended documents before embeddings to avoid re-embedding changed text; repeat finite translation for later publications. Translation preserves native_text/IDs; changed chunk_text clears vector and note. Provider failure leaves prior publication intact. Query embedding model/dimensions must match indexed vectors.
 
-### Updated full-backfill tuning (after the original pilots)
+```bash
+nohup bash start.sh --ingest > ingestion.log 2>&1 < /dev/null &
+tail -f ingestion.log
+python production.py status
+```
 
-The original pilot used 4 workers, 30 RPM / 750,000 TPM and 24k-token
-batches. Subsequent Linux tuning used **8 workers**, **48,000 tokens/batch**,
-and a manually raised shared DB quota of **900,000 TPM**. The observed
-10-minute successful rate was **677.9 rows/min**, with `multiplier=1`
-and no gateway cooldown at that snapshot.
+For the managed multilingual streaming launcher, stop/resume with `bash start.sh --stop` and `bash start.sh --ingest` (or `--restart`). The default graceful wait is 1,800 seconds; `INGEST_STOP_TIMEOUT_SECONDS=0 bash start.sh --stop` requests stop without waiting. Timeout never escalates automatically. A deliberate partial run reports exit 75 if no other error occurred. An older already-running launcher has no managed state and must exit before using these controls. See [operations](docs/OPERATIONS.md) for restart, disk and receipt diagnostics, demo queries and qualification. The original S3 objects are never removed by temporary cleanup. Do not delete active evidence or database tables to restart.
 
-The immbot profile now persists `embedding.tpm=900000` and
-`embedding.batch_tokens=48000` to match the approved running quota.
-**These settings are caps, not verified sustained provider allowances.**
-The Linux launcher still defaults to four workers for safe pilots. Use
-`EMBED_WORKERS=8` explicitly for the full-backfill configuration.
-All workers using this Azure deployment and coordination database must
-agree with the shared `embedding_runtime.quota` values. For existing
-jobs, safely stop the process before restarting with new settings; the
-same job key resumes committed work.
+## 3. Existing structured-table embeddings (no document processing)
 
-### Failures, recovery and progress
-
-A bad row does not stop healthy rows. Failure reasons are stored in
-`embedding_runtime.tasks`, with historical failure events in
-`embedding_runtime.failure_events`; a concise note is also written to the
-configured source note column. The completed pilot's nine oversized rows
-remain NULL and should be **split upstream**, not retried unchanged or
-silently truncated. Successful vectors are preserved when
-`reuse_existing=true`. Fatal Azure authentication errors or database outages
-stop the run rather than mislabel all rows as bad.
+The supported generic runtime accepts one text/varchar input column and one vector destination column per profile, with a unique non-null single-column row ID. Tables can differ within the configured PostgreSQL database. It does not yet implement profile-native multiple input columns or joins. Use separate profiles and destination vector columns for different combinations. A DBA-approved generated text column is an optional workaround, not a requirement for standard ingestion. For example, with text source columns:
 
 ```sql
-SELECT status, count(*) FROM embedding_runtime.tasks
-GROUP BY status ORDER BY status;
-
-SELECT row_id, error_code, error_message, processing_comment
-FROM embedding_runtime.tasks WHERE status='FAILED'
-ORDER BY updated_at DESC LIMIT 50;
+ALTER TABLE clinical.clinical_studies
+ADD COLUMN embedding_text text GENERATED ALWAYS AS (
+  'Study Title: ' || COALESCE(study_title, '') ||
+  E'\nIndication: ' || COALESCE(indication, '') ||
+  E'\nDescription: ' || COALESCE(study_description, '')
+) STORED;
 ```
 
-For the exact commands, rate-limit probe, operational checks and rollout
-limitations, see **[docs/FAST_EMBEDDINGS.md](docs/FAST_EMBEDDINGS.md)**.
+Ensure the vector column exists with the agreed dimension and unique indexed ID. Do not alter upstream tables without owner approval. Example profiles/clinical_studies_embedding.json (use actual quotas/model/dimensions):
 
-## Legacy PDF ingestion (unchanged)
+```json
+{
+  "name": "clinical_studies_embedding",
+  "version": 1,
+  "existing_chunks": {
+    "schema": "clinical",
+    "table": "clinical_studies",
+    "id_column": "study_id",
+    "text_column": "embedding_text",
+    "vector_column": "study_vector"
+  },
+  "embedding": {
+    "enabled": true,
+    "reuse_existing": true,
+    "dimensions": 1536,
+    "batch_size": 128,
+    "batch_tokens": 24000,
+    "rpm": 30,
+    "tpm": 750000,
+    "max_attempts": 5,
+    "timeout_seconds": 90,
+    "lease_seconds": 300
+  }
+}
+```
 
 ```bash
-python main.py --doc-workers 4 --workers 4
-python main.py --no-embed --max-files 100
+python main.py --embed-existing --profile profiles/clinical_studies_embedding.json --doc-workers 4 --dry-run
+python main.py --embed-existing --profile profiles/clinical_studies_embedding.json --doc-workers 4 --max-files 1000
+python main.py --embed-existing --profile profiles/clinical_studies_embedding.json --doc-workers 4
 ```
 
-## Optional processing profiles
+Last command is uncapped. Run only with approved credentials and quotas; legacy main.py entry point is separate from production.py's authorization checks. Optional --retry-embed-failures and --rescan-embeddings after investigating failure or new input. reuse_existing skips non-null vectors; source updates require an explicit invalidation/re-embedding policy and rescan. Do not mix models in one vector column. Avoid concurrent jobs writing the same vector column. The proposed direct input_columns composition with stale-vector detection is future work, not implemented.
+
+## 4. Scale and quality
+
+S3 GET threads, capture processes, finishing threads and independent vector workers are bounded. A 600k inventory is streamed, not stored in an in-memory queue. Keep capture and finish concurrency constrained by disk, memory, DB connections and provider quotas; a 4,000-page PDF is not equivalent to a small PDF. Multi-host static shards require shared semantic config, separate local storage, distinct shard_index (0..shard_count-1), and budgeted provider/DB quotas. Each host scans the inventory; sharding is not dynamic load balancing. Confirm real successful pages/minute and output fidelity on representative samples before promising capacity. See [architecture](docs/ARCHITECTURE.md) for the exact final schema and limitations.
+
+
+## Metadata-only extensions and historical backfill
+
+Do not modify the active ingestion policy just to add retrieval metadata: changing that policy changes its fingerprint. Use the independent, additive JSON rule profile `profiles/metadata_identifiers.example.json` and `metadata_refresh.py` for already-published `multilingual_v1` documents, including documents published by later ingestion runs.
 
 ```bash
-python main.py --profile profiles/regulatory.json --max-files 100 --doc-workers 4
-python main.py --profile profiles/regulatory.json --set chunking.max_tokens=600 --file /path/file.pdf
-python main.py --profile profiles/extracted_content.json --rechunk-extracted --max-files 100
+cp profiles/metadata_identifiers.example.json profiles/metadata_identifiers.json
+python -m unittest discover -s tests -p test_metadata_refresh.py -v
+
+# Preview an approved completed document (values may be sensitive).
+python metadata_refresh.py --profile profiles/metadata_identifiers.json --doc-id DOC_ID --show-values
+
+# Apply to one verified document; then qualify a small batch.
+python metadata_refresh.py --profile profiles/metadata_identifiers.json --doc-id DOC_ID --apply
+python metadata_refresh.py --profile profiles/metadata_identifiers.json --all-docs --max-docs 10 --apply
+
+# All remaining eligible publications; no document-count cap.
+python metadata_refresh.py --profile profiles/metadata_identifiers.json --all-docs --max-docs 0 --apply
 ```
 
-Profiled output remains separate from legacy RAG storage. For full details see
-[docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+Uses the existing config.ini, PostgreSQL page and chunk tables and publication/profile checks. No SQL DDL, new tables, S3 downloads, PDF rendering, OCR/vision calls, translation calls or embedding writes. The command is preview-only unless --apply is supplied. It uses document transactions, keyset pagination and existing advisory locks; a busy document is reported for later retry. Rerun the same command to process unfinished/new publications or changed rules; already completed matching profile/source markers are skipped. --force recomputes even matching markers. --after-doc-id can explicitly advance past a problematic document; rerun from the beginning to revisit it. Results are per-document JSON lines and a summary; FAILED/BUSY produce a nonzero exit. A systemic database error stops safely; committed document updates remain.
 
-### HAQ 3072-dimensional questions
+Rule sections: document and chunk; method regex or label; match_policy all (array of distinct values), unique (scalar only if one distinct capture tuple), first (first in scan order: native PDF pages before eligible OCR chunks). Omit first_pages for all persisted native PDF pages and eligible OCR chunks; DOCX uses published native logical chunks, so page-limited document rules do not apply to DOCX. Use groups for named paired regex captures, e.g. {"type":1,"number":2}; all preserves complete application pairs. Rules collect mentions, not verified primary identity or inferred study associations. One evidence occurrence per distinct value is retained, with page/offset or logical chunk locator and OCR provenance. Derived visual-model/table-summary chunks and translations are not extraction sources. OCR is unverified transcription; matches split across chunks/pages or not covered by configured patterns can be missed. No source reconstruction or new AI semantic extraction is performed.
 
-For `question_embedding vector(3072)`, use
-`profiles/haq_question_3072.json` with an approved
-`text-embedding-3-large` Azure deployment. Set that deployment's verified
-RPM and TPM in the profile or with CLI overrides, and validate the table ID,
-vector dimension and optional note column before running.
+Default distinct-value limit is 256 per rule; max_metadata_bytes defaults to 65536 per document result and individual chunk result. Exceeding a limit fails the document transaction, never silently truncates. Qualify profiles and DB write load on a small batch. Results are duplicated per chunk according to the existing data contract; avoid excessively broad rules.
 
-## Validation and deployment status
+Output namespaces (example profile name regulatory_identifiers):
+- document_metadata.metadata_extensions.regulatory_identifiers: document-level values
+- chunk_metadata.metadata_extensions.regulatory_identifiers: local values and evidence
+- metadata_evidence.metadata_extensions.regulatory_identifiers: document evidence, independent rule fingerprint and source publication marker
+
+Existing scalar generated columns, profile_hash, ingestion checkpoint, native_text, chunk_text and chunk_vector remain unchanged. For fields with multiple source values use match_policy=all in this existing extension path; retain paired identifiers together and evidence per distinct value. Never overload scalar columns with comma-separated lists or JSON arrays. The retrieval team can use JSONB predicates on the existing fields without a physical schema change. Profile names are namespaces; distinct names coexist and updating the same name replaces only that namespace. New fields are JSONB keys, not physical columns. If required, project them in SELECT queries; physical columns and indexes are separate DBA decisions. No automatic changes to embeddings or primary metadata fields. The backfill is a separate workload, not an inline ingestion hook.
+
+```sql
+SELECT DISTINCT doc_id, document_metadata #> '{metadata_extensions,regulatory_identifiers,protocol_numbers}' AS protocol_numbers
+FROM regulatory.regulatory_chunks
+WHERE document_metadata #> '{metadata_extensions,regulatory_identifiers,protocol_numbers}' ? 'ABC-2026-002';
+```
+
+Replace schema/table/identifier with your configured values. New documents should be refreshed after publication using the same command. Start with preview and a small applied batch; live PostgreSQL execution has not yet been qualified for this extension. Regression tests use synthetic pages and mocked DB boundaries.
+
+
+## Automatic Linux capacity sizing and recovery
+
+Multilingual production `run`, `init`, `plan` and `preflight` now automatically derive the native CPU process budget from visible physical core topology, CPU affinity, cgroup CPU quota and effective memory capacity. No existing profile or table changes are required. The old batch worker number and fixed GiB guard thresholds are replaced by the automatic budget in memory only; explicit manual operation is available.
+
+```ini
+[DEPLOYMENT]
+auto_tune = true
+auto_worker_cap = 32
+```
+
+Both settings are optional defaults. Use `auto_tune = false` to restore the previous fixed operational settings. The native process budget is capped at 32 by default and can be lowered; the bootstrap memory allowance is 2 GiB per slot with a 15% reserve (minimum 1 GiB). The existing overlap reader reservations reduce actual native capture slots. Start at one capture admission and increase gradually when CPU and memory recover. Memory stop/resume thresholds derive from effective memory capacity (15% and 25%, with minimum reserve/hysteresis). A very large document can exceed the bootstrap estimate; resource admission is not a hard memory allocator.
+
+Existing network, finishing, materialization, provider and DB connection settings remain ceilings, not automatically increased authorization. The planner lowers download/finishing/materialization ceilings for smaller hosts. It leaves OCR/vision reader and provider execution settings unchanged. Logical CPUs sharing a physical core do not each get a full capture slot when topology is available. Cgroup v1/v2 visible CPU and memory limits are considered; v2 additionally samples quota-relative CPU utilization. Hidden ancestor limits and guest-reported topology can limit detection. In manual mode the existing guard is used.
 
 ```bash
-python -m pip install -r requirements.txt
-python -m compileall -q .
-python -m unittest discover -s tests -p "test_*.py" -v
+python production.py plan
+python production.py preflight
+python -m unittest discover -s tests -p test_adaptive_resources.py -v
+nohup bash start.sh --ingest >> ingestion.log 2>&1 < /dev/null &
+bash start.sh --status
+tail -f ingestion.log
 ```
 
-The 1,000-row pilot demonstrated per-row isolation, but does not replace
-extended load, mixed-model compatibility, quota, WAL, PostgreSQL
-lock-contention, recovery and retrieval-quality checks. The changes remain
-on draft PR #3 until rollout gates are satisfied. Do not commit `config.ini`.
+Inspect `resource_plan` in plan/preflight and `adaptive admission` / `guard_metrics` in ingestion logs for effective cores, memory headroom, thresholds and actual admission limit. The supervisor restarts explicitly classified transient failures (exit 76), including source admission timeout and selected source/SQLSTATE errors, up to five retries by default with 60, 120, 240, 480, 900 second delays. It keeps the existing lock, refuses restart if previous children remain, and resumes existing checkpoints. Override via `INGEST_RESTART_MAX_ATTEMPTS`, `INGEST_RESTART_INITIAL_SECONDS`, `INGEST_RESTART_MAX_SECONDS` (zero attempts disables). Generic exit 1, configuration errors, terminal OCR asset failures and intentional stop (75) are not automatically retried. Stop during backoff cancels the next attempt. Retries are bounded; permanent pressure still requires operator action. This is process-level recovery, not automatic host reboot or dynamic cross-server shard takeover.
+
+No changes to semantic profiles, persisted fingerprints, database tables, source content, rendering DPI or quality gates. The 2 GiB bootstrap estimate and worker scaling require real large-document load qualification; they do not guarantee optimal throughput or eliminate OOM risk.
+
+### Native interactive form qualification
+
+Candidate option: `[DEPLOYMENT] capture_form_widgets = true` (default false). Preserves existing native element and retrieval schema; no DDL. Qualify source states and retrieval first: the option changes native capture identity and can require controlled recapture/republication. Not a flattened/scanned checkbox recognizer. See [production qualification](docs/PRODUCTION_QUALIFICATION.md) for limitations and real-source benchmark results.

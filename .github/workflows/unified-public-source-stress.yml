@@ -1,0 +1,65 @@
+name: Unified public regulatory source-mode stress
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/unified-source-ingestion]
+    paths:
+      - '.github/workflows/unified-public-source-stress.yml'
+      - 'tests/unified_public_source_stress.py'
+jobs:
+  three-source-stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: embedding_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d embedding_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: test
+      PGDATABASE: embedding_test
+      INGESTION_REUSE_TEST_DB: "1"
+      AWS_EC2_METADATA_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install "psycopg2-binary>=2.9,<3" "tiktoken>=0.7,<1" "PyYAML>=6,<7" "PyMuPDF>=1.24,<2" "pdfplumber>=0.11,<1" "pillow>=10,<13" "requests>=2.32,<3" "boto3>=1.34,<2" "moto[server]>=5,<6"
+      - name: Disposable CI database configuration
+        run: |
+          cat > config.ini <<'EOF'
+          [POSTGRES]
+          host=localhost
+          port=5432
+          database=embedding_test
+          user=postgres
+          password=test
+          schema=intake_ci
+          folder=ci
+          [GCP]
+          gcp_key_path=not-used.json
+          EOF
+          psql -c 'CREATE EXTENSION IF NOT EXISTS vector; CREATE SCHEMA IF NOT EXISTS intake_ci;'
+      - name: Compile integration harness
+        run: python -m py_compile tests/unified_public_source_stress.py streaming_ingestion.py source_intake.py source_spool.py s3_crawler.py
+      - name: 50 actual regulatory PDFs and DOCX through all three source modes
+        run: python -u tests/unified_public_source_stress.py --workers 4 --download-workers 3 --inventory-rows 100000 --report unified_public_stress.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unified-public-stress
+          path: unified_public_stress.json
+          if-no-files-found: warn

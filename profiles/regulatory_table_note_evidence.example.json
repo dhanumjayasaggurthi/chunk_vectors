@@ -1,0 +1,19 @@
+{
+  "caption_pattern": "(?im)^[ \\t]*table[ \\t]+(?P<table_id>[A-Za-z0-9.-]+)[ \\t]*:?[ \\t\\r\\n]+(?P<title>[^\\r\\n]+?)[ \\t]*$",
+  "continued_pattern": "(?i)\\bcont(?:inued)?\\.?\\b",
+  "notes_start_pattern": "(?i)^\\s*notes\\s*:",
+  "marker_pattern": "[a-z](?:\\s*,\\s*[a-z])*",
+  "max_following_pages": 8,
+  "caption_top_fraction": 0.35,
+  "cell_tolerance_pt": 0.75,
+  "max_evidence_bytes": 1048576,
+  "definition_marker_pattern": "[a-z]",
+  "marker_separator_pattern": "\\s*,\\s*",
+  "definition_marker_max_size_ratio": 0.8,
+  "definition_min_indent_pt": 3,
+  "definition_indent_tolerance_pt": 0.75,
+  "definition_max_gap_pt": 6,
+  "footer_top_fraction": 0.87,
+  "footer_number_pattern": "(?m)^\\s*\\d+(?=\\s*/\\s*\\S)",
+  "max_definitions": 128
+}

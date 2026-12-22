@@ -1,0 +1,76 @@
+{
+  "scope": "full original parallel sharded native page + strict structured table injection; not source-glyph, continuation, DB, semantic or throughput qualification",
+  "source_sha256": "6e13a22fe710f9b906e3f059fc2edb08016a3690fea0602e2ce8db14a0f88dec",
+  "physical_pages": 8732,
+  "attempted_pages": 8732,
+  "errors": 0,
+  "shards": [
+    {
+      "start": 1,
+      "end": 1455,
+      "attempted": 1455,
+      "errors": [],
+      "structured_table_fragments": 4585,
+      "source_rows": 39308,
+      "style_pages": 1455,
+      "table_pages": 1455,
+      "image_pages": 1455
+    },
+    {
+      "start": 1456,
+      "end": 2910,
+      "attempted": 1455,
+      "errors": [],
+      "structured_table_fragments": 4645,
+      "source_rows": 38853,
+      "style_pages": 1455,
+      "table_pages": 1455,
+      "image_pages": 1455
+    },
+    {
+      "start": 2911,
+      "end": 4366,
+      "attempted": 1456,
+      "errors": [],
+      "structured_table_fragments": 4403,
+      "source_rows": 39071,
+      "style_pages": 1456,
+      "table_pages": 1456,
+      "image_pages": 1456
+    },
+    {
+      "start": 4367,
+      "end": 5821,
+      "attempted": 1455,
+      "errors": [],
+      "structured_table_fragments": 4292,
+      "source_rows": 39119,
+      "style_pages": 1455,
+      "table_pages": 1455,
+      "image_pages": 1455
+    },
+    {
+      "start": 5822,
+      "end": 7276,
+      "attempted": 1455,
+      "errors": [],
+      "structured_table_fragments": 4244,
+      "source_rows": 39068,
+      "style_pages": 1455,
+      "table_pages": 1455,
+      "image_pages": 1455
+    },
+    {
+      "start": 7277,
+      "end": 8732,
+      "attempted": 1456,
+      "errors": [],
+      "structured_table_fragments": 3823,
+      "source_rows": 40036,
+      "style_pages": 1456,
+      "table_pages": 1456,
+      "image_pages": 1456
+    }
+  ],
+  "elapsed_seconds": 242.63
+}

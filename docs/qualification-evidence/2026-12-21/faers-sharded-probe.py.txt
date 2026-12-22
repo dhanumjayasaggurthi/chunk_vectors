@@ -1,0 +1,48 @@
+"""Local parallel native diagnostic, not production throughput or semantic qualification."""
+import hashlib,json,os,sys,time
+from concurrent.futures import ProcessPoolExecutor,as_completed
+from pathlib import Path
+SOURCE=Path('../source-acquisition/fda-faers.pdf').resolve()
+SHA='6e13a22fe710f9b906e3f059fc2edb08016a3690fea0602e2ce8db14a0f88dec'
+N=8732
+def shard(bounds):
+ from pdf_processor import PDFProcessor
+ from table_extractor import inject_table_text_into_elements
+ from table_continuity import _candidate
+ begin,end=bounds
+ processor=PDFProcessor(str(SOURCE),SHA[:24],SOURCE.name,strict=True,capture_rich_text=True,capture_table_structure=True,preserve_uninterpreted_visuals=True,empty_table_policy="preserve_defer")
+ seen=[]; errors=[]; fragments=rows=style=table=image=0
+ start=time.monotonic()
+ for window in processor.iter_page_batches(batch_pages=16,completed_pages=set(range(1,N+1))-set(range(begin,end+1))):
+  for page in window.pages:
+   seen.append(page.page_number)
+   if page.error:
+    errors.append({'page':page.page_number,'error':str(page.error)[:200]});continue
+   try:
+    if page.has_tables: inject_table_text_into_elements(page.elements,page.staged_table_results,strict=True)
+    grids=[el.source_table for el in page.elements if getattr(el,'source_table',None)]
+    fragments+=len(grids); rows+=sum(len(g['source_cells']) for g in grids)
+    style+=int(any(getattr(el,'runs',[]) for el in page.elements))
+    table+=int(page.has_tables); image+=int(page.has_images)
+   except Exception as exc: errors.append({'page':page.page_number,'error':str(exc)[:200]})
+   if len(seen)%200==0: print(json.dumps({'shard':bounds,'attempted':len(seen),'errors':len(errors),'elapsed':round(time.monotonic()-start,2)}),flush=True)
+ if seen!=list(range(begin,end+1)):raise AssertionError('Incorrect physical page coverage')
+ return {'start':begin,'end':end,'attempted':len(seen),'errors':errors,'structured_table_fragments':fragments,'source_rows':rows,'style_pages':style,'table_pages':table,'image_pages':image}
+if __name__=='__main__':
+ import pymupdf
+ from multiprocessing import get_context
+ with SOURCE.open('rb') as f: assert hashlib.file_digest(f,'sha256').hexdigest()==SHA
+ with pymupdf.open(SOURCE) as pdf: assert len(pdf)==N
+ n=6; bounds=[(i*N//n+1,(i+1)*N//n) for i in range(n)]; start=time.monotonic()
+ out=[]
+ with ProcessPoolExecutor(max_workers=n,mp_context=get_context('spawn')) as pool:
+  for fut in as_completed([pool.submit(shard,b) for b in bounds]):
+   result=fut.result();out.append(result);print(json.dumps({'shard_completed':result}),flush=True)
+ out.sort(key=lambda x:x['start'])
+ assert [(x['start'],x['end']) for x in out]==bounds
+ assert sum(x['attempted'] for x in out)==N
+ with SOURCE.open('rb') as f: assert hashlib.file_digest(f,'sha256').hexdigest()==SHA
+ report={'scope':'full original parallel sharded native page + strict structured table injection; not source-glyph, continuation, DB, semantic or throughput qualification','source_sha256':SHA,'physical_pages':N,'attempted_pages':sum(x['attempted'] for x in out),'errors':sum(len(x['errors']) for x in out),'shards':out,'elapsed_seconds':round(time.monotonic()-start,2)}
+ Path('reports/faers-full-sharded.json').write_text(json.dumps(report,indent=2))
+ print(json.dumps(report),flush=True)
+ sys.exit(bool(report['errors']))

@@ -1,0 +1,96 @@
+{
+  "results": [
+    {
+      "source": "fda_medwatch_3500a",
+      "url": "https://www.fda.gov/media/69876/download",
+      "source_sha256": "d9f3e6b6b9fcd5c8d38fda4989c50e73ce77e15ef657476a5e04a968dc2bd382",
+      "source_acquisition": "local_checksum_verified",
+      "mock_proof_filesystem_disposal": null,
+      "source_pages": 9,
+      "tested_pages": 9,
+      "first": 1,
+      "last": 9,
+      "strict_native_validation": {
+        "pages": 9,
+        "successful": 9,
+        "structured_tables": 8,
+        "form_widgets": 131,
+        "form_widget_states": {
+          "UNRESOLVED": 131
+        },
+        "unresolved_form_widgets": 131,
+        "deferred_regions": 40,
+        "elapsed_seconds": 1.211,
+        "failures": []
+      },
+      "png_codec_benchmark": {
+        "first": 1,
+        "last": 9,
+        "tested_pages": 9,
+        "codecs": {
+          "mupdf": {
+            "encode_seconds": 1.5905919799998856,
+            "decode_seconds": 0.9714707809999936,
+            "bytes": 2813725,
+            "pixel_exact_pages": 9
+          },
+          "rgb_filter0_zlib1": {
+            "encode_seconds": 0.39507845999997926,
+            "decode_seconds": 0.5466021210000349,
+            "bytes": 3860784,
+            "pixel_exact_pages": 9
+          }
+        },
+        "renderer": "1.28.2"
+      },
+      "pages_with_images": 6,
+      "pages_with_paths": 9,
+      "pages_with_text": 9,
+      "pixel_exact_pages": 9,
+      "retained_bytes": 2813725,
+      "cold_seconds": 2.353,
+      "serial_seconds": 2.552,
+      "workers": 2,
+      "replay_seconds": 1.05,
+      "pixel_check_seconds": 1.537,
+      "replay_rendered_pages": 0,
+      "replay_skipped_pages": 9,
+      "resume_rendered_pages": 1,
+      "verified_after_source_removal": 9,
+      "tamper_rejected": true,
+      "selective": {
+        "native_only_candidate_pages": 0,
+        "rendered_fallback_pages": 9,
+        "rendered_image_bytes": 2813725,
+        "capture_seconds": 2.176,
+        "replay_seconds": 1.003,
+        "requires_native_reconciliation": false,
+        "verified_after_source_removal": 9
+      },
+      "post_source_region_pixel_matches": 5,
+      "grouped_region_byte_matches": 15,
+      "independent_region_read_seconds": 1.814,
+      "grouped_region_read_seconds": 0.963,
+      "raster_sample_pages": 3,
+      "raster_occurrences": 6,
+      "raster_fallbacks": 0,
+      "post_source_raster_asset_matches": 11,
+      "vector_sample_pages": 3,
+      "post_source_vector_matches": 3,
+      "vector_fallback_pages": 0,
+      "vector_reference_paths": 221,
+      "figure_candidates": 0,
+      "figure_hint_regions": 0,
+      "post_source_figure_crop_reads": 0,
+      "figure_detector_fallback_pages": 0,
+      "figure_anchor_ids": [],
+      "mock_enrichment_contract_pages": 1,
+      "mock_enrichment_cache_replay_pages": 1,
+      "mock_chart_recovery_pages": 0
+    }
+  ],
+  "long_document_stress": null,
+  "failures": [],
+  "passed": true,
+  "scope": "rendered-page integrity and replay only; not figure/OCR/LLM quality"
+}

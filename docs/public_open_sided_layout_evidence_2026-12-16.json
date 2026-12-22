@@ -1,0 +1,740 @@
+{
+  "source_sha256": "617775273dda0dfd951a920d3b073a0b11517ffeab23990f0831711d747ab7f4",
+  "source_pages": 1171,
+  "renderer": "1.28.2",
+  "pdfplumber": "0.11.10",
+  "vector_selected_pages": 78,
+  "survey_status_counts": {
+    "NO_REPEATED_WIDE_RULES": 20,
+    "CLOSED_OR_MIXED_SIDES": 3,
+    "PHYSICAL_BANDS_ONLY": 26,
+    "UNSUPPORTED_PAGE_GEOMETRY": 2,
+    "INSUFFICIENT_INTERNAL_RULES": 26,
+    "UNSYNCHRONIZED_SEGMENTS": 1
+  },
+  "annotated_cases": 13,
+  "annotated_passed": 13,
+  "candidate_evidence_roundtrips": 26,
+  "candidate_region_membership_passed": 26,
+  "candidates_with_empty_leading_bands": 12,
+  "gate_met": true,
+  "full_detector_precision_recall_verified": false,
+  "production_persistence_verified": false,
+  "production_chunking_verified": false,
+  "results": [
+    {
+      "physical_page": 1,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES",
+      "layout": "cover",
+      "expected_status": "NO_REPEATED_WIDE_RULES",
+      "selected_cell_checks": [],
+      "case_passed": true
+    },
+    {
+      "physical_page": 2,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 4,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 11,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 13,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 21,
+      "selected_by_vector_drawings": true,
+      "status": "CLOSED_OR_MIXED_SIDES",
+      "layout": "closed/mixed grid with nested column header",
+      "expected_status": "CLOSED_OR_MIXED_SIDES",
+      "selected_cell_checks": [],
+      "case_passed": true
+    },
+    {
+      "physical_page": 22,
+      "selected_by_vector_drawings": true,
+      "status": "CLOSED_OR_MIXED_SIDES"
+    },
+    {
+      "physical_page": 23,
+      "selected_by_vector_drawings": true,
+      "status": "CLOSED_OR_MIXED_SIDES"
+    },
+    {
+      "physical_page": 67,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 186,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 198,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 210,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 6,
+      "glyphs": 1411,
+      "evidence_sha256": "fb70c43664167e808e98c81f534349a74d73de79b3b7ab92cfc96fe6b9917e17",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 0,
+      "empty_bands": 1,
+      "row_associations": "NOT_VERIFIED",
+      "layout": "wrapped three-column prose decision table",
+      "expected_status": "PHYSICAL_BANDS_ONLY",
+      "selected_cell_checks": [
+        true,
+        true
+      ],
+      "case_passed": true
+    },
+    {
+      "physical_page": 415,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 4,
+      "glyphs": 282,
+      "evidence_sha256": "d54f45f04b8a4c08634017fdea0f88db38b471b212412e4af7595547cfff663a",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 0,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 416,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 68,
+      "glyphs": 7652,
+      "evidence_sha256": "b5712fddd5f3a667f20b53f03370fe1e897b6e67ddec6cf2929979b76f3636b8",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 0,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 417,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 69,
+      "glyphs": 7982,
+      "evidence_sha256": "23eaea7d27d04da3a0a5e09775336e1fc43cb2b8865fbffb6fcd8ae87fadbc1e",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 0,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 418,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 65,
+      "glyphs": 7427,
+      "evidence_sha256": "19a931ca55fc6a999ed243ed78e141206792291cb25911c1e6eac00d9b4f35c7",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 0,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 419,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 67,
+      "glyphs": 7768,
+      "evidence_sha256": "d1e1fadae2990970cbe72b6135573fdc1a87191d532eb7c259ecfadbc103ac9a",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 0,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 420,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 65,
+      "glyphs": 7353,
+      "evidence_sha256": "49e379e30da6c005c29a3f70b4a65b4adc111f7919cb8d538edc3589c0c901a1",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 0,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 421,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 64,
+      "glyphs": 7497,
+      "evidence_sha256": "b13026cbaa81ce132a721f6c9ce74a69c35d65cf355fb256ac8fb787e230aadf",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 0,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 422,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 71,
+      "glyphs": 8205,
+      "evidence_sha256": "0477a2846b57bb6c0082344e5ebcaf9b686bbbb2e9814e41317c9540695e4aff",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 0,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 423,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 70,
+      "glyphs": 8316,
+      "evidence_sha256": "9bfce1005bc4e8ec84af5033bc3eef7f8d33faa7f1c7950bca9467f72f8eb817",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 0,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 424,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 66,
+      "glyphs": 7566,
+      "evidence_sha256": "d25d41c73d79b0dad039774c4ed0422cdbc6e6bf1906dede82bc4b211b5aa263",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 0,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 425,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 65,
+      "glyphs": 6675,
+      "evidence_sha256": "1c185d334298323fe7548f413f7e1777ec0662381265c1b54190ea54453121dc",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 0,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 426,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 18,
+      "glyphs": 1806,
+      "evidence_sha256": "a138f01f55f784f729a9dba888389709dae8c54d568749fc5f550cbc9573ec42",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 0,
+      "empty_bands": 1,
+      "row_associations": "NOT_VERIFIED",
+      "layout": "short terminating continuation above prose",
+      "expected_status": "PHYSICAL_BANDS_ONLY",
+      "selected_cell_checks": [
+        true,
+        true
+      ],
+      "case_passed": true
+    },
+    {
+      "physical_page": 629,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 856,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 5,
+      "bands": 12,
+      "glyphs": 796,
+      "evidence_sha256": "8e1080fd831d84cff741d99025aa441463134f9b51ed0d1f393e63f0abbc9906",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 0,
+      "empty_bands": 1,
+      "row_associations": "NOT_VERIFIED",
+      "layout": "five-column product-code listing",
+      "expected_status": "PHYSICAL_BANDS_ONLY",
+      "selected_cell_checks": [
+        true,
+        true
+      ],
+      "case_passed": true
+    },
+    {
+      "physical_page": 882,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 883,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 899,
+      "selected_by_vector_drawings": true,
+      "status": "UNSUPPORTED_PAGE_GEOMETRY",
+      "layout": "rotated regulatory table",
+      "expected_status": "UNSUPPORTED_PAGE_GEOMETRY",
+      "selected_cell_checks": [],
+      "case_passed": true
+    },
+    {
+      "physical_page": 900,
+      "selected_by_vector_drawings": true,
+      "status": "UNSUPPORTED_PAGE_GEOMETRY"
+    },
+    {
+      "physical_page": 914,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 924,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 934,
+      "selected_by_vector_drawings": true,
+      "status": "UNSYNCHRONIZED_SEGMENTS",
+      "layout": "unequal nested column rules",
+      "expected_status": "UNSYNCHRONIZED_SEGMENTS",
+      "selected_cell_checks": [],
+      "case_passed": true
+    },
+    {
+      "physical_page": 935,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 946,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 947,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 957,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 958,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 970,
+      "selected_by_vector_drawings": false,
+      "status": "NO_REPEATED_WIDE_RULES",
+      "layout": "illustrated warning label and surrounding prose",
+      "expected_status": "NO_REPEATED_WIDE_RULES",
+      "selected_cell_checks": [],
+      "case_passed": true
+    },
+    {
+      "physical_page": 978,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 990,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 8,
+      "glyphs": 462,
+      "evidence_sha256": "08c3e5ee73f38b1f6981a14598907d70f9db59dc08be09fa5f566bdd82091595",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 6,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED",
+      "layout": "hierarchical product/property list with visually spanning leading cells",
+      "expected_status": "PHYSICAL_BANDS_ONLY",
+      "selected_cell_checks": [
+        true,
+        true,
+        true
+      ],
+      "case_passed": true
+    },
+    {
+      "physical_page": 991,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 58,
+      "glyphs": 3136,
+      "evidence_sha256": "bbf9176ad48f2d624774fbd53628d2e54a6c916a889ad13d7825378d1d99418b",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 55,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 992,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 52,
+      "glyphs": 2786,
+      "evidence_sha256": "039e7ae9025302320edfdaaf02c2c3a93f87eafca62d72e972975eb1664a2e15",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 51,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 993,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 52,
+      "glyphs": 3051,
+      "evidence_sha256": "0a7aad014bcf2f973bfc91d73ed572ea38c818642a5e7fa168253cef6c9f4d18",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 49,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 994,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 55,
+      "glyphs": 3078,
+      "evidence_sha256": "d2cced20768536ca5f80e23836fd671a75a5d9d9337f6050315cc9923a3df2ed",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 52,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 995,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 52,
+      "glyphs": 2826,
+      "evidence_sha256": "54061f6f0dc1aff4a4f4893261229fce0a8f359524075ca676d38510ee5a2914",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 48,
+      "empty_bands": 1,
+      "row_associations": "NOT_VERIFIED",
+      "layout": "continued hierarchical property list with no category on first body line",
+      "expected_status": "PHYSICAL_BANDS_ONLY",
+      "selected_cell_checks": [
+        true,
+        true,
+        true
+      ],
+      "case_passed": true
+    },
+    {
+      "physical_page": 999,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES",
+      "layout": "single-column lists within horizontal rules",
+      "expected_status": "INSUFFICIENT_INTERNAL_RULES",
+      "selected_cell_checks": [],
+      "case_passed": true
+    },
+    {
+      "physical_page": 1000,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1001,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1002,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1003,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1004,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1005,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1006,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1007,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1008,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1009,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1010,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1011,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1012,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 1013,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1014,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1026,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 16,
+      "glyphs": 856,
+      "evidence_sha256": "1fc79e16a2ac4ec8be0d417cc029b2d1818ef7130bfe79859a1e9326c00e10f5",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 14,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED",
+      "layout": "distinct hierarchical property table with narrower category columns",
+      "expected_status": "PHYSICAL_BANDS_ONLY",
+      "selected_cell_checks": [
+        true,
+        true
+      ],
+      "case_passed": true
+    },
+    {
+      "physical_page": 1027,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 58,
+      "glyphs": 2976,
+      "evidence_sha256": "ab17c37f3d48082949c6cf004af220457a470a0526e8532882e998efd1e0c769",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 55,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 1028,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 55,
+      "glyphs": 3242,
+      "evidence_sha256": "10cf6ea22fb9ae521d0a70b59a56b735663f10ac191a0806362b710bb639c6ac",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 53,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 1029,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 56,
+      "glyphs": 2934,
+      "evidence_sha256": "179aa357e0d0cf7001116bb6afc1e5116193303cd2f722ad6cf1cbc89b2e6a60",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 54,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 1030,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 56,
+      "glyphs": 3047,
+      "evidence_sha256": "24d38c49bdff429a8e88724880c4412eb43b5c71f48dc4a2ea385f7a277c6ee9",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 53,
+      "empty_bands": 0,
+      "row_associations": "NOT_VERIFIED"
+    },
+    {
+      "physical_page": 1031,
+      "selected_by_vector_drawings": true,
+      "status": "PHYSICAL_BANDS_ONLY",
+      "candidate_region_membership_verified": true,
+      "columns": 3,
+      "bands": 37,
+      "glyphs": 1853,
+      "evidence_sha256": "aae40d850449a664b5753a082c85a3c8c46f9b70ec8c11841c3a8ecdd22c4191",
+      "evidence_roundtrip": true,
+      "empty_leading_bands": 33,
+      "empty_bands": 1,
+      "row_associations": "NOT_VERIFIED",
+      "layout": "terminating hierarchical property table",
+      "expected_status": "PHYSICAL_BANDS_ONLY",
+      "selected_cell_checks": [
+        true,
+        true
+      ],
+      "case_passed": true
+    },
+    {
+      "physical_page": 1035,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1036,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1037,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1038,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1039,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1040,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1041,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1042,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1043,
+      "selected_by_vector_drawings": true,
+      "status": "INSUFFICIENT_INTERNAL_RULES"
+    },
+    {
+      "physical_page": 1093,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    },
+    {
+      "physical_page": 1135,
+      "selected_by_vector_drawings": true,
+      "status": "NO_REPEATED_WIDE_RULES"
+    }
+  ],
+  "base_revision": "1557b618c142cadbd0392c7815c276f9b0753ca0",
+  "source_bytes": 7580421,
+  "python": "3.12.16",
+  "focused_tests": {
+    "passed": 17,
+    "failed": 0
+  },
+  "layout_gate_exit": 0,
+  "continuation_gate_exit": 0,
+  "command": "python tests/public_open_sided_layout_audit.py --pdf ORIGINAL --annotation tests/cfr_open_sided_layout_annotation.json --report REPORT"
+}

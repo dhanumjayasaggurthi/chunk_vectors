@@ -1,0 +1,274 @@
+{
+  "profile": "profiles/regulatory_whole_tables.example.yml",
+  "max_download_bytes": 104857600,
+  "connect_timeout": 15,
+  "read_timeout": 90,
+  "cases": [
+    {
+      "name": "balaton_soa",
+      "url": "https://cdn.clinicaltrials.gov/large-docs/05/NCT04740905/Prot_000.pdf",
+      "expected_pages": 145,
+      "selected_pages": [
+        111,
+        112,
+        113
+      ],
+      "source_sha256": "3f05089d21bbb632d07c43f24b42182132b3feec555748d2d2738959d9ba933d",
+      "strict_paragraph_join_oracles": [
+        {"left_page": 26, "right_page": 27, "joined_text": "Data from the completed Phase II studies in DME and nAMD"}
+      ],
+      "strict_wrapped_title_oracles": [
+        {"physical_page": 1, "joined_text": "Official Title: A Phase III, Multicenter, Randomized, Double-masked, Active Comparator Controlled Study to Evaluate the Efficacy and Safety of Faricimab in Patients with Macular Edema Secondary To Branch Retinal Vein Occlusion"},
+        {"physical_page": 14, "joined_text": "TITLE: A PHASE III, MULTICENTER, RANDOMIZED, DOUBLE-MASKED, ACTIVE COMPARATOR-CONTROLLED STUDY TO EVALUATE THE EFFICACY AND SAFETY OF FARICIMAB IN PATIENTS WITH MACULAR EDEMA SECONDARY TO BRANCH RETINAL VEIN OCCLUSION"}
+      ],
+      "strict_inline_note_oracles": [
+        {"physical_page": 125, "grid_sha256": "dbe3316696e62ad4befd20f4aa4e3994569a0b6861c664dd2ab18a546bf06aca", "row": 0, "column": 1},
+        {"physical_page": 125, "grid_sha256": "44e067771b6d1cc51f292de803167c242a233a13dda1a2653252f0609a9bccba", "row": 6, "column": 1}
+      ],
+      "strict_note_oracles": [
+        {"grid_pages": [111,112,113], "note_pages": [114,115,116,117],
+         "definition_count": 23, "reference_token_count": 55},
+        {"grid_pages": [118,119], "note_pages": [120,121,122],
+         "definition_count": 19, "reference_token_count": 39}
+      ],
+      "strict_vector_outline_ocr_pages": [132,133,134,135,136,137,138,139,140,141,142,143,144,145],
+      "strict_numeric_ruled_grid_sha256s": ["9cf0fdae47aa4b3011fea2a7717430fc921426f852a7041f3f5d847f529c9f43","dbe3316696e62ad4befd20f4aa4e3994569a0b6861c664dd2ab18a546bf06aca","44e067771b6d1cc51f292de803167c242a233a13dda1a2653252f0609a9bccba"],
+      "strict_visible_ruled_grid_sha256s": ["0eda459f72f90bfeaa97e82636a17d7376bf07e8a7e162e40ca21da7e60a12c5", "11d9e5fccb1c42dd80630bc2acafab0b7ed073d47a4d71cec33169f76202e5f2", "3850040c0f5cb77af4fd772fb4d2e23eb55b1017b57dfd0c28493d47874f7496", "46bcf67f98544cdda81918dd14f1de609ec9ca57935a6af0c327fd45649a94d0", "50517bc33aeaa16738aed38c1fc8c5a7ed4f8f1810da25d6490cbd74c425e835", "5471f723918af051653e8aba4a328286703f297904c5b13cf05a28837a8efa0a", "99583af6b17e2734266a2c7e893a083e3bc4780665a4593ab8242a40b7cdfd63", "a74013dc5db20b2e8905e47d58bae4fd350a8e1adcfa262fc198241fb5a05d4d", "a77021f0ad74f687c53a39bd74fa8786467bfb11de203947e1218d0eae0c6bbe", "c5e5f298520159645686900b4f046d66b822b46677b9b46f41a6d3243730d019", "d3a98f7b09cd98a5d36bffe1ba6f297ca0117adecab1668400ed258ce2ca6097", "d3f29abf2188dd4b64d2364e0f49cdd4fbd9b6fceb51b3e171362a32db1c2233", "d5bc8cecdf07ce5273ef085fd65b243187c027835a3933d98b5f585bae81c686", "de58581909d93bbe53b0f4080ac8b65b671653501fade96d8d580a7a1f0c3928"],
+      "strict_rejected_white_fill_grid_sha256s": ["289d0d4483027c0901303b58ffe361a46896b2c78ba64857f9c8bd45a30a5f39", "2b292b471dcd31b444257977f6a87d479862307772cee8f5d6aa54c84c8d42ec", "2cbc85c2957969987f1040663bf4db3dd2fad05c4536c6601718f37d406588e3", "398d51b7260c21adaee2655e051fb0b1c92fd7b3102182a3a9387cf548a7ddb7", "4301d02c40bce91515a660e492a1de5075ab63781539387aace98faf0d8d333a", "6be1ec1bd71bfadd4ab0d936e6d17dc4f2ebad69ef30b6b6d6e5d0246c727e02", "78dc3e2dce081288c9ead19fd7c6d23393ebb87dcf87dcf10abd0a1727d906a1", "88b46fe8ade57b42768e9fc631fdf03337b50dd155dae90e1a85b048989f5dda", "8d21a16697b1245bf0581eef8714041161a431fac7bfe3cdc67a8925a0c07610", "af9845270bb1e0308b24a2132b2cbdfacff564353c546d37fbb26cea9379215e", "cf5b4a999a62512364a39f3912027e8707f024a04c5dc1d3d69c046e966d375d", "d559f34967148768ef265cc550c2e30e8306dd4d5540fdb58c708439fab0f3c8", "e359aea5f09b8b44c4cb54fda60b2724d2196af7041871f001d023ed233e3b51"],
+      "strict_heading_oracles": [
+        {"physical_page": 25, "title": "1. BACKGROUND"},
+        {"physical_page": 26, "title": "1.2 BACKGROUND ON FARICIMAB"},
+        {"physical_page": 111, "title": "Appendix 1 Schedule of Activities"},
+        {"physical_page": 125, "title": "Appendix 4 Grading Scale for Assessment of Anterior Chamber Flare or Cells and Vitreous Cell"}
+      ],
+      "oracle": {
+        "physical_page": 111,
+        "columns": 11,
+        "rows": [
+          {
+            "label_prefix": "Main informed consent",
+            "marked_columns": [
+              1
+            ]
+          },
+          {
+            "label_prefix": "Physical examination",
+            "marked_columns": [
+              1,
+              10
+            ]
+          },
+          {
+            "label_prefix": "Vital signs",
+            "marked_columns": [
+              1,
+              2,
+              10
+            ]
+          },
+          {
+            "label_prefix": "NEI VFQ-25",
+            "marked_columns": [
+              2,
+              9,
+              10
+            ]
+          },
+          {
+            "label_prefix": "Pregnancy test",
+            "marked_columns": [
+              1,
+              2,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10
+            ]
+          }
+        ],
+        "column_index_basis": "zero-based; assessment column 0; screening 1, visit day 1 2, visit day 7 3, week 4 4, week 8 5, week 12 6, week 16 7, week 20 8, week 24 9, ET 10",
+        "annotation_basis": "Independent rendered public PDF physical page 111 visually reviewed 2026-12-21. Pin exact source checksum after acquisition. Selected rows only; not full table certification. Public text index independently identifies the same Table 1 title on physical pages 111–113, followed by notes beginning on page 114. Continuation gate requires all three table pages. Footnote association is not certified by this gate. Visit-window symbols on physical page 111 were independently visually reviewed on the official PDF on 2026-12-21; first dash is preserved as the source parser's existing en dash. Source checksum is pinned to repeated official downloads.",
+        "logical_table_pages": [
+          111,
+          112,
+          113
+        ],
+        "symbol_cells": [
+          {
+            "row": 2,
+            "column": 1,
+            "expected": "–28to−1"
+          },
+          {
+            "row": 2,
+            "column": 3,
+            "expected": "(±3)"
+          },
+          {
+            "row": 2,
+            "column": 4,
+            "expected": "(±7)"
+          },
+          {
+            "row": 2,
+            "column": 5,
+            "expected": "(±7)"
+          },
+          {
+            "row": 2,
+            "column": 6,
+            "expected": "(±7)"
+          },
+          {
+            "row": 2,
+            "column": 7,
+            "expected": "(±7)"
+          },
+          {
+            "row": 2,
+            "column": 8,
+            "expected": "(±7)"
+          },
+          {
+            "row": 2,
+            "column": 9,
+            "expected": "(±7)"
+          },
+          {
+            "row": 2,
+            "column": 10,
+            "expected": "(≥28)"
+          }
+        ]
+      },
+      "note_oracle": {
+        "profile": "profiles/regulatory_table_note_evidence.example.json",
+        "probe_pages": [
+          114,
+          115,
+          116,
+          117,
+          118
+        ],
+        "expected_note_pages": [
+          114,
+          115,
+          116,
+          117
+        ],
+        "selected_markers": [
+          {
+            "page": 111,
+            "column": 0,
+            "marker": "d",
+            "label_prefix": "Main informed consent"
+          },
+          {
+            "page": 111,
+            "column": 0,
+            "marker": "f",
+            "label_prefix": "Physical examination"
+          },
+          {
+            "page": 111,
+            "column": 0,
+            "marker": "g",
+            "label_prefix": "Vital signs"
+          },
+          {
+            "page": 111,
+            "column": 0,
+            "marker": "h",
+            "label_prefix": "NEI VFQ-25"
+          },
+          {
+            "page": 111,
+            "column": 0,
+            "marker": "k",
+            "label_prefix": "Pregnancy test"
+          }
+        ],
+        "annotation_basis": "Physical page 111 visually inspected, selected raised markers. Official PDF text index identifies same Table 1 caption on physical pages 114–117 and Table 2 starting on 118. Rendering note pages was unavailable, so full note-body ranges and definition contents are NOT independently qualified.",
+        "expected_definitions": {
+          "114": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e",
+            "f",
+            "g"
+          ],
+          "115": [
+            "h",
+            "i",
+            "j",
+            "k",
+            "l",
+            "m",
+            "n"
+          ],
+          "116": [
+            "o",
+            "p",
+            "q",
+            "r",
+            "s",
+            "t"
+          ],
+          "117": [
+            "u",
+            "v",
+            "w"
+          ]
+        },
+        "selected_definition_boundaries": [
+          {
+            "marker": "d",
+            "page": 114,
+            "starts_with": "d Informed",
+            "ends_with": "sample collection."
+          },
+          {
+            "marker": "f",
+            "page": 114,
+            "starts_with": "f A",
+            "ends_with": "another doctor."
+          },
+          {
+            "marker": "g",
+            "page": 114,
+            "starts_with": "g Vital",
+            "ends_with": "5 minutes."
+          },
+          {
+            "marker": "h",
+            "page": 115,
+            "starts_with": "h To",
+            "ends_with": "otherwise specified."
+          },
+          {
+            "marker": "k",
+            "page": 115,
+            "starts_with": "k All",
+            "ends_with": "(if applicable)."
+          }
+        ]
+      }
+    },
+    {
+      "name": "fda_bmer_761340",
+      "url": "https://www.accessdata.fda.gov/drugsatfda_docs/nda/2025/761340Orig1s000MultidisciplineR.pdf",
+      "expected_pages": 116,
+      "selected_pages": [
+        114
+      ],
+      "source_sha256": null,
+      "oracle": null,
+      "annotation_basis": "Official FDA review; public text index identifies schedule page. Render unavailable during review; diagnostic only, no independent mark oracle."
+    }
+  ]
+}

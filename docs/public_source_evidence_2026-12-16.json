@@ -1,0 +1,447 @@
+{
+  "cioms-final-report.json": {
+    "results": [
+      {
+        "source": "cioms_suspect_reaction",
+        "url": "https://cioms.ch/wp-content/uploads/2017/05/cioms-form1.pdf",
+        "source_sha256": "e6f6bad7ad09225e30d8b0e4dec1f033732260db0464439ff94d0e17e8a805dc",
+        "source_acquisition": "local_checksum_verified",
+        "mock_proof_filesystem_disposal": {
+          "intent_sha256": "e505c7a17e0a0141c2d9d0a51f6eb4642fb5154b5e8df2faf819d4881a5e437a",
+          "documents": 1,
+          "captures": 1,
+          "temporary_capture_directories_removed": true,
+          "semantic_quality_verified": false,
+          "purge_safe": false,
+          "durable_storage_verified": false
+        },
+        "source_pages": 1,
+        "tested_pages": 1,
+        "first": 1,
+        "last": 1,
+        "strict_native_validation": {
+          "pages": 1,
+          "successful": 1,
+          "structured_tables": 0,
+          "form_widgets": 15,
+          "form_widget_states": {
+            "UNCHECKED": 15
+          },
+          "unresolved_form_widgets": 0,
+          "deferred_regions": 0,
+          "elapsed_seconds": 0.101,
+          "failures": []
+        },
+        "png_codec_benchmark": {
+          "first": 1,
+          "last": 1,
+          "tested_pages": 1,
+          "codecs": {
+            "mupdf": {
+              "encode_seconds": 0.1254635730000473,
+              "decode_seconds": 0.1477889129999994,
+              "bytes": 139461,
+              "pixel_exact_pages": 1
+            },
+            "rgb_filter0_zlib1": {
+              "encode_seconds": 0.026720296999997117,
+              "decode_seconds": 0.10335185799999635,
+              "bytes": 318297,
+              "pixel_exact_pages": 1
+            }
+          },
+          "renderer": "1.28.2"
+        },
+        "pages_with_images": 1,
+        "pages_with_paths": 1,
+        "pages_with_text": 0,
+        "pixel_exact_pages": 1,
+        "retained_bytes": 139461,
+        "cold_seconds": 0.649,
+        "serial_seconds": 0.255,
+        "workers": 2,
+        "replay_seconds": 0.302,
+        "pixel_check_seconds": 0.144,
+        "replay_rendered_pages": 0,
+        "replay_skipped_pages": 1,
+        "resume_rendered_pages": 1,
+        "verified_after_source_removal": 1,
+        "tamper_rejected": true,
+        "selective": {
+          "native_only_candidate_pages": 0,
+          "rendered_fallback_pages": 1,
+          "rendered_image_bytes": 139461,
+          "capture_seconds": 0.515,
+          "replay_seconds": 0.319,
+          "requires_native_reconciliation": false,
+          "verified_after_source_removal": 1
+        },
+        "post_source_region_pixel_matches": 1,
+        "grouped_region_byte_matches": 3,
+        "independent_region_read_seconds": 0.311,
+        "grouped_region_read_seconds": 0.154,
+        "raster_sample_pages": 1,
+        "raster_occurrences": 1,
+        "raster_fallbacks": 0,
+        "post_source_raster_asset_matches": 1,
+        "vector_sample_pages": 1,
+        "post_source_vector_matches": 1,
+        "vector_fallback_pages": 0,
+        "vector_reference_paths": 64,
+        "figure_candidates": 0,
+        "figure_hint_regions": 0,
+        "post_source_figure_crop_reads": 0,
+        "figure_detector_fallback_pages": 0,
+        "figure_anchor_ids": [],
+        "mock_enrichment_contract_pages": 1,
+        "mock_enrichment_cache_replay_pages": 1,
+        "mock_chart_recovery_pages": 0
+      }
+    ],
+    "long_document_stress": null,
+    "failures": [],
+    "passed": true,
+    "scope": "rendered-page integrity and replay only; not figure/OCR/LLM quality"
+  },
+  "fda3500a-final-report.json": {
+    "results": [
+      {
+        "source": "fda_medwatch_3500a",
+        "url": "https://www.fda.gov/media/69876/download",
+        "source_sha256": "d9f3e6b6b9fcd5c8d38fda4989c50e73ce77e15ef657476a5e04a968dc2bd382",
+        "source_acquisition": "local_checksum_verified",
+        "mock_proof_filesystem_disposal": null,
+        "source_pages": 9,
+        "tested_pages": 9,
+        "first": 1,
+        "last": 9,
+        "strict_native_validation": {
+          "pages": 9,
+          "successful": 9,
+          "structured_tables": 8,
+          "form_widgets": 131,
+          "form_widget_states": {
+            "UNRESOLVED": 131
+          },
+          "unresolved_form_widgets": 131,
+          "deferred_regions": 40,
+          "elapsed_seconds": 1.054,
+          "failures": []
+        },
+        "png_codec_benchmark": {
+          "first": 1,
+          "last": 9,
+          "tested_pages": 9,
+          "codecs": {
+            "mupdf": {
+              "encode_seconds": 1.4165279269999473,
+              "decode_seconds": 0.763619585999777,
+              "bytes": 2813725,
+              "pixel_exact_pages": 9
+            },
+            "rgb_filter0_zlib1": {
+              "encode_seconds": 0.3475030620001007,
+              "decode_seconds": 0.4879847349999409,
+              "bytes": 3860784,
+              "pixel_exact_pages": 9
+            }
+          },
+          "renderer": "1.28.2"
+        },
+        "pages_with_images": 6,
+        "pages_with_paths": 9,
+        "pages_with_text": 9,
+        "pixel_exact_pages": 9,
+        "retained_bytes": 2813725,
+        "cold_seconds": 1.793,
+        "serial_seconds": 2.398,
+        "workers": 2,
+        "replay_seconds": 0.798,
+        "pixel_check_seconds": 1.019,
+        "replay_rendered_pages": 0,
+        "replay_skipped_pages": 9,
+        "resume_rendered_pages": 1,
+        "verified_after_source_removal": 9,
+        "tamper_rejected": true,
+        "selective": {
+          "native_only_candidate_pages": 0,
+          "rendered_fallback_pages": 9,
+          "rendered_image_bytes": 2813725,
+          "capture_seconds": 1.709,
+          "replay_seconds": 0.764,
+          "requires_native_reconciliation": false,
+          "verified_after_source_removal": 9
+        },
+        "post_source_region_pixel_matches": 5,
+        "grouped_region_byte_matches": 15,
+        "independent_region_read_seconds": 1.404,
+        "grouped_region_read_seconds": 0.748,
+        "raster_sample_pages": 3,
+        "raster_occurrences": 6,
+        "raster_fallbacks": 0,
+        "post_source_raster_asset_matches": 11,
+        "vector_sample_pages": 3,
+        "post_source_vector_matches": 3,
+        "vector_fallback_pages": 0,
+        "vector_reference_paths": 221,
+        "figure_candidates": 0,
+        "figure_hint_regions": 0,
+        "post_source_figure_crop_reads": 0,
+        "figure_detector_fallback_pages": 0,
+        "figure_anchor_ids": [],
+        "mock_enrichment_contract_pages": 1,
+        "mock_enrichment_cache_replay_pages": 1,
+        "mock_chart_recovery_pages": 0
+      }
+    ],
+    "long_document_stress": null,
+    "failures": [],
+    "passed": true,
+    "scope": "rendered-page integrity and replay only; not figure/OCR/LLM quality"
+  },
+  "cfr-native.json": {
+    "kind": "local_public_native_extraction",
+    "tested_full_documents": true,
+    "production_table_validation": true,
+    "source_acquisition_seconds": 0.132,
+    "performance": {
+      "native_extraction_wall_seconds": 121.11,
+      "successful_native_pages": 1171,
+      "fully_processed_error_free_documents": 1,
+      "native_success_pages_per_second": 9.669,
+      "complete_documents_per_minute": 0.495,
+      "document_latency_p50_seconds": 120.86,
+      "document_latency_p95_seconds": 120.86,
+      "document_latency_max_seconds": 120.86,
+      "max_source_pages": 1171,
+      "structured_table_fragments": 22,
+      "detected_source_table_rows": 75,
+      "suspected_header_only_table_pages": 0,
+      "native_semantic_accuracy_verified": false
+    },
+    "requested_documents": 1,
+    "shard_index": 0,
+    "shard_count": 1,
+    "isolated_process_workers": true,
+    "worker_count": 4,
+    "peak_worker_rss_kib": 353688,
+    "accepted_documents": 1,
+    "min_source_pages": 1,
+    "sample_page_limit_per_document": 0,
+    "total_source_pages": 1171,
+    "total_extracted_pages": 1171,
+    "styled_pages": 1164,
+    "table_pages": 20,
+    "image_pages": 31,
+    "pages_with_same_page_text_table_image": 0,
+    "bold_runs": 8819,
+    "italic_runs": 9537,
+    "page_errors": 0,
+    "elapsed_seconds": 121.241,
+    "documents": [
+      {
+        "name": "cfr21v8.pdf",
+        "source_url": null,
+        "peak_worker_rss_kib": 353688,
+        "source_sha256": "617775273dda0dfd951a920d3b073a0b11517ffeab23990f0831711d747ab7f4",
+        "bytes": 7580421,
+        "source_pages": 1171,
+        "extracted_pages": 1171,
+        "style_pages": 1164,
+        "table_pages": 20,
+        "production_table_validation": true,
+        "structured_table_fragments": 22,
+        "source_table_rows": 75,
+        "adjacent_continuation_candidates": 0,
+        "tariff_header_pages": 0,
+        "suspected_header_only_table_pages": 0,
+        "suspected_header_only_examples": [],
+        "image_pages": 31,
+        "same_page_text_table_image": 0,
+        "bold_runs": 8819,
+        "italic_runs": 9537,
+        "errors": [],
+        "seconds": 120.86
+      }
+    ],
+    "rejected_sources": {
+      "rejected_sample": [],
+      "rejections_by_reason": {}
+    },
+    "limitations": [
+      "No paid OCR, image-to-text recognition, chart interpretation, translation or embeddings",
+      "No semantic gold-label scoring; observed content counts are not accuracy measures",
+      "No PostgreSQL resumability in this benchmark",
+      "A nonzero max-pages samples each document rather than processing it in full"
+    ]
+  },
+  "cfr-discrete-diagnostic.json": [
+    {
+      "page": 415,
+      "status": "SUCCESS",
+      "error": "",
+      "native_chars": 3769,
+      "structured_tables": 0,
+      "form_widgets": 0,
+      "form_widget_states": {},
+      "unresolved_form_widgets": 0,
+      "deferred_candidates": []
+    },
+    {
+      "page": 416,
+      "status": "SUCCESS",
+      "error": "",
+      "native_chars": 8414,
+      "structured_tables": 1,
+      "form_widgets": 0,
+      "form_widget_states": {},
+      "unresolved_form_widgets": 0,
+      "deferred_candidates": []
+    },
+    {
+      "page": 417,
+      "status": "SUCCESS",
+      "error": "",
+      "native_chars": 8730,
+      "structured_tables": 1,
+      "form_widgets": 0,
+      "form_widget_states": {},
+      "unresolved_form_widgets": 0,
+      "deferred_candidates": []
+    },
+    {
+      "page": 970,
+      "status": "SUCCESS",
+      "error": "",
+      "native_chars": 1159,
+      "structured_tables": 0,
+      "form_widgets": 0,
+      "form_widget_states": {},
+      "unresolved_form_widgets": 0,
+      "deferred_candidates": []
+    },
+    {
+      "page": 971,
+      "status": "SUCCESS",
+      "error": "",
+      "native_chars": 1468,
+      "structured_tables": 0,
+      "form_widgets": 0,
+      "form_widget_states": {},
+      "unresolved_form_widgets": 0,
+      "deferred_candidates": []
+    }
+  ],
+  "cfr21v8-inventory.json": {
+    "pages": 1171,
+    "native_text_pages": 1164,
+    "image_pages": 31,
+    "drawing_pages": 78,
+    "notext_pages": 7,
+    "table_mention_pages": 67,
+    "figure_mention_pages": 7,
+    "widget_pages": 1,
+    "examples": {
+      "image": [
+        1,
+        2,
+        25,
+        26,
+        27,
+        28
+      ],
+      "no_text": [
+        8,
+        10,
+        12,
+        16,
+        1134,
+        1136
+      ],
+      "table": [
+        197,
+        198,
+        415,
+        416,
+        417,
+        418
+      ],
+      "figure": [
+        67,
+        895,
+        960,
+        970,
+        971,
+        973
+      ],
+      "widget": [
+        1
+      ]
+    },
+    "elapsed_seconds": 4.457
+  },
+  "hcq-inventory.json": {
+    "pages": 8732,
+    "native_text_pages": 8732,
+    "image_pages": 8732,
+    "drawing_pages": 8732,
+    "notext_pages": 0,
+    "table_mention_pages": 0,
+    "figure_mention_pages": 0,
+    "widget_pages": 0,
+    "examples": {
+      "image": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "no_text": [],
+      "table": [],
+      "figure": [],
+      "widget": []
+    },
+    "elapsed_seconds": 37.688
+  },
+  "base_commit": "db47aa92094ae30bbae92f225c1b55161a296f8b",
+  "scope": "Actual public originals; local tests against the base checkout plus this follow-up patch for form reports. CFR full native run uses base native benchmark, widget opt-in disabled. No production services. Feature scan is not full extraction.",
+  "verified_originals": [
+    {
+      "case": "cioms",
+      "url": "https://cioms.ch/wp-content/uploads/2017/05/cioms-form1.pdf",
+      "sha256": "e6f6bad7ad09225e30d8b0e4dec1f033732260db0464439ff94d0e17e8a805dc",
+      "pages": 1,
+      "bytes": 109866
+    },
+    {
+      "case": "current_fda_3500a",
+      "url": "https://www.fda.gov/media/69876/download",
+      "sha256": "d9f3e6b6b9fcd5c8d38fda4989c50e73ce77e15ef657476a5e04a968dc2bd382",
+      "pages": 9,
+      "bytes": 978133
+    },
+    {
+      "case": "cfr_21_vol8",
+      "url": "https://www.govinfo.gov/content/pkg/CFR-2025-title21-vol8/pdf/CFR-2025-title21-vol8.pdf",
+      "sha256": "617775273dda0dfd951a920d3b073a0b11517ffeab23990f0831711d747ab7f4",
+      "pages": 1171,
+      "bytes": 7580421
+    },
+    {
+      "case": "fda_faers_hcq",
+      "url": "https://www.accessdata.fda.gov/drugsatfda_docs/nda/2020/FAERS%20Detailed%20HCQ%20100120%206953.pdf",
+      "sha256": "6e13a22fe710f9b906e3f059fc2edb08016a3690fea0602e2ce8db14a0f88dec",
+      "pages": 8732,
+      "bytes": 39294976
+    },
+    {
+      "case": "fda_review_219616",
+      "url": "https://www.accessdata.fda.gov/drugsatfda_docs/nda/2025/219616Orig1s000MultidisciplineR.pdf",
+      "sha256": "234d3270453b615a5c47879e75b5774327458c4cb8e3b2216e958f93014cbd53",
+      "pages": 371,
+      "bytes": 14584349
+    }
+  ]
+}
