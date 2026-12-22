@@ -39,6 +39,7 @@ def source_processor(path,doc_id,name,profile):
         table_cell_x_tolerance=cfg["table_cell_x_tolerance"],
         table_symbol_maps=cfg["table_symbol_maps"],
         table_ignore_white_fill_edges=cfg["table_ignore_white_fill_edges"],
+        vector_outline_ocr=cfg["vector_outline_ocr"],
         max_table_source_json_bytes=cfg["max_table_source_json_bytes"],
         preserve_uninterpreted_visuals=True,
         max_visual_regions_per_page=cfg["max_visual_regions_per_page"],
@@ -322,6 +323,7 @@ def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focu
             writer.writerow({**row,"content_types":json.dumps(row["content_types"],ensure_ascii=False)})
     grids=[]
     unresolved=Counter()
+    outline_pages=[]
     duplicate_evidence=[]
     from semantic_chunking_v2 import grid_text_duplicate_evidence
     for page in struct.pages:
@@ -336,6 +338,8 @@ def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focu
                 unresolved["visual_assets"]+=1
             if getattr(element,"unresolved_region",None):
                 unresolved["unresolved_regions"]+=1
+                if element.unresolved_region.get("detector")=="vector_outline_density_v1":
+                    outline_pages.append(page.page_number)
     dump("source_table_grids.json",grids)
     dump("table_duplicate_evidence.json",duplicate_evidence)
     if profile["chunking"].get("prose_policy")=="strict_section_v1":
@@ -406,6 +410,7 @@ def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focu
             "file_name":struct.file_name,"file_path":struct.file_path,
             "content_type_counts":dict(Counter("+".join(r["content_types"]) for r in native)),
             "source_grid_count":len(grids),"quality":quality,"unresolved_native_evidence":dict(unresolved),
+            "vector_outline_ocr_pages":outline_pages,
             "table_duplicate_evidence":duplicate_evidence if len(grids)<=20 else {
                 "status_counts":dict(Counter(d["status"] for d in duplicate_evidence)),
                 "focus_pages":[d for d in duplicate_evidence if d["physical_page"] in focus]},
@@ -540,6 +545,11 @@ def full_preview(path,spec,profile,output_dir):
     report=write_preview(loaded,profile,output_dir,len(pages),"full_document_native_preview",source_sha,
                          focus_pages=spec["selected_pages"])
     report["staged_replay"]=replay
+    if profile["extraction"].get("vector_outline_ocr") and "strict_vector_outline_ocr_pages" in spec:
+        expected=spec["strict_vector_outline_ocr_pages"]
+        if report["vector_outline_ocr_pages"]!=expected:
+            report["status"]="QUALIFICATION_FAILED"
+            report["error"]="Rendered vector-outline pending OCR oracle mismatch"
     if profile["extraction"].get("table_ignore_white_fill_edges"):
         actual={e.source_table["sha256"] for page in loaded.pages for e in page.elements if e.source_table}
         expected=set(spec.get("strict_visible_ruled_grid_sha256s",[]))

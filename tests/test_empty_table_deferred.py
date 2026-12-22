@@ -76,6 +76,24 @@ class EmptyTableDeferredTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_vector_outline_candidate_preserves_exact_page_and_deferred_ocr_identity(self):
+        from pdf_processor import vector_outline_candidate,validate_vector_outline_ocr,validate_unresolved_region
+        from deferred_ocr import discover_element
+        cfg=validate_vector_outline_ocr({"min_curved_fill_paths":32,"max_native_chars":200})
+        paths=[{"type":"f","items":[("c",)]} for _ in range(32)]
+        page=SimpleNamespace(rect=SimpleNamespace(width=600,height=800),get_cdrawings=lambda:paths)
+        element=vector_outline_candidate(page,1,100,cfg,0)
+        self.assertIsNotNone(element)
+        self.assertFalse(element.text)
+        ref=validate_unresolved_region(element.unresolved_region,page_number=1)
+        self.assertEqual(ref["detector"],"vector_outline_density_v1")
+        candidate=discover_element("d","s","v",1,0,{"type":"vector_region","bbox":[0,0,600,800],
+            "unresolved_region":ref},"ocr")
+        self.assertEqual(candidate[6],"vector_region")
+        self.assertIsNone(vector_outline_candidate(page,1,201,cfg,0))
+        page.get_cdrawings=lambda:[{"type":"f","items":[("re",)]} for _ in range(200)]
+        self.assertIsNone(vector_outline_candidate(page,1,100,cfg,0))
+
     def test_white_fill_edges_excluded_without_losing_source_characters(self):
         import fitz
         import pdfplumber

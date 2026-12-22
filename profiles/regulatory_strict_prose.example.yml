@@ -16,6 +16,9 @@ extraction:
   worker_backend: processes
   table_cell_x_tolerance: 1.0
   table_ignore_white_fill_edges: true
+  vector_outline_ocr:
+    min_curved_fill_paths: 200
+    max_native_chars: 512
   # Unicode Consortium Adobe Symbol encoding, table 1.0:
   # https://www.unicode.org/Public/MAPPINGS/VENDORS/ADOBE/symbol.txt
   # Restrict to the verified Symbol font and selected unambiguous codepoints.

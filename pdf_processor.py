@@ -169,7 +169,7 @@ def validate_unresolved_region(data: dict, *, page_number: int | None = None) ->
             or data["source"] != "original_pdf"
             or type(data["source_page"]) is not int or data["source_page"] < 1
             or (page_number is not None and data["source_page"] != page_number)
-            or data["detector"] != "pdfplumber_table_candidate"
+            or data["detector"] not in ("pdfplumber_table_candidate","vector_outline_density_v1")
             or type(data["candidate_index"]) is not int
             or data["candidate_index"] < 0
             or data["status"] != "PENDING_OCR_OR_VISUAL_ENRICHMENT"
@@ -658,6 +658,38 @@ def _is_nested_empty_table_artifact(table, cells, valid_tables, plumb_page,
 # Main processor
 # ─────────────────────────────────────────────────────────────────────────────
 
+def validate_vector_outline_ocr(value):
+    if value is None:
+        return None
+    if not isinstance(value,dict) or set(value)!={"min_curved_fill_paths","max_native_chars"}:
+        raise ValueError("Invalid vector_outline_ocr settings")
+    for key,lo,hi in (("min_curved_fill_paths",32,100000),("max_native_chars",0,10000)):
+        if type(value[key]) is not int or not lo<=value[key]<=hi:
+            raise ValueError("Invalid vector_outline_ocr."+key)
+    return dict(value)
+
+
+def vector_outline_candidate(page,page_number,native_text_len,settings,candidate_index):
+    """Flag low-native-text pages with numerous filled curved paths.
+
+    PDF fonts converted to outlines may not appear in text/image inventories.
+    Do not guess which paths represent text. Retain the whole original page
+    as pending visual OCR, with no generated text or numeric interpretation.
+    Native text remains intact; downstream OCR reconciliation is required.
+    """
+    if not settings or native_text_len>settings["max_native_chars"]:
+        return None
+    paths=page.get_cdrawings()
+    curved=sum(path.get("type") in ("f","fs") and
+               any(item[0]=="c" for item in path["items"]) for path in paths)
+    if curved<settings["min_curved_fill_paths"]:
+        return None
+    return PageElement(ElementType.VECTOR_REGION,BBox(0,0,float(page.rect.width),float(page.rect.height)),
+        unresolved_region={"version":1,"source":"original_pdf","source_page":page_number,
+            "detector":"vector_outline_density_v1","candidate_index":candidate_index,
+            "status":"PENDING_OCR_OR_VISUAL_ENRICHMENT","structured_table_recovered":False})
+
+
 def table_detector_page(plumb_page):
     """Exclude only unpainted-rule white fill rectangles from grid detection.
 
@@ -723,6 +755,7 @@ class PDFProcessor:
         table_cell_x_tolerance: float | None = None,
         table_symbol_maps: dict | None = None,
         table_ignore_white_fill_edges: bool = False,
+        vector_outline_ocr: dict | None = None,
     ):
         if type(experimental_table_prepass) is not bool:
             raise ValueError("experimental_table_prepass must be a boolean")
@@ -762,6 +795,9 @@ class PDFProcessor:
                 table_ignore_white_fill_edges and not (strict and capture_table_structure)):
             raise ValueError("White fill edge filtering requires strict structured extraction")
         self.table_ignore_white_fill_edges=table_ignore_white_fill_edges
+        self.vector_outline_ocr=validate_vector_outline_ocr(vector_outline_ocr)
+        if self.vector_outline_ocr and not (strict and preserve_uninterpreted_visuals):
+            raise ValueError("Vector outline OCR evidence requires strict native preservation")
         self.strict = strict
         self.capture_rich_text = capture_rich_text
         if type(capture_form_widgets) is not bool:
@@ -1353,6 +1389,12 @@ class PDFProcessor:
             if physical_body is not None:
                 el.physical_table_body=physical_body
             table_elements.append(el)
+
+        if self.vector_outline_ocr:
+            outline=vector_outline_candidate(page,page_number,native_text_len,
+                                              self.vector_outline_ocr,len(vector_elements))
+            if outline is not None:
+                vector_elements.append(outline)
 
         # ── 6. Blank page check ──────────────────────────────────────────────
         all_elements = text_elements + image_elements + table_elements + vector_elements
