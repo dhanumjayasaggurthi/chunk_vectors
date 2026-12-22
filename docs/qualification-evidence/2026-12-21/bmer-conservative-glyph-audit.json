@@ -1,0 +1,826 @@
+{
+  "summary": {
+    "physical_pages": 116,
+    "exact_pages": 95,
+    "source_nonspace_glyphs": 138684,
+    "missing_glyphs": 2529,
+    "extra_glyphs": 0,
+    "non_parity_grids": 35,
+    "reading_order_verified": false,
+    "visual_ocr_recall_verified": false
+  },
+  "pages": [
+    {
+      "physical_page": 1,
+      "source_nonspace_glyphs": 177,
+      "projected_nonspace_glyphs": 177,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 2,
+      "source_nonspace_glyphs": 1292,
+      "projected_nonspace_glyphs": 1270,
+      "missing_glyphs": 22,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 3,
+      "source_nonspace_glyphs": 3209,
+      "projected_nonspace_glyphs": 3209,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 4,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 5,
+      "source_nonspace_glyphs": 1506,
+      "projected_nonspace_glyphs": 1506,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 6,
+      "source_nonspace_glyphs": 3892,
+      "projected_nonspace_glyphs": 3892,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 7,
+      "source_nonspace_glyphs": 2132,
+      "projected_nonspace_glyphs": 2132,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 8,
+      "source_nonspace_glyphs": 1279,
+      "projected_nonspace_glyphs": 1279,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 9,
+      "source_nonspace_glyphs": 1137,
+      "projected_nonspace_glyphs": 1080,
+      "missing_glyphs": 57,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 10,
+      "source_nonspace_glyphs": 579,
+      "projected_nonspace_glyphs": 579,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 11,
+      "source_nonspace_glyphs": 1329,
+      "projected_nonspace_glyphs": 1329,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 12,
+      "source_nonspace_glyphs": 1199,
+      "projected_nonspace_glyphs": 1199,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 13,
+      "source_nonspace_glyphs": 1372,
+      "projected_nonspace_glyphs": 1372,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 14,
+      "source_nonspace_glyphs": 489,
+      "projected_nonspace_glyphs": 489,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 15,
+      "source_nonspace_glyphs": 551,
+      "projected_nonspace_glyphs": 489,
+      "missing_glyphs": 62,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 16,
+      "source_nonspace_glyphs": 553,
+      "projected_nonspace_glyphs": 553,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 17,
+      "source_nonspace_glyphs": 147,
+      "projected_nonspace_glyphs": 147,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 18,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 19,
+      "source_nonspace_glyphs": 1505,
+      "projected_nonspace_glyphs": 1371,
+      "missing_glyphs": 134,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 20,
+      "source_nonspace_glyphs": 1881,
+      "projected_nonspace_glyphs": 1881,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 21,
+      "source_nonspace_glyphs": 979,
+      "projected_nonspace_glyphs": 979,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 22,
+      "source_nonspace_glyphs": 1040,
+      "projected_nonspace_glyphs": 1040,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 23,
+      "source_nonspace_glyphs": 1367,
+      "projected_nonspace_glyphs": 1367,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 24,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 25,
+      "source_nonspace_glyphs": 1813,
+      "projected_nonspace_glyphs": 1763,
+      "missing_glyphs": 50,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 26,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 27,
+      "source_nonspace_glyphs": 2238,
+      "projected_nonspace_glyphs": 2238,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 28,
+      "source_nonspace_glyphs": 2013,
+      "projected_nonspace_glyphs": 1344,
+      "missing_glyphs": 669,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 29,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 30,
+      "source_nonspace_glyphs": 1652,
+      "projected_nonspace_glyphs": 1652,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 31,
+      "source_nonspace_glyphs": 2062,
+      "projected_nonspace_glyphs": 2062,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 32,
+      "source_nonspace_glyphs": 1634,
+      "projected_nonspace_glyphs": 1634,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 33,
+      "source_nonspace_glyphs": 354,
+      "projected_nonspace_glyphs": 354,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 34,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 35,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 36,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 37,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 38,
+      "source_nonspace_glyphs": 1623,
+      "projected_nonspace_glyphs": 1526,
+      "missing_glyphs": 97,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 39,
+      "source_nonspace_glyphs": 2272,
+      "projected_nonspace_glyphs": 2272,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 40,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 41,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 42,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 43,
+      "source_nonspace_glyphs": 2187,
+      "projected_nonspace_glyphs": 2187,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 44,
+      "source_nonspace_glyphs": 2611,
+      "projected_nonspace_glyphs": 2611,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 45,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 46,
+      "source_nonspace_glyphs": 1668,
+      "projected_nonspace_glyphs": 1668,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 47,
+      "source_nonspace_glyphs": 2473,
+      "projected_nonspace_glyphs": 2473,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 48,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 49,
+      "source_nonspace_glyphs": 2169,
+      "projected_nonspace_glyphs": 2169,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 50,
+      "source_nonspace_glyphs": 2128,
+      "projected_nonspace_glyphs": 2128,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 51,
+      "source_nonspace_glyphs": 2575,
+      "projected_nonspace_glyphs": 2575,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 52,
+      "source_nonspace_glyphs": 2211,
+      "projected_nonspace_glyphs": 2211,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 53,
+      "source_nonspace_glyphs": 2687,
+      "projected_nonspace_glyphs": 2687,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 54,
+      "source_nonspace_glyphs": 2367,
+      "projected_nonspace_glyphs": 2367,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 55,
+      "source_nonspace_glyphs": 1893,
+      "projected_nonspace_glyphs": 1867,
+      "missing_glyphs": 26,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 56,
+      "source_nonspace_glyphs": 1062,
+      "projected_nonspace_glyphs": 845,
+      "missing_glyphs": 217,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 57,
+      "source_nonspace_glyphs": 1401,
+      "projected_nonspace_glyphs": 1244,
+      "missing_glyphs": 157,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 58,
+      "source_nonspace_glyphs": 2452,
+      "projected_nonspace_glyphs": 2452,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 59,
+      "source_nonspace_glyphs": 1794,
+      "projected_nonspace_glyphs": 1794,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 60,
+      "source_nonspace_glyphs": 2619,
+      "projected_nonspace_glyphs": 2619,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 61,
+      "source_nonspace_glyphs": 2263,
+      "projected_nonspace_glyphs": 2263,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 62,
+      "source_nonspace_glyphs": 2192,
+      "projected_nonspace_glyphs": 2192,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 63,
+      "source_nonspace_glyphs": 2080,
+      "projected_nonspace_glyphs": 2080,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 64,
+      "source_nonspace_glyphs": 1731,
+      "projected_nonspace_glyphs": 1731,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 65,
+      "source_nonspace_glyphs": 2188,
+      "projected_nonspace_glyphs": 2188,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 66,
+      "source_nonspace_glyphs": 1389,
+      "projected_nonspace_glyphs": 1389,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 67,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 68,
+      "source_nonspace_glyphs": 2778,
+      "projected_nonspace_glyphs": 2778,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 69,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 70,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 71,
+      "source_nonspace_glyphs": 2545,
+      "projected_nonspace_glyphs": 2545,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 72,
+      "source_nonspace_glyphs": 2012,
+      "projected_nonspace_glyphs": 2012,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 73,
+      "source_nonspace_glyphs": 1970,
+      "projected_nonspace_glyphs": 1970,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 74,
+      "source_nonspace_glyphs": 1354,
+      "projected_nonspace_glyphs": 1283,
+      "missing_glyphs": 71,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 75,
+      "source_nonspace_glyphs": 1861,
+      "projected_nonspace_glyphs": 1768,
+      "missing_glyphs": 93,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 76,
+      "source_nonspace_glyphs": 1692,
+      "projected_nonspace_glyphs": 1692,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 77,
+      "source_nonspace_glyphs": 1971,
+      "projected_nonspace_glyphs": 1971,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 78,
+      "source_nonspace_glyphs": 1706,
+      "projected_nonspace_glyphs": 1706,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 79,
+      "source_nonspace_glyphs": 922,
+      "projected_nonspace_glyphs": 922,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 80,
+      "source_nonspace_glyphs": 1031,
+      "projected_nonspace_glyphs": 1031,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 81,
+      "source_nonspace_glyphs": 1559,
+      "projected_nonspace_glyphs": 1559,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 82,
+      "source_nonspace_glyphs": 1820,
+      "projected_nonspace_glyphs": 1749,
+      "missing_glyphs": 71,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 83,
+      "source_nonspace_glyphs": 1786,
+      "projected_nonspace_glyphs": 1760,
+      "missing_glyphs": 26,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 84,
+      "source_nonspace_glyphs": 1518,
+      "projected_nonspace_glyphs": 1479,
+      "missing_glyphs": 39,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 85,
+      "source_nonspace_glyphs": 1901,
+      "projected_nonspace_glyphs": 1765,
+      "missing_glyphs": 136,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 86,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 87,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 88,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 89,
+      "source_nonspace_glyphs": 2530,
+      "projected_nonspace_glyphs": 2530,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 90,
+      "source_nonspace_glyphs": 2018,
+      "projected_nonspace_glyphs": 2018,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 91,
+      "source_nonspace_glyphs": 907,
+      "projected_nonspace_glyphs": 907,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 92,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 93,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 94,
+      "source_nonspace_glyphs": 1528,
+      "projected_nonspace_glyphs": 1528,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 95,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 96,
+      "source_nonspace_glyphs": 1888,
+      "projected_nonspace_glyphs": 1888,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 97,
+      "source_nonspace_glyphs": 1532,
+      "projected_nonspace_glyphs": 1532,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 98,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 99,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 100,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 101,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 102,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 103,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 104,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 105,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 106,
+      "source_nonspace_glyphs": 0,
+      "projected_nonspace_glyphs": 0,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 107,
+      "source_nonspace_glyphs": 1432,
+      "projected_nonspace_glyphs": 1343,
+      "missing_glyphs": 89,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 108,
+      "source_nonspace_glyphs": 1217,
+      "projected_nonspace_glyphs": 1128,
+      "missing_glyphs": 89,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 109,
+      "source_nonspace_glyphs": 1367,
+      "projected_nonspace_glyphs": 1238,
+      "missing_glyphs": 129,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 110,
+      "source_nonspace_glyphs": 2142,
+      "projected_nonspace_glyphs": 2142,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 111,
+      "source_nonspace_glyphs": 1601,
+      "projected_nonspace_glyphs": 1426,
+      "missing_glyphs": 175,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 112,
+      "source_nonspace_glyphs": 1391,
+      "projected_nonspace_glyphs": 1271,
+      "missing_glyphs": 120,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 113,
+      "source_nonspace_glyphs": 192,
+      "projected_nonspace_glyphs": 192,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 114,
+      "source_nonspace_glyphs": 158,
+      "projected_nonspace_glyphs": 158,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 115,
+      "source_nonspace_glyphs": 867,
+      "projected_nonspace_glyphs": 867,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    },
+    {
+      "physical_page": 116,
+      "source_nonspace_glyphs": 72,
+      "projected_nonspace_glyphs": 72,
+      "missing_glyphs": 0,
+      "extra_glyphs": 0
+    }
+  ]
+}

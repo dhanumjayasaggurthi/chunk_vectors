@@ -1,0 +1,45 @@
+import json,collections,sys
+from pathlib import Path
+from public_chunk_preview import source_processor
+from processing_profile import load_profile
+from table_extractor import inject_table_text_into_elements
+from semantic_chunking_v2 import layout_elements
+import pymupdf
+r=Path('reports/bmer-full-preview')
+audit=json.loads((r/'prose_source_audit.json').read_text())
+glyphs=json.loads((r/'independent_native_glyph_audit.json').read_text())
+d=json.loads((r/'table_duplicate_evidence.json').read_text())
+good=collections.defaultdict(set)
+for x in d:
+ if x['status']=='GRID_GLYPH_PARITY':good[x['physical_page']].update(x['suppressed_block_orders'])
+sup=collections.defaultdict(list)
+for n,order,index in audit['suppressed_duplicate_block_locators']:
+ if order not in good[n]: sup[n].append((order,index))
+def norm(t):return ' '.join((t or '').split())
+def count(t):return collections.Counter(c for c in t if not c.isspace() and c not in ('\u00ad','¶'))
+p=Path('../source-acquisition/fda-bmer.pdf').resolve()
+profile=load_profile('profiles/regulatory_strict_prose.example.yml')
+proc=source_processor(p,'dd9210a1881045f0d8ee4a09b31b7d048d9ca156ee76da5b9165b1b7d4431b19','761340Orig1s000MultidisciplineR.pdf',profile)
+result=[]; assigned=set()
+for batch in proc.iter_page_batches(batch_pages=8,completed_pages=set(range(1,117))-set(sup)):
+ for page in batch.pages:
+  if page.staged_table_results:inject_table_text_into_elements(page.elements,page.staged_table_results,strict=True)
+  els=layout_elements(page,profile['chunking']); cells=[]
+  for el in els:
+   if (g:=getattr(el,'source_table',None)):
+    for ri,(row,boxes) in enumerate(zip(g['source_cells'],g['cell_bboxes'])):
+     for ci,(value,b) in enumerate(zip(row,boxes)):
+      if value and b:cells.append((el.reading_order,ri,ci,value,b))
+  accounted=collections.Counter(); ambiguous=0
+  for order,index in sup[page.page_number]:
+   el=els[index]; assert el.reading_order==order
+   a=el.bbox
+   matches=[(tid,ri,ci) for tid,ri,ci,t,b in cells if norm(t)==norm(el.text) and a.x0>=b[0]-1 and a.y0>=b[1]-1 and a.x1<=b[2]+1 and a.y1<=b[3]+1]
+   if len(matches)!=1 or (key:=(page.page_number,*matches[0])) in assigned:
+    ambiguous+=1; continue
+   assigned.add(key); accounted+=count(el.text)
+  missing=collections.Counter(glyphs['pages'][page.page_number-1]['missing_characters'])
+  result.append({'page':page.page_number,'suppressed_blocks':len(sup[page.page_number]),'ambiguous_blocks':ambiguous,'missing_glyphs':sum(missing.values()),'exact_cell_accounted_glyphs':sum((accounted&missing).values()),'remaining_missing_glyphs':sum((missing-accounted).values()),'extra_accounted_glyphs':sum((accounted-missing).values())})
+out={'scope':'diagnostic attribution of conservative audit deficit to distinct exact staged source-cell ownership, not independent logical-grid proof','pages':result,'totals':{k:sum(x[k] for x in result) for k in result[0] if k!='page'}}
+Path('reports/bmer-suppression-diagnostic.json').write_text(json.dumps(out,indent=2))
+print(json.dumps(out['totals']))

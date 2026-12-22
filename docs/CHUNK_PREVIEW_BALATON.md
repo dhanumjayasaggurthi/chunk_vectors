@@ -1,5 +1,9 @@
 # Real public-document PostgreSQL-style chunk preview
 
+## Current exact combined candidate — 0abddf9 (2026-12-21)
+
+[Verified original strict and full preview](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50963488283/artifacts/17507636287) (ZIP SHA-256 d6e23a8fd28915c8d5996829e1f34593fc0d123a6e71f8d11275e570542ef638). All five primary exports both profiles byte-identical to prior 260b56c CI; original 145 pages/264,704 glyphs, 709 strict rows, 17 grids, independent CSV/JSON/native/neighbor/summary parity. [Separate outline OCR diagnostic](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50963488342/artifacts/17506344194) 14 pages, 2,657 recognized words, 225 duplicates removed only from retrieval projection via 28 exact native blocks, 2,432 retained; provider and accuracy not qualified. Source and raw recognition unchanged; redaction regions still unresolved. See [PROJECT_STATUS.md](PROJECT_STATUS.md). Prior entries historical.
+
 ## Latest verified strict preview — 260b56c (2026-12-21)
 
 [Actual passing job](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50947243327/job/157277634701) | [download verified ZIP](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50947243327/artifacts/17500528345) | SHA-256 `72ce42aa75142665a7d4807166e602b6bdb063f845d0bc0d551ae1ea0d6642c3`.
