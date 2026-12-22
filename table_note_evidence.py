@@ -252,18 +252,22 @@ def _inline_definition(block,cfg):
     if len(runs)<2 or not re.fullmatch(cfg["definition_marker_pattern"],runs[0]["text"].strip()):
         return None
     mark,body=runs[:2]
-    if (mark["line"]!=body["line"] or any(r["line"]!=mark["line"] for r in runs)
+    words=block["text"].split(maxsplit=1)
+    # Parser line IDs and whitespace-only spans differ by MuPDF version.
+    # Require the same physical baseline and a separated source label; never
+    # accept a genuine second body line or infer an absent marker.
+    if (len(words)!=2 or words[0]!=mark["text"].strip()
             or not 0<mark["size_pt"]<=body["size_pt"]*cfg["definition_marker_max_size_ratio"]
-            or not body["text"][:1].isspace()
             or not -1<=body["bbox"][0]-mark["bbox"][2]<=cfg["definition_min_indent_pt"]
-            or abs(mark["bbox"][1]-body["bbox"][1])>body["size_pt"]
+            or abs(mark["bbox"][1]-body["bbox"][1])>body["size_pt"]*0.5
+            or any(abs(r["bbox"][1]-body["bbox"][1])>body["size_pt"]*0.5 for r in runs[1:])
             or not block["text"].rstrip().endswith(".")):
         return None
     return {"marker":mark["text"].strip(),"marker_run":mark,
             "source_block_orders":[block["reading_order"]],"source_text":_raw_run_text(block)}
 
 
-def inline_numeric_note_scope(page,element,references,cfg):
+def inline_numeric_note_scope(page,element,references,cfg,diagnostic=None):
     """Bound a single immediate same-page note to one proven numeric grid.
 
     Competing elements, ambiguous markers, distant notes or unmatched blocks
@@ -271,26 +275,44 @@ def inline_numeric_note_scope(page,element,references,cfg):
     """
     gap=cfg.get("inline_numeric_note_max_gap_pt")
     recovery=element.source_table.get("numeric_rule_recovery",{})
+    if diagnostic is not None:
+        diagnostic.update(reference_runs=len(references),grid_bbox=_box(element))
     if not gap or not recovery.get("source_character_projection_verified") or not references:
+        if diagnostic is not None:
+            diagnostic["reason"]="NO_VERIFIED_GRID_OR_REFERENCE"
         return None
     tokens={t for r in references for t in re.split(cfg["marker_separator_pattern"],r["marker"])}
     if len(tokens)!=1:
+        if diagnostic is not None:
+            diagnostic["reason"]="AMBIGUOUS_REFERENCE_TOKENS"
         return None
     box=_box(element)
     below=sorted((el for el in page.elements if el is not element and el.bbox.y0>=box[3]),
                  key=lambda el:(el.bbox.y0,el.bbox.x0,el.reading_order))
     if not below:
+        if diagnostic is not None:
+            diagnostic["reason"]="NO_FOLLOWING_ELEMENT"
         return None
     note=below[0]
     b=_box(note)
+    if diagnostic is not None:
+        diagnostic.update(note_bbox=b,note_order=note.reading_order,
+            next_top=below[1].bbox.y0 if len(below)>1 else None,
+            run_shapes=[{k:r.get(k) for k in ("line","size_pt","bbox","flags")} for r in note.runs or []])
     if (getattr(note.element_type,"value","")!="text"
             or not 0<=b[1]-box[3]<=gap or b[0]<box[0] or b[2]>box[2]
             or (len(below)>1 and below[1].bbox.y0-b[3]<=gap)):
+        if diagnostic is not None:
+            diagnostic["reason"]="UNBOUNDED_OR_COMPETING_FOLLOWING_ELEMENT"
         return None
     record=_record(note)
     definition=_inline_definition(record,cfg)
     if definition is None or {definition["marker"]}!=tokens:
+        if diagnostic is not None:
+            diagnostic["reason"]="UNVERIFIED_INLINE_DEFINITION"
         return None
+    if diagnostic is not None:
+        diagnostic["reason"]="INLINE_SOURCE_SCOPE_VERIFIED"
     return {"status":"INLINE_NUMERIC_RULE_NOTE","note_pages":[
         {"physical_page":page.page_number,"page_width":page.width,"page_height":page.height,
          "source_blocks":[record]}]}
@@ -539,12 +561,16 @@ def note_publications(struct,groups,profile,*,verified_section_starts=None,diagn
         if captioned or inline_enabled:
             for n,fragment in zip(numbers,fragments):
                 references.extend(cell_marker_evidence(pages[n],fragment,cfg)["references"])
+        inline_diagnostic=None
         if inline_enabled and not captioned:
-            inline=inline_numeric_note_scope(pages[numbers[0]],fragments[0],references,cfg)
+            inline_diagnostic={} if diagnostics is not None else None
+            inline=inline_numeric_note_scope(pages[numbers[0]],fragments[0],references,cfg,inline_diagnostic)
             if inline is not None:
                 scope=inline
         diagnostic={"table_id":tid,"grid_pages":numbers,"scope_status":scope.get("status"),
                     "note_pages":[p["physical_page"] for p in scope["note_pages"]]}
+        if inline_diagnostic is not None:
+            diagnostic["inline_numeric_evidence"]=inline_diagnostic
         if diagnostics is not None:
             diagnostics.append(diagnostic)
         if scope.get("status") not in {"NEXT_DIFFERENT_CAPTION","NEXT_VERIFIED_SECTION","INLINE_NUMERIC_RULE_NOTE"} or not scope["note_pages"]:

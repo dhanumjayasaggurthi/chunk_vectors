@@ -81,7 +81,16 @@ class TableNoteEvidenceTests(unittest.TestCase):
         self.assertEqual(result["metadata"]["reference_token_count"],1)
         self.assertIsNone(inline_numeric_note_scope(source,t,refs,PROFILE))
         self.assertIsNone(inline_numeric_note_scope(source,t,[],cfg))
-        for change in ("mismatch","distance","competing","unproved"):
+        # A parser may emit different logical lines while the spans are on
+        # the same rendered baseline and the source label remains separated.
+        from copy import deepcopy
+        split=deepcopy(source)
+        split.elements[2].runs[1]["line"]=1
+        split.elements[2].runs[1]["text"]="Correct source note."
+        split.elements[2].text="a\nCorrect source note."
+        self.assertIsNotNone(build_note_projection(
+            inline_numeric_note_scope(split,split.elements[1],refs,cfg),refs,cfg))
+        for change in ("mismatch","distance","competing","unproved","next_line"):
             from copy import deepcopy
             p=deepcopy(source)
             grid=p.elements[1]
@@ -89,6 +98,7 @@ class TableNoteEvidenceTests(unittest.TestCase):
             if change=="distance":p.elements[2].bbox.y0=80
             if change=="competing":p.elements[3].bbox.y0=84
             if change=="unproved":grid.source_table["numeric_rule_recovery"]["source_character_projection_verified"]=False
+            if change=="next_line":p.elements[2].runs[1]["bbox"][1]+=10
             self.assertIsNone(inline_numeric_note_scope(p,grid,refs,cfg),change)
 
     def test_invalid_profile(self):
