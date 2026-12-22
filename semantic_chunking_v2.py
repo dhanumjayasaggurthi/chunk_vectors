@@ -40,6 +40,7 @@ class Unit:
     source_locator: tuple | None = None
     section_boundary: bool = False
     source_parts: tuple = ()
+    source_symbol_changes: tuple = ()
     layout: dict | None = None
 
 
@@ -528,6 +529,7 @@ def repeated_page_furniture(struct,policy,note_owners):
         return {}
     pattern=re.compile(cfg["footer_number_pattern"])
     groups=defaultdict(list)
+    possible_owners={}
     for page in struct.pages:
         if page.error or page.is_blank or not page.height:
             continue
@@ -536,6 +538,8 @@ def repeated_page_furniture(struct,policy,note_owners):
         redundant=_redundant_native_cells(page,elements,policy)
         proved,_=grid_text_duplicate_evidence(page,elements,policy)
         redundant.update(proved)
+        possible_owners[page.page_number]={(page.page_number,el.reading_order)
+            for el in elements if id(el) not in redundant and (el.text or getattr(el,"source_table",None))}
         obstacles=[e.bbox for e in elements if getattr(e.element_type,"value","")!="text"]
         for index,el in enumerate(elements):
             key=(page.page_number,el.reading_order)
@@ -559,6 +563,14 @@ def repeated_page_furniture(struct,policy,note_owners):
             continue
         for record in records:
             result[(record["physical_page"],record["reading_order"])]=record
+    # A furniture-only source page cannot be owned by a chunk unless an
+    # actual body/table source is published on that page. Retain ordinary
+    # source text in that case rather than losing it or failing publication.
+    furniture_pages={page for page,_ in result}
+    for number in furniture_pages:
+        if not possible_owners[number]-result.keys():
+            for key in [k for k in result if k[0]==number]:
+                del result[key]
     return result
 
 
@@ -588,6 +600,41 @@ def _block_layout(page,el,cfg):
             "first_left":bounds(ordered[0])[0],"last_left":left,
             "first_style":style(ordered[0]),"last_style":style(ordered[-1]),
             "last_line_fullness":(right-left)/(widest-left) if widest>left else 0}
+
+
+def normalize_prose_units(el,units,maps):
+    """Map only exact font-located private-use glyphs in the retrieval projection.
+
+    Do not rewrite original staged source or unmatched/mixed glyphs. Each
+    substitution has a relative character offset, original value and font.
+    """
+    if not maps or not el.runs or not units:
+        return units
+    from table_extractor import _symbol_font
+    glyphs=[(c,r["font"]) for r in el.runs for c in r["text"] if not c.isspace()]
+    if "".join(c for c,_ in glyphs)!="".join(el.text.split()) or (
+            "".join("".join(u.text.split()) for u in units)!="".join(el.text.split())):
+        return units
+    cursor=0
+    updated=[]
+    for unit in units:
+        chars=list(unit.text)
+        changes=[]
+        for i,c in enumerate(chars):
+            if c.isspace():
+                continue
+            _,font=glyphs[cursor]
+            cursor+=1
+            target=maps.get(_symbol_font(font),{}).get(f"{ord(c):04X}")
+            if target is not None:
+                replacement=chr(int(target,16))
+                changes.append({"offset":i,"source":c,"replacement":replacement,"font":font})
+                chars[i]=replacement
+        if changes:
+            unit=replace(unit,text="".join(chars),
+                source_symbol_changes=((unit.source_locator,tuple(changes)),))
+        updated.append(unit)
+    return updated
 
 
 def _strict_layout_joins(units,cfg):
@@ -626,7 +673,8 @@ def _strict_layout_joins(units,cfg):
                 page_end=current.page_end,page_joined=previous.page_joined or adjacent,
                 near_bottom=current.near_bottom,layout=current.layout,
                 source_parts=(previous.source_parts or ((previous.source_locator,previous.text),))+
-                             (current.source_parts or ((current.source_locator,current.text),)))
+                             (current.source_parts or ((current.source_locator,current.text),)),
+                source_symbol_changes=previous.source_symbol_changes+current.source_symbol_changes)
         else:
             yield previous
             previous=current
@@ -810,9 +858,9 @@ def _units(struct,policy,links=None,note_groups=None,note_owners=None,furniture=
             units=list(units)
             cfg=policy.get("paragraph_layout")
             evidence=_block_layout(page,el,cfg) if cfg and len(units)==1 else None
-            for n,unit in enumerate(units):
-                yield replace(unit,source_locator=(page.page_number,el.reading_order,element_index,n),
-                              layout=evidence)
+            located=[replace(unit,source_locator=(page.page_number,el.reading_order,element_index,n),
+                             layout=evidence) for n,unit in enumerate(units)]
+            yield from normalize_prose_units(el,located,cfg.get("prose_symbol_maps",{}) if cfg else {})
 
 
 def _coalesce_cross_page_paragraphs(units):
@@ -1131,7 +1179,14 @@ def chunk_semantic_v2(struct,policy):
         if not strict or policy.get("table_grid_projection")!="json_rows_v1":
             raise ValueError("Table note publication requires strict JSON whole-table projection")
         from table_note_evidence import note_publications
-        note_groups,note_owners=note_publications(struct,links,policy["table_note_publication"])
+        note_cfg=policy["table_note_publication"]
+        section_starts={}
+        if note_cfg.get("stop_at_verified_section"):
+            toc=struct.toc or (verified_printed_toc(struct,policy["printed_toc"],
+                policy.get("paragraph_layout")) if policy.get("printed_toc") else [])
+            for entry in toc:
+                section_starts.setdefault(entry.page_number,[]).append(entry.title)
+        note_groups,note_owners=note_publications(struct,links,note_cfg,verified_section_starts=section_starts)
     furniture=repeated_page_furniture(struct,policy,note_owners)
     count=lambda s: len(tokenizer.encode(s,disallowed_special=()))
     chunks=[]
@@ -1205,6 +1260,7 @@ def chunk_semantic_v2(struct,policy):
             layout_mode=bool(policy.get("paragraph_layout"))
             for paragraph_index,part in enumerate(parts):
                 pieces=part.source_parts or ((part.source_locator,part.text),)
+                changes_by_locator=dict(part.source_symbol_changes)
                 if paragraph_index:
                     cursor+=2
                 for piece_index,(locator,text) in enumerate(pieces):
@@ -1216,6 +1272,15 @@ def chunk_semantic_v2(struct,policy):
                     source={"physical_page":page,"reading_order":order,
                             "element_index":element_index,"unit_index":unit_index,
                             "text_sha256":hashlib.sha256(text.encode("utf-8")).hexdigest()}
+                    changes=changes_by_locator.get(locator,())
+                    if changes:
+                        original=list(text)
+                        for change in changes:
+                            if original[change["offset"]]!=change["replacement"]:
+                                raise ValueError("Prose symbol projection mismatch")
+                            original[change["offset"]]=change["source"]
+                        source.update(symbol_mappings=list(changes),
+                                      source_text_sha256=hashlib.sha256("".join(original).encode()).hexdigest())
                     if layout_mode:
                         source.update(char_start=cursor,char_end=cursor+len(text),
                                       paragraph_index=paragraph_index)

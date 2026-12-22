@@ -18,7 +18,7 @@ _FIELDS={"caption_pattern","continued_pattern","notes_start_pattern","marker_pat
 
 
 def settings(value):
-    if not isinstance(value,dict) or set(value)!=_FIELDS:
+    if not isinstance(value,dict) or not _FIELDS<=set(value) or set(value)-_FIELDS not in (set(),{"stop_at_verified_section"}):
         raise ValueError("Expected complete table note evidence profile")
     for k in ("caption_pattern","continued_pattern","notes_start_pattern","marker_pattern",
               "definition_marker_pattern","marker_separator_pattern","footer_number_pattern"):
@@ -40,6 +40,8 @@ def settings(value):
                        ("footer_top_fraction",.75,.98)):
         if type(value[k]) not in (int,float) or not math.isfinite(value[k]) or not low<=value[k]<=high:
             raise ValueError("Invalid note evidence "+k)
+    if "stop_at_verified_section" in value and type(value["stop_at_verified_section"]) is not bool:
+        raise ValueError("stop_at_verified_section must be boolean")
     return dict(value)
 
 
@@ -90,7 +92,7 @@ def _record(el):
             "runs":getattr(el,"runs",None) or []}
 
 
-def collect_note_scope(pages,fragments,profile):
+def collect_note_scope(pages,fragments,profile,*,verified_section_starts=None):
     """Collect adjacent explicitly captioned note pages without assigning body ranges.
 
     Stop at any competing grid, changed/ambiguous caption, missing page,
@@ -127,7 +129,16 @@ def collect_note_scope(pages,fragments,profile):
             break
         cap=_caption(page,cfg)
         if cap is None:
-            status="NEXT_CAPTION_UNRESOLVED"
+            # A corroborated next section can close the scope, but only
+            # when its exact source title is the first native body block.
+            titles=(verified_section_starts or {}).get(n,())
+            first=next((el for el in _native(page) if el.text.strip()),None)
+            if (cfg.get("stop_at_verified_section") and scope and first
+                    and first.bbox.y1<=page.height*cfg["caption_top_fraction"]
+                    and _text_identity(first.text) in {_text_identity(t) for t in titles}):
+                status="NEXT_VERIFIED_SECTION"
+            else:
+                status="NEXT_CAPTION_UNRESOLVED"
             break
         if cap["identity"]!=identity:
             status="NEXT_DIFFERENT_CAPTION"
@@ -255,7 +266,7 @@ def definition_candidates(scope,profile):
     result={"status":"REVIEW_REQUIRED","definitions":[],"general_note_blocks":[],
             "footer_candidates":[],"unassigned_blocks":[],"all_source_blocks_accounted":False,
             "note_body_ranges_verified":False}
-    if scope.get("status")!="NEXT_DIFFERENT_CAPTION" or not pages:
+    if scope.get("status") not in {"NEXT_DIFFERENT_CAPTION","NEXT_VERIFIED_SECTION"} or not pages:
         result["reason"]="UNRESOLVED_CAPTION_SCOPE"
         return result
     signatures={}
@@ -437,7 +448,7 @@ def build_note_projection(scope,references,profile):
     return {"records":records,"metadata":metadata,"locators":claimed}
 
 
-def note_publications(struct,groups,profile):
+def note_publications(struct,groups,profile,*,verified_section_starts=None,diagnostics=None):
     """Find exclusive note owners before projection; conflicts remain prose."""
     from collections import Counter
     cfg=settings(profile)
@@ -455,13 +466,26 @@ def note_publications(struct,groups,profile):
         for n in range(numbers[-1]+1,numbers[-1]+cfg["max_following_pages"]+1):
             if n in pages:
                 nearby.append(pages[n])
-        scope=collect_note_scope(nearby,fragments,cfg)
-        if scope.get("status")!="NEXT_DIFFERENT_CAPTION" or not scope["note_pages"]:
+        scope=collect_note_scope(nearby,fragments,cfg,verified_section_starts=verified_section_starts)
+        diagnostic={"table_id":tid,"grid_pages":numbers,"scope_status":scope.get("status"),
+                    "note_pages":[p["physical_page"] for p in scope["note_pages"]]}
+        if diagnostics is not None:
+            diagnostics.append(diagnostic)
+        if scope.get("status") not in {"NEXT_DIFFERENT_CAPTION","NEXT_VERIFIED_SECTION"} or not scope["note_pages"]:
             continue
         references=[]
         for n,fragment in zip(numbers,fragments):
             references.extend(cell_marker_evidence(pages[n],fragment,cfg)["references"])
+        if diagnostics is not None:
+            defs=definition_candidates(scope,cfg)
+            linked=link_marker_candidates(references,defs,cfg)
+            diagnostic.update(definition_status=defs["status"],definition_reason=defs.get("reason"),
+                detected_definitions=[d["marker"] for d in defs["definitions"]],
+                unassigned_blocks=defs["unassigned_blocks"],detected_reference_runs=len(references),
+                linked_reference_tokens=len(linked["links"]),unresolved_reference_tokens=len(linked["unresolved"]))
         projection=build_note_projection(scope,references,cfg)
+        if diagnostics is not None:
+            diagnostic["source_projection_verified"]=projection is not None
         if projection is None:
             continue
         # A reading-order locator must identify exactly one source text element.

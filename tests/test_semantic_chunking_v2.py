@@ -86,6 +86,11 @@ class SemanticChunkV2Tests(unittest.TestCase):
                          ["The source begins and remains unfinished","and continues on the next page."])
         self.assertEqual(sum(len(r.chunk_metadata.get("source_page_furniture",[])) for r in rows),3)
         self.assertFalse(any("Repeated source footer" in r.chunk_text for r in rows))
+        footer_only=make_doc()
+        footer_only.pages[1].elements=footer_only.pages[1].elements[1:]
+        result=chunk_semantic_v2(footer_only,policy)
+        self.assertTrue(any("2/Document" in r.chunk_text for r in result))
+        self.assertEqual(sum(len(r.chunk_metadata.get("source_page_furniture",[])) for r in result),2)
         for doc in (make_doc(font="Other"),make_doc(x=90),make_doc(continuation="New paragraph.\nSeparate text."),
                     make_doc(barrier=True)):
             result=chunk_semantic_v2(doc,policy)
@@ -153,6 +158,24 @@ class SemanticChunkV2Tests(unittest.TestCase):
         target=[c for c in rows if c.section_title=="Appendix A Schedule of Activities"]
         self.assertEqual(len(target),1)
         self.assertEqual(target[0].chunk_text,"Appendix A Schedule of Activities\n\nBody.")
+
+    def test_font_specific_prose_symbol_projection_preserves_source_hash(self):
+        import hashlib
+        from semantic_chunking_v2 import chunk_semantic_v2
+        from processing_profile import load_profile
+        policy=load_profile("profiles/regulatory_strict_prose.example.yml")["chunking"]
+        text="Dose \uf0b1 5; unknown \uf0b1."
+        runs=[{"text":"Dose ","font":"Body","line":0},{"text":"\uf0b1","font":"Symbol","line":0},
+              {"text":" 5; unknown \uf0b1.","font":"Body","line":0}]
+        el=PageElement(ElementType.TEXT,BBox(20,20,500,40),text=text,reading_order=0,runs=runs)
+        doc=DocumentStructure(file_path="test.pdf",file_name="test.pdf",doc_id="a"*64,page_count=1,
+            pages=[PageContent(page_number=1,width=600,height=800,elements=[el])])
+        row=chunk_semantic_v2(doc,policy)[0]
+        self.assertEqual(row.chunk_text,"Dose ± 5; unknown \uf0b1.")
+        source=row.chunk_metadata["prose_source_units"][0]
+        self.assertEqual(source["source_text_sha256"],hashlib.sha256(text.encode()).hexdigest())
+        self.assertEqual(source["symbol_mappings"][0]["source"],"\uf0b1")
+        self.assertEqual(el.text,text)
 
     def test_cross_block_heading_requires_exact_title_bold_alignment_and_adjacency(self):
         from semantic_chunking_v2 import chunk_semantic_v2,verified_printed_toc

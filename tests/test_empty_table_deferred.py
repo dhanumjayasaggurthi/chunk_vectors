@@ -99,6 +99,12 @@ class EmptyTableDeferredTests(unittest.TestCase):
                     page.draw_line((20,y),(180,y))
                 page.insert_text((30,193),"Label")
                 page.insert_text((110,193),"Value")
+                # MuPDF writes a redundant close-path after re, which pdfminer
+                # treats as a curve. Match the actual source rectangle operator.
+                for xref in page.get_contents():
+                    raw=pdf.xref_stream(xref)
+                    if b"re\nh\n" in raw:
+                        pdf.update_stream(xref,raw.replace(b"re\nh\n",b"re\n"))
                 pdf.save(path)
             with pdfplumber.open(path) as pdf:
                 original=pdf.pages[0]

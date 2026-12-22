@@ -126,7 +126,7 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
         # semantic-v2 or legacy fingerprints.
         identity["strict_prose_implementation_version"]=2
         if "paragraph_layout" in result["chunking"]:
-            identity["paragraph_layout_implementation_version"]=2
+            identity["paragraph_layout_implementation_version"]=3
     canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     result["_fingerprint"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return result
@@ -360,7 +360,7 @@ def validate_profile(profile: dict) -> None:
                 "min_lines","page_edge_fraction","x_tolerance_fraction",
                 "font_size_tolerance_pt","min_last_line_fullness","join_same_page",
                 "max_same_page_gap_pt","terminal_pattern","exclude_start_pattern"}
-        if prose!="strict_section_v1" or not isinstance(layout,dict) or not fields<=set(layout) or set(layout)-fields not in (set(),{"wrapped_heading_max_blocks","wrapped_heading_gap_pt"}):
+        if prose!="strict_section_v1" or not isinstance(layout,dict) or not fields<=set(layout) or not set(layout)-fields<={"wrapped_heading_max_blocks","wrapped_heading_gap_pt","prose_symbol_maps"}:
             raise ValueError("paragraph_layout requires strict prose and complete settings")
         for key in ("footer_number_pattern","terminal_pattern","exclude_start_pattern"):
             value=layout[key]
@@ -374,6 +374,11 @@ def validate_profile(profile: dict) -> None:
                           ("min_last_line_fullness",.6,1),("max_same_page_gap_pt",0,12)):
             if type(layout[key]) not in (int,float) or not lo<=layout[key]<=hi:
                 raise ValueError("Invalid paragraph_layout."+key)
+        if ("wrapped_heading_max_blocks" in layout)!=("wrapped_heading_gap_pt" in layout):
+            raise ValueError("Wrapped heading requires block and gap limits")
+        if "prose_symbol_maps" in layout:
+            from table_extractor import validate_table_symbol_maps
+            validate_table_symbol_maps(layout["prose_symbol_maps"])
         if "wrapped_heading_max_blocks" in layout:
             if type(layout["wrapped_heading_max_blocks"]) is not int or not 2<=layout["wrapped_heading_max_blocks"]<=4:
                 raise ValueError("Invalid wrapped heading block limit")

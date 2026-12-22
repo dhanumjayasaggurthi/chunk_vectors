@@ -241,7 +241,20 @@ def audit_strict_prose(struct,profile,native,note_owners=None):
             if (key,n) in seen or hashlib.sha256(part.encode()).hexdigest()!=source["text_sha256"]:
                 issues.append({"chunk_index":record["chunk_index"],"error":"duplicate_or_hash"})
             seen.add((key,n))
-            owners[key].append((n,part,record["chunk_index"]))
+            original=list(part)
+            substitutions=source.get("symbol_mappings",[])
+            seen_offsets=set()
+            for change in substitutions:
+                offset=change["offset"]
+                if offset in seen_offsets or not 0<=offset<len(original) or original[offset]!=change["replacement"]:
+                    issues.append({"chunk_index":record["chunk_index"],"error":"invalid_symbol_mapping"})
+                    continue
+                seen_offsets.add(offset)
+                original[offset]=change["source"]
+            restored="".join(original)
+            if substitutions and hashlib.sha256(restored.encode()).hexdigest()!=source.get("source_text_sha256"):
+                issues.append({"chunk_index":record["chunk_index"],"error":"symbol_source_hash"})
+            owners[key].append((n,restored,record["chunk_index"]))
     def canonical(value):
         return " ".join(value.split())
     for key in set(expected)|set(owners):
@@ -335,6 +348,21 @@ def write_preview(struct,profile,output_dir,source_pages,scope,source_sha,*,focu
     prose_audit=None
     json_rows_checked=None
     note_owners,note_tables=audit_table_note_ownership(struct,native)
+    if profile["chunking"].get("table_note_publication"):
+        from semantic_chunking_v2 import verified_printed_toc
+        from table_continuity import link_tables
+        from table_note_evidence import note_publications
+        policy=profile["chunking"]
+        cfg=policy["table_note_publication"]
+        starts={}
+        if cfg.get("stop_at_verified_section"):
+            toc=struct.toc or (verified_printed_toc(struct,policy["printed_toc"],policy.get("paragraph_layout"))
+                if policy.get("printed_toc") else [])
+            for entry in toc:
+                starts.setdefault(entry.page_number,[]).append(entry.title)
+        diagnostics=[]
+        note_publications(struct,link_tables(struct,policy),cfg,verified_section_starts=starts,diagnostics=diagnostics)
+        dump("table_note_diagnostics.json",diagnostics)
     if profile["chunking"].get("prose_policy")=="strict_section_v1":
         prose_audit=audit_strict_prose(struct,profile,native,note_owners)
         dump("prose_source_audit.json",prose_audit)
@@ -420,6 +448,66 @@ def diagnose_failed_page(path,number,output_dir):
     return report
 
 
+def independent_native_glyph_audit(path,output_dir):
+    """Compare full original native glyph inventory with published source ownership.
+
+    A character multiset per physical page is not a reading-order, rendered
+    semantic, image or OCR recall proof. Independent original PDF read makes
+    missing/extra native characters observable rather than trusting staging.
+    """
+    from collections import Counter,defaultdict
+    import fitz
+    root=Path(output_dir)
+    def load(name):
+        return json.loads((root/name).read_text(encoding="utf-8"))
+    audit=load("prose_source_audit.json")
+    grids=load("source_table_grids.json")
+    duplicate=load("table_duplicate_evidence.json")
+    rows=load("native_chunk_rows.json")
+    observed=defaultdict(list)
+    for block in audit["source_blocks"]:
+        # Read actual projections, not just the expected source string.
+        observed[block["locator"][0]].extend(owner["text"] for owner in block["owners"])
+    for block in audit["source_furniture"]:
+        observed[block["physical_page"]].append(block["text"])
+    from table_note_evidence import NOTE_BLOCKS_HEADER
+    for row in rows:
+        if row["chunk_metadata"].get("table_note_association"):
+            for line in row["chunk_text"].split(NOTE_BLOCKS_HEADER,1)[1].strip().splitlines():
+                note=json.loads(line)
+                for block in note["source_blocks"]:
+                    observed[block["physical_page"]].append(block["text"])
+    # The separate grid projection oracle checks the raw rows against these
+    # exact original retained cells; use pre-symbol-normalization source values.
+    parity={x["grid_sha256"] for x in duplicate if x["status"]=="GRID_GLYPH_PARITY"}
+    for item in grids:
+        grid=item["source_table"]
+        if grid["sha256"] not in parity:
+            continue
+        observed[item["physical_page"]].extend(cell for row in grid["source_cells"] for cell in row if cell)
+    def glyphs(value):
+        # Align only the pre-existing text cleanup contract.
+        return Counter(c for c in value if not c.isspace() and c not in ("\u00ad","¶"))
+    pages=[]
+    with fitz.open(path) as pdf:
+        for n,page in enumerate(pdf,1):
+            source=glyphs(page.get_text())
+            actual=glyphs("".join(observed[n]))
+            missing=source-actual
+            extra=actual-source
+            pages.append({"physical_page":n,"source_nonspace_glyphs":sum(source.values()),
+                "projected_nonspace_glyphs":sum(actual.values()),"missing_glyphs":sum(missing.values()),
+                "extra_glyphs":sum(extra.values()),"missing_characters":dict(missing),
+                "extra_characters":dict(extra)})
+    summary={"physical_pages":len(pages),"exact_pages":sum(not p["missing_glyphs"] and not p["extra_glyphs"] for p in pages),
+        "source_nonspace_glyphs":sum(p["source_nonspace_glyphs"] for p in pages),
+        "missing_glyphs":sum(p["missing_glyphs"] for p in pages),"extra_glyphs":sum(p["extra_glyphs"] for p in pages),
+        "non_parity_grids":len(grids)-len(parity),"reading_order_verified":False,"visual_ocr_recall_verified":False}
+    (root/"independent_native_glyph_audit.json").write_text(json.dumps({"summary":summary,"pages":pages},
+        ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+    return summary
+
+
 def full_preview(path,spec,profile,output_dir):
     from table_extractor import inject_table_text_into_elements
     from pdf_processor import DocumentStructure
@@ -457,6 +545,12 @@ def full_preview(path,spec,profile,output_dir):
         expected=set(spec.get("strict_visible_ruled_grid_sha256s",[]))
         rejected=set(spec.get("strict_rejected_white_fill_grid_sha256s",[]))
         if expected:
+            independent=independent_native_glyph_audit(path,output_dir)
+            report["independent_native_glyph_audit"]=independent
+            if (independent["missing_glyphs"] or independent["extra_glyphs"]
+                    or independent["non_parity_grids"] or independent["physical_pages"]!=spec["expected_pages"]):
+                report["status"]="QUALIFICATION_FAILED"
+                report["error"]="Independent original native glyph inventory mismatch"
             report["visible_ruled_grid_oracle"]={"expected":len(expected),"preserved":len(expected&actual),
                 "false_grid_count":len(rejected&actual),"unexpected_grid_count":len(actual-expected)}
             if actual!=expected or rejected&actual:

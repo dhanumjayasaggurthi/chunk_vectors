@@ -86,10 +86,27 @@ chunking:
     max_same_page_gap_pt: 3
     wrapped_heading_max_blocks: 3
     wrapped_heading_gap_pt: 4
+    # Unicode Consortium Adobe Symbol encoding; ambiguous mu/arrow extenders
+    # and private-use trademark variants deliberately stay source verbatim.
+    prose_symbol_maps:
+      Symbol:
+        "F02B": "002B"
+        "F02C": "002C"
+        "F02D": "2212"
+        "F03C": "003C"
+        "F03D": "003D"
+        "F03E": "003E"
+        "F067": "03B3"
+        "F0A3": "2264"
+        "F0B1": "00B1"
+        "F0B3": "2265"
+        "F0B4": "00D7"
+        "F0B7": "2022"
     terminal_pattern: '[.!?;:。！？؟।]\s*$'
     exclude_start_pattern: '^\s*(?:[\u2022\uF0B7\-–—]|\(?[0-9]+[.)])'
   table_grid_projection: json_rows_v1
   table_note_publication:
+    stop_at_verified_section: true
     caption_pattern: "(?im)^[ \\t]*table[ \\t]+(?P<table_id>[A-Za-z0-9.-]+)[ \\t]*:?[ \\t\\r\\n]+(?P<title>[^\\r\\n]+?)[ \\t]*$"
     continued_pattern: "(?i)\\bcont(?:inued)?\\.?\\b"
     notes_start_pattern: "(?i)^\\s*notes\\s*:"

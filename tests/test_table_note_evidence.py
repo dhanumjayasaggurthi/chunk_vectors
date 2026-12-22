@@ -19,6 +19,21 @@ def page(number,elements):
 
 
 class TableNoteEvidenceTests(unittest.TestCase):
+    def test_verified_next_section_closes_only_exact_top_source_title(self):
+        t=el("",[10,35,90,90],2,"table")
+        t.table_continuity={"fragment_index":0,"table_id":"T","source_pages":[1]}
+        one=page(1,[el("Table 1\nVisit schedule",[10,10,90,20],0),t])
+        two=page(2,[el("Schedule (cont.)",[10,2,90,9],0),
+            el("Table 1: Visit schedule",[10,10,90,20],1),el("Notes: original",[10,25,90,40],2)])
+        three=page(3,[el("Appendix B New section",[10,10,90,20],0),el("Body",[10,30,90,45],1)])
+        cfg=dict(PROFILE,stop_at_verified_section=True)
+        self.assertEqual(collect_note_scope([one,two,three],[t],cfg,
+            verified_section_starts={3:["Appendix B New section"]})["status"],"NEXT_VERIFIED_SECTION")
+        self.assertEqual(collect_note_scope([one,two,three],[t],cfg,
+            verified_section_starts={3:["Different title"]})["status"],"NEXT_CAPTION_UNRESOLVED")
+        self.assertEqual(collect_note_scope([one,two,three],[t],PROFILE,
+            verified_section_starts={3:["Appendix B New section"]})["status"],"NEXT_CAPTION_UNRESOLVED")
+
     def test_scope_matches_caption_with_optional_colon_and_stops_at_next_table(self):
         t=el("",[10,35,90,90],2,"table")
         t.table_continuity={"fragment_index":0,"table_id":"T","source_pages":[1]}
