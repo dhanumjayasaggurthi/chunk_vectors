@@ -1,5 +1,9 @@
 # Table fidelity and SmartHub retrieval contract — qualification checkpoint (2026-12-21)
 
+## Current verified native table/retrieval checkpoint — 260b56c
+
+[Passing BALATON job](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50947243327/job/157277634701) and [actual artifact](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50947243327/artifacts/17500528345): expected 17/17 visible physical grids, 13 white-fill pseudo-grids absent, 3 numeric-rule grids on p125 recovered, 14 logical whole tables (two continued tables) and 14 adjacent extractive summaries; all raw tables excluded from embedding, 120 source JSON logical rows checked. Note association oracles 23/55 and 19/39 definitions/references for the two schedules plus two independent exact superscript/cell notes on p125; 75 note source blocks exclusive. Table values unmodified. CI source-native glyph audit exact 264,704/264,704, 145/145 pages; full rendered recall, reading order and OCR semantics not verified. Older profile five primary exports byte-identical. CFR baseline 2,557/15,916 annotated glyphs despite keyed physical stage 15,916/15,916 and selected continuation 30,829/30,829; logical projection still guarded. FDA/NIH unavailable in CI. **NO-GO** for full release; see [latest checkpoint](PROJECT_STATUS.md). No SmartHub schema/production changes.
+
 **Release: NO-GO.** Existing qualification branch `fix/native-only-postgres-qualification`, direct draft [PR #10](https://github.com/dhanumjayasaggurthi/chunk_vectors/pull/10) to `main`. Main at initial comparison `86e48c81bbba622acb4982949df9fdf954b6f02d`, branch `691e114b31c4ffccce14befde34dd726f8f09793`: 613 ahead, 0 behind. This is a full integration PR, not a narrow patch. Check live head and CI before resuming.
 
 ## Contract and decisions

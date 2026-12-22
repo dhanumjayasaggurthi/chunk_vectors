@@ -1,5 +1,11 @@
 # Real public-document PostgreSQL-style chunk preview
 
+## Latest verified strict preview — 260b56c (2026-12-21)
+
+[Actual passing job](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50947243327/job/157277634701) | [download verified ZIP](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50947243327/artifacts/17500528345) | SHA-256 `72ce42aa75142665a7d4807166e602b6bdb063f845d0bc0d551ae1ea0d6642c3`.
+
+All 145 physical pages, 709 rows (681 text, 14 complete raw tables, 14 summaries), 17 physical grids, 264,704 exact native nonspace glyphs, zero missing/extra and no structural/budget errors. CSV, JSON and native row text, IDs, indexes and both neighbor links checked; every raw table excluded from embedding and its adjacent summary linked. Source ownership 1,502/1,502; 75 note blocks, 129 furniture blocks separately retained. P125 three grids recovered, two inline notes linked by exact superscript/cell geometry, two schedule note oracles passed. Title wraps p1/p14 pass. Old profile exports byte-identical. 550 chunks below soft minimum; actual source labels/paragraph boundaries retained, semantic adjudication still required. 17 unresolved regions (14 vector-outline questionnaire pages and 3 retained redaction regions), 2 visual assets. Strict preview elapsed 24.832 s on CI, not a live performance guarantee. The ZIP includes full/selected/strict projections, independent glyph audit, manifests, source grids, prose ownership, note diagnostics and token inventory. Preview does not generate vectors or write DB. Full rendered OCR/semantic fidelity is not yet verified. See [project status](PROJECT_STATUS.md).
+
 Qualification only. No database writes, embeddings, translation, production identity migration, or API changes.
 
 Source: [BALATON official protocol](https://cdn.clinicaltrials.gov/large-docs/05/NCT04740905/Prot_000.pdf), `Prot_000.pdf`, 145 physical pages. Source SHA-256 `3f05089d21bbb632d07c43f24b42182132b3feec555748d2d2738959d9ba933d`. Tested code `fe589c33cb85ce5d3405dfd089e9ec9f497e1c50`, [actual public CI job](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50858956164/job/156975366878), [download actual row artifact](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50858956164/artifacts/17461958161) (GitHub access and retention apply).

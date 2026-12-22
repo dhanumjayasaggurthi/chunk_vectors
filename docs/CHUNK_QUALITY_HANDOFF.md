@@ -1,5 +1,9 @@
 # Strict chunk quality handoff
 
+## Latest handoff — exact tested code 260b56c (2026-12-21)
+
+Read [current detailed checkpoint](PROJECT_STATUS.md) first. [Full original passing BALATON artifact](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50947243327/artifacts/17500528345) has 709 rows, 17 physical grids, 14 complete raw/summary pairs, four note associations, two verified title-field wraps, 264,704 native nonspace glyphs across all 145 pages with zero missing/extra; 1,502/1,502 retained ordinary blocks; strict old-profile output compatibility verified. 550 short rows kept under the source-boundary contract (soft target only); full semantic recall not certified. 14 vector-outline OCR pages and 3 redaction regions pending, 2 visual assets retained. Full release NO-GO: CFR baseline coverage, denied FDA/NIH sources, real provider reconciliation and production-equivalent throughput. No deployment/live writes. Earlier parser-specific first inline-note failure fixed and exact pinned-oracle CI passes. Use original plus the actual artifact, not fabricated examples.
+
 Read PROJECT_STATUS.md, TABLE_RETRIEVAL_QUALIFICATION.md, CHUNK_PREVIEW_BALATON.md, OPERATIONS.md and PRODUCTION_QUALIFICATION.md. Check live branch head and PR #10 against main, exact CI results and artifacts. Do not infer success from old commits.
 
 ## Operator contract

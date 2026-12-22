@@ -1,5 +1,9 @@
 # Operations, recovery and demo runbook
 
+## Current native qualification action — no live writes
+
+Use `python tests/public_chunk_preview.py --case balaton_soa --profile profiles/regulatory_strict_prose.example.yml --output-dir strict-chunk-preview` for the passing 145-page read-only original. [Actual final CI artifact](https://github.com/dhanumjayasaggurthi/chunk_vectors/actions/runs/50947243327/artifacts/17500528345), executable revision `260b56c`; verify manifest, independent glyph audit, note diagnostics, native/legacy row parity, raw exclusion and pending source regions. 709 rows, 17 grids, all four note and both wrapped-title oracles pass. Source/native glyph coverage is not OCR accuracy. Keep 14 vector-outline pages pending OCR and 3 redaction regions retained; don't publish unresolved visual values. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for exact failed gates. The next real source operation may be isolated, capture-only shadow pilot only after explicit operator approval of source/destination/profile; do not initialize/alter schema, purge data, release chunks or invoke production embeddings. For provider/scale qualification use approved existing runbooks, receipts and original-source hashes; target 4,167 accepted docs/h over 48h, not one-PDF timing. No pilot or live writes occurred in this session.
+
 Use the [README](../README.md) for setup and [architecture](ARCHITECTURE.md) for the final data contract. Do not treat old benchmark-specific values or proof files as production requirements.
 
 ## Startup and health
