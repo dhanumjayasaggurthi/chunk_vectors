@@ -255,10 +255,12 @@ def _inline_definition(block,cfg):
     words=block["text"].split(maxsplit=1)
     # Parser line IDs and whitespace-only spans differ by MuPDF version.
     # Require the same physical baseline and a separated source label; never
-    # accept a genuine second body line or infer an absent marker.
+    # accept a genuine second body line or infer an absent marker. Permit
+    # up to one body-font em of whitespace: newer parsers can separate the
+    # leading space into its own span, moving the nonempty body span right.
     if (len(words)!=2 or words[0]!=mark["text"].strip()
             or not 0<mark["size_pt"]<=body["size_pt"]*cfg["definition_marker_max_size_ratio"]
-            or not -1<=body["bbox"][0]-mark["bbox"][2]<=cfg["definition_min_indent_pt"]
+            or not -1<=body["bbox"][0]-mark["bbox"][2]<=body["size_pt"]
             or abs(mark["bbox"][1]-body["bbox"][1])>body["size_pt"]*0.5
             or any(abs(r["bbox"][1]-body["bbox"][1])>body["size_pt"]*0.5 for r in runs[1:])
             or not block["text"].rstrip().endswith(".")):

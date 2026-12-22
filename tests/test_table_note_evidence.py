@@ -90,7 +90,13 @@ class TableNoteEvidenceTests(unittest.TestCase):
         split.elements[2].text="a\nCorrect source note."
         self.assertIsNotNone(build_note_projection(
             inline_numeric_note_scope(split,split.elements[1],refs,cfg),refs,cfg))
-        for change in ("mismatch","distance","competing","unproved","next_line"):
+        spaced=deepcopy(source)
+        spaced.elements[2].runs.insert(1,run(" ",[15,69,22,82],0,10))
+        spaced.elements[2].runs[2]["text"]="Correct source note."
+        spaced.elements[2].runs[2]["bbox"][0]=22
+        self.assertIsNotNone(build_note_projection(
+            inline_numeric_note_scope(spaced,spaced.elements[1],refs,cfg),refs,cfg))
+        for change in ("mismatch","distance","competing","unproved","next_line","excess_indent"):
             from copy import deepcopy
             p=deepcopy(source)
             grid=p.elements[1]
@@ -99,6 +105,7 @@ class TableNoteEvidenceTests(unittest.TestCase):
             if change=="competing":p.elements[3].bbox.y0=84
             if change=="unproved":grid.source_table["numeric_rule_recovery"]["source_character_projection_verified"]=False
             if change=="next_line":p.elements[2].runs[1]["bbox"][1]+=10
+            if change=="excess_indent":p.elements[2].runs[1]["bbox"][0]+=20
             self.assertIsNone(inline_numeric_note_scope(p,grid,refs,cfg),change)
 
     def test_invalid_profile(self):
