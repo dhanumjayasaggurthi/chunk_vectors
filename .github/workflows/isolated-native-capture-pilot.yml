@@ -1,0 +1,74 @@
+name: Isolated native capture pilot
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/isolated-native-capture-pilot.yml'
+      - 'tests/isolated_native_capture_pilot.py'
+      - 'page_stage.py'
+      - 'retention_batch.py'
+      - 'pdf_processor.py'
+      - 'table_extractor.py'
+      - 'visual_evidence.py'
+      - 'processing_profile.py'
+      - 'profiles/regulatory_strict_prose.example.yml'
+      - 'profiles/visual_evidence_native.example.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture-public-pdfs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: capture_pilot
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d capture_pilot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install "PyMuPDF==1.28.2" "pdfplumber==0.11.10" "pdfminer.six==20260107" pillow requests psycopg2-binary pgvector tiktoken PyYAML
+      - name: Configure only the disposable CI database
+        run: |
+          cat > config.ini <<'EOF'
+          [POSTGRES]
+          host=localhost
+          port=5432
+          database=capture_pilot
+          user=postgres
+          password=test
+          schema=pilot_ci
+          folder=ci
+          [GCP]
+          gcp_key_path=not-used.json
+          EOF
+          address="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${{ job.services.postgres.id }}")"
+          test -n "$address"
+          echo "CAPTURE_PILOT_SERVICE_ADDRESS=$address" >> "$GITHUB_ENV"
+      - name: Capture, interrupt and resume, independently verify and replay
+        env:
+          CAPTURE_PILOT_TEST_DB: '1'
+        run: python tests/isolated_native_capture_pilot.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-native-capture-pilot
+          path: pilot-output/
+          retention-days: 14
+          if-no-files-found: error
