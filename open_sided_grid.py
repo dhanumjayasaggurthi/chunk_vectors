@@ -142,8 +142,10 @@ def keyed_source_grid(candidate, key_column, *, max_json_bytes=8_000_000):
 
     The candidate detector has already assigned original glyphs to physical
     cells. Require a nonempty configured key in every segmented band. Empty
-    keys are ambiguous: retain physical evidence instead of guessing that
-    an adjacent row continues. Full-width spanning bands retain null slots.
+    keys with nonempty cells are ambiguous: retain physical evidence instead
+    of guessing that an adjacent row continues. One completely blank trailing
+    ruled band is retained verbatim; internal blank bands are ambiguous.
+    Full-width spanning bands retain null slots.
     """
     from types import SimpleNamespace
     import hashlib
@@ -156,12 +158,14 @@ def keyed_source_grid(candidate, key_column, *, max_json_bytes=8_000_000):
         return None
     cells=[]
     rows=[]
-    for band in candidate["bands"]:
+    for index,band in enumerate(candidate["bands"]):
         physical=band["cells"]
         if band["kind"]=="segmented" and len(physical)==width:
             values=[cell["text"] for cell in physical]
             boxes=[cell["bbox"] for cell in physical]
-            if not values[key_column].strip():
+            if not values[key_column].strip() and not (
+                    index==len(candidate["bands"])-1 and index>0
+                    and not any(value.strip() for value in values)):
                 return None
         elif band["kind"]=="spanning" and len(physical)==1 and physical[0]["text"].strip():
             values=[physical[0]["text"]]+[None]*(width-1)

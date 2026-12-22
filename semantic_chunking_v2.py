@@ -428,7 +428,13 @@ def grid_text_duplicate_evidence(page,elements,policy):
         if any(other is not table and overlaps(region,other_region) for other,other_region in tables):
             data["reason"]="COMPETING_GRIDS"
             continue
-        if grid.get("format")!="pdfplumber_cells_v1" or not grid.get("cell_bboxes"):
+        keyed=(grid.get("format")=="open_sided_ruled_cells_v1"
+               and policy.get("open_sided_projection")=="source_bound_keyed_v1")
+        if keyed:
+            from open_sided_grid import validate_keyed_binding
+            evidence=getattr(page,"open_sided_band_evidence",None)
+            validate_keyed_binding(grid,evidence["candidate"] if evidence else None)
+        if (not keyed and grid.get("format")!="pdfplumber_cells_v1") or not grid.get("cell_bboxes"):
             data["reason"]="UNSUPPORTED_GRID_FORMAT"
             continue
         expected=glyphs(value for row in grid["source_cells"] for value in row)
@@ -514,6 +520,11 @@ def _whole_grid_summary(fragments, policy, count, section):
     limitation="Discovery aid only; inspect the linked original grid and source footnotes."
     base=(f"Source table: {info['column_count']} columns on physical pages "
           f"{info['page_start']}–{info['page_end']}.")
+    if info.get("keyed_projection"):
+        caption=info.get("source_caption","")
+        candidate=base+"\nSource caption: "+caption
+        if caption and count(title+candidate+"\n"+limitation)<=policy["max_tokens"]//2:
+            base=candidate
     if section:
         candidate=base+"\nSection: "+section
         if count(title+candidate+"\n"+limitation)<=policy["max_tokens"]//2:
@@ -790,8 +801,15 @@ def _units(struct,policy,links=None,note_groups=None,note_owners=None,furniture=
                 yield Unit(page.raw_text.strip(),page.page_number,source_end,
                            tuple(headings),"text")
         redundant = _redundant_native_cells(page, elements, policy)
-        proved,_=grid_text_duplicate_evidence(page,elements,policy)
+        proved,dedup_report=grid_text_duplicate_evidence(page,elements,policy)
         redundant.update(proved)
+        if policy.get("open_sided_projection")=="source_bound_keyed_v1":
+            for element in elements:
+                if (getattr(element,"source_table",None) or {}).get("format")=="open_sided_ruled_cells_v1":
+                    report=[r for r in dedup_report if r["table_order"]==element.reading_order]
+                    if len(report)!=1 or report[0]["status"]!="GRID_GLYPH_PARITY":
+                        raise ValueError("OPEN_SIDED_PROJECTION_UNVERIFIED_GRID_GLYPH_PARITY: "+
+                                         str(report[0].get("reason") if report else "MISSING"))
         wrapped=wrapped_heading_matches(page,elements,strict_levels,policy.get("paragraph_layout"))
         wrapped_fields=wrapped_title_field_matches(page,elements,policy.get("paragraph_layout")) if strict else {}
         consumed=set()
@@ -839,7 +857,15 @@ def _units(struct,policy,links=None,note_groups=None,note_owners=None,furniture=
             kind=getattr(el.element_type,"value",str(el.element_type))
             source=getattr(el,"source_table",None)
             if source and source.get("format")=="open_sided_ruled_cells_v1":
-                raise ValueError("OPEN_SIDED_LOGICAL_PROJECTION_UNQUALIFIED: extraction evidence only")
+                info=getattr(el,"table_continuity",{}) or {}
+                if (policy.get("open_sided_projection")!="source_bound_keyed_v1"
+                        or info.get("keyed_projection")!="source_bound_keyed_v1"
+                        or not info.get("physical_rule_binding_verified")
+                        or policy.get("table_grid_projection")!="json_rows_v1"
+                        or policy.get("table_storage_mode")!="whole_v1"
+                        or policy.get("table_row_mode")!="rows"
+                        or not strict):
+                    raise ValueError("OPEN_SIDED_LOGICAL_PROJECTION_UNQUALIFIED: extraction evidence only")
             if (kind=="table" and policy.get("physical_table_body_mode","none")=="lines"
                     and getattr(el,"physical_table_body",None) is not None):
                 if not source:
@@ -1393,6 +1419,11 @@ def chunk_semantic_v2(struct,policy):
                 ),
             })
         if first.whole_table:
+            if table_info.get("keyed_projection"):
+                item.chunk_metadata.update(table_keyed_projection=table_info["keyed_projection"],
+                    table_physical_rule_binding_verified=True, table_logical_rows_verified=False,
+                    table_source_grid_format=table_info["source_grid_format"],
+                    table_source_caption=table_info["source_caption"])
             if table_info.get("table_note_association"):
                 item.chunk_metadata["table_note_association"]=table_info["table_note_association"]
             item.chunk_metadata.update(table_storage_mode="whole_v1",

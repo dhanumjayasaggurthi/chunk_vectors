@@ -81,7 +81,7 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
             "chunking.table_x_tolerance", "chunking.merge_cross_page_paragraphs",
             "chunking.page_join_edge_fraction",
             "chunking.small_chunk_max_pages", "chunking.small_chunk_max_tables",
-            "chunking.ocr_context_mode", "chunking.table_storage_mode",
+            "chunking.ocr_context_mode", "chunking.ocr_native_reconciliation", "chunking.table_storage_mode",
             "chunking.whole_table_max_bytes", "existing_chunks.exclude_note_value",
             "embedding.enabled", "embedding.batch_size",
             "embedding.dimensions", "embedding.deployment", "embedding.model",
@@ -141,10 +141,10 @@ def validate_profile(profile: dict) -> None:
                      "boundary_mode", "table_continuation", "table_row_mode",
                      "max_table_pages", "table_edge_fraction", "table_x_tolerance",
                      "table_summary_mode", "physical_table_body_mode", "merge_cross_page_paragraphs", "page_join_edge_fraction",
-                     "small_chunk_max_pages", "small_chunk_max_tables", "ocr_context_mode",
+                     "small_chunk_max_pages", "small_chunk_max_tables", "ocr_context_mode", "ocr_native_reconciliation",
                      "table_storage_mode", "whole_table_max_bytes", "table_caption_pattern",
                      "table_continued_pattern", "table_max_header_rows", "table_text_dedup_mode", "table_text_dedup_tolerance_pt",
-                     "prose_policy", "default_section_title", "printed_toc", "table_grid_projection", "table_note_publication", "paragraph_layout"},
+                     "prose_policy", "default_section_title", "printed_toc", "table_grid_projection", "table_note_publication", "paragraph_layout", "open_sided_projection"},
         "embedding": {"enabled", "reuse_existing", "batch_size",
                       "dimensions", "deployment", "model", "progress_every_batches",
                       "batch_tokens", "rpm", "tpm", "max_attempts",
@@ -200,6 +200,16 @@ def validate_profile(profile: dict) -> None:
     mode=chunking.get("boundary_mode","v1")
     if mode not in {"v1","semantic_v2"}:
         raise ValueError("chunking.boundary_mode must be v1 or semantic_v2")
+    if "ocr_native_reconciliation" in chunking:
+        from ocr_reconciliation import MODE
+        if (chunking["ocr_native_reconciliation"] != MODE
+                or chunking.get("boundary_mode") != "semantic_v2"
+                or not profile.get("extraction", {}).get("vector_outline_ocr")
+                or profile.get("extraction", {}).get("visual_processing") != "preserve_defer"
+                or profile.get("deferred_ocr", {}).get("bbox_detail", "word") != "word"
+                or profile.get("deferred_ocr", {}).get("full_page_ocr_min_native_chars", 0)):
+            raise ValueError("Outline native/OCR reconciliation requires semantic_v2, "
+                             "preserve_defer vector_outline_ocr and uncoalesced word OCR")
     ocr_context=chunking.get("ocr_context_mode","regions")
     if ocr_context not in ("regions","page_regions_v1"):
         raise ValueError("Invalid chunking.ocr_context_mode")
@@ -407,6 +417,21 @@ def validate_profile(profile: dict) -> None:
         raise ValueError("Invalid table_text_dedup_tolerance_pt")
     if dedup=="grid_glyph_parity_v1" and (storage!="whole_v1" or mode!="semantic_v2" or row_mode!="rows"):
         raise ValueError("Grid text deduplication requires intact source table projection")
+    keyed_projection=chunking.get("open_sided_projection","none")
+    if keyed_projection not in ("none","source_bound_keyed_v1"):
+        raise ValueError("Invalid chunking.open_sided_projection")
+    if keyed_projection=="source_bound_keyed_v1":
+        extract=profile.get("extraction",{})
+        if (mode!="semantic_v2" or row_mode!="rows" or storage!="whole_v1"
+                or projection!="json_rows_v1" or dedup!="grid_glyph_parity_v1"
+                or continuation!="captioned_multirow_v1"
+                or prose!="strict_section_v1" or not extract.get("native_open_sided_evidence")
+                or extract.get("native_open_sided_key_column") is None
+                or not extract.get("capture_rich_text")
+                or profile["extracted_content"].get("source_hash_column")!="source_hash"):
+            raise ValueError("Source-bound keyed projection requires strict JSON whole-table mode, source-bound keyed extraction and rich glyph parity")
+        if not {"identity","continued"}.issubset(re.compile(chunking["table_caption_pattern"]).groupindex):
+            raise ValueError("Source-bound keyed caption pattern requires identity and continued named groups")
     if "table_text_dedup_tolerance_pt" in chunking and dedup!="grid_glyph_parity_v1":
         raise ValueError("Grid text tolerance requires grid_glyph_parity_v1")
     if storage not in ("row_chunks","whole_v1"):
@@ -628,4 +653,5 @@ def validate_profile(profile: dict) -> None:
     for area in ("output", "existing_chunks", "extracted_content"):
         if not isinstance(profile[area], dict):
             raise ValueError(area + " must be an object")
+
 

@@ -45,6 +45,20 @@ class OpenSidedProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"requires physical"):
             validate_keyed_binding(grid,None)
 
+    def test_only_completely_blank_trailing_ruled_band_is_retained(self):
+        from open_sided_grid import keyed_source_grid, validate_keyed_binding
+        p=fixture()
+        # Preserve the actual trailing rule while removing all its glyphs.
+        p.chars=[c for c in p.chars if c["text"]!="E"]
+        _,candidate=recover_open_sided_grid(p)
+        grid=keyed_source_grid(candidate,0)
+        self.assertEqual(grid["source_cells"][-1],["","",""])
+        validate_keyed_binding(grid,candidate)
+        # A blank internal ruled band does not establish a logical key.
+        p.chars=[c for c in p.chars if c["text"]!="D"]
+        _,candidate=recover_open_sided_grid(p)
+        self.assertIsNone(keyed_source_grid(candidate,0))
+
     def test_missing_separator_rejected(self):
         p=fixture(); p.vertical_edges.pop()
         self.assertEqual(recover_open_sided_grid(p),("UNSYNCHRONIZED_SEGMENTS",None))
@@ -83,4 +97,5 @@ class OpenSidedProbeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 

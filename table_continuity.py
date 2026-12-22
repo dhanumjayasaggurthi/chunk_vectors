@@ -80,7 +80,7 @@ def _merged_header(element, maximum):
     return (),()
 
 
-def _caption_context(page, table, caption, continued):
+def _caption_context(page, table, caption, continued, *, keyed_projection=False):
     """Only actual native text above this table, not its own cell values."""
     blocks=[el for el in page.elements
             if getattr(getattr(el,"element_type",None),"value","")=="text"
@@ -89,6 +89,17 @@ def _caption_context(page, table, caption, continued):
     text="\n".join(str(el.text) for el in sorted(blocks,key=lambda e:(e.bbox.y0,e.bbox.x0)))
     if len(text)>32768:
         return "",False
+    if keyed_projection:
+        # Capture groups distinguish the base caption from continuation suffix;
+        # an unrelated "continued" marker elsewhere does not prove linkage.
+        matches=list(caption.finditer(text))
+        if len(matches)!=1:
+            return "",False
+        identity=matches[0].group("identity")
+        marker=matches[0].group("continued")
+        if not identity or (marker and not continued.fullmatch(marker.strip())):
+            return "",False
+        return " ".join(identity.split()),bool(marker)
     hits={re.sub(r"\s+"," ",m.group(0)).strip().casefold()
           for m in caption.finditer(text)}
     return (next(iter(hits)) if len(hits)==1 else ""),bool(continued.search(text))
@@ -117,7 +128,7 @@ def _is_keyed(element):
     return (getattr(element,"source_table",None) or {}).get("format")=="open_sided_ruled_cells_v1"
 
 
-def _keyed_captioned_candidate(prev_page,prev,page,nxt,*,edge_fraction,x_tolerance,caption,continued):
+def _keyed_captioned_candidate(prev_page,prev,page,nxt,*,edge_fraction,x_tolerance,caption,continued,keyed_projection=False):
     """Link source-bound keyed fragments, not infer missing or merged body rows.
 
     A repeated caption plus explicit continuation, exact leading header,
@@ -145,9 +156,9 @@ def _keyed_captioned_candidate(prev_page,prev,page,nxt,*,edge_fraction,x_toleran
     if any(abs(x/prev_page.width-y/page.width)>x_tolerance
            for box1,box2 in zip(left,right) for x,y in zip((box1[0],box1[2]),(box2[0],box2[2]))):
         return False
-    c1,_=_caption_context(prev_page,prev,caption,continued)
-    c2,marker=_caption_context(page,nxt,caption,continued)
-    return bool(c1 and c1==c2 and marker)
+    c1,_=_caption_context(prev_page,prev,caption,continued,keyed_projection=keyed_projection)
+    c2,marker=_caption_context(page,nxt,caption,continued,keyed_projection=keyed_projection)
+    return bool(c1 and c1.casefold()==c2.casefold() and marker)
 
 
 def link_tables(struct, policy):
@@ -171,6 +182,10 @@ def link_tables(struct, policy):
         caption=re.compile(policy["table_caption_pattern"])
         continued=re.compile(policy["table_continued_pattern"])
         max_header_rows=policy["table_max_header_rows"]
+    keyed_projection=policy.get("open_sided_projection")=="source_bound_keyed_v1"
+    if keyed_projection and (mode!="captioned_multirow_v1" or not
+            {"identity","continued"}.issubset(caption.groupindex)):
+        raise ValueError("Invalid source-bound keyed continuation policy")
     skips={}
     pages=sorted(struct.pages,key=lambda p:p.page_number)
     groups=[]
@@ -188,6 +203,9 @@ def link_tables(struct, policy):
             if getattr(getattr(el,"element_type",None),"value","")
                == "table" and getattr(el,"source_table",None)
         ]
+        if (keyed_projection and getattr(page,"open_sided_band_evidence",None)
+                and not any(_is_keyed(el) for el in page_tables)):
+            raise ValueError("OPEN_SIDED_PROJECTION_UNQUALIFIED_BANDS")
         for index,element in enumerate(page_tables):
             if (policy.get("physical_table_body_mode","none")=="lines"
                     and getattr(element,"physical_table_body",None) is not None):
@@ -207,7 +225,8 @@ def link_tables(struct, policy):
                     # header detection or link to a different source format.
                     if mode=="captioned_multirow_v1" and _keyed_captioned_candidate(
                             last_page,last_element,page,element,edge_fraction=edge,
-                            x_tolerance=tolerance,caption=caption,continued=continued):
+                            x_tolerance=tolerance,caption=caption,continued=continued,
+                            keyed_projection=keyed_projection):
                         skip=1
                 elif _candidate(last_page,last_element,page,element,
                               edge_fraction=edge,x_tolerance=tolerance):
@@ -220,6 +239,19 @@ def link_tables(struct, policy):
                 # A mixed header contract within one group is ambiguous.
                 if skip and len(last_group)>1 and skip!=skips[id(last_element)]:
                     skip=0
+            if keyed_projection and _is_keyed(element):
+                from open_sided_grid import validate_keyed_binding
+                evidence=getattr(page,"open_sided_band_evidence",None)
+                if not evidence:
+                    raise ValueError("OPEN_SIDED_PROJECTION_MISSING_BINDING")
+                validate_keyed_binding(element.source_table,evidence["candidate"])
+                identity,marker=_caption_context(page,element,caption,continued,keyed_projection=True)
+                if not identity or not _header(element):
+                    raise ValueError("OPEN_SIDED_PROJECTION_UNVERIFIED_CAPTION_OR_HEADER")
+                # A continued caption must link to the immediately preceding
+                # fragment. Never silently split an oversized/incomplete table.
+                if marker and not skip:
+                    raise ValueError("OPEN_SIDED_PROJECTION_UNVERIFIED_CONTINUATION")
             skips[id(element)]=skip
             if skip:
                 last_group.append((page,element))
@@ -268,6 +300,10 @@ def link_tables(struct, policy):
             if _is_keyed(element):
                 info["logical_rows_verified"]=False
                 info["source_grid_format"]=element.source_table["format"]
+                if keyed_projection:
+                    info["keyed_projection"]="source_bound_keyed_v1"
+                    info["physical_rule_binding_verified"]=True
+                    info["source_caption"]=_caption_context(group[0][0],group[0][1],caption,continued,keyed_projection=True)[0]
             element.table_continuity=info
         result[group_id]=[el for _,el in group]
     return result

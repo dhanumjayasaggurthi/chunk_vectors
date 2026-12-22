@@ -1177,14 +1177,33 @@ def retrieval_results(profile,doc_id,source_hash,expected_candidates,expected_as
     """
     from db import get_conn
     n=tables(profile)
-    fingerprint=ocr_fingerprint(settings(profile))
+    cfg=settings(profile)
+    fingerprint=ocr_fingerprint(cfg)
+    from ocr_reconciliation import MODE, reconcile_outline_words
+    reconcile=profile.get("chunking",{}).get("ocr_native_reconciliation")==MODE
+    outline_columns=""
+    outline_join=""
+    if reconcile:
+        if cfg["bbox_detail"]!="word" or cfg["full_page_ocr_min_native_chars"]:
+            raise ValueError("Outline reconciliation requires uncoalesced word-level OCR")
+        # Only load persisted word geometry/page JSON for detected full-page
+        # outlines. Other OCR assets and legacy SQL/result contracts unchanged.
+        outline_columns=""",
+            CASE WHEN j.source_ref->>'detector'='vector_outline_density_v1' THEN j.source_ref END,
+            CASE WHEN j.source_ref->>'detector'='vector_outline_density_v1' THEN j.ocr_regions END,
+            p.page_width,p.page_height,p.page_rotation,p.elements"""
+        outline_join=f"""LEFT JOIN {n['published']} p ON p.doc_id=j.doc_id
+              AND p.page_number=j.page_number AND p.source_hash=j.source_hash
+              AND p.extraction_hash=j.extraction_hash
+              AND j.source_ref->>'detector'='vector_outline_density_v1'"""
     conn=get_conn()
     try:
         with conn.cursor() as cur:
             cur.execute(f"""SELECT j.asset_id,j.page_number,j.kind,j.bbox,j.status,
-                    j.ocr_text,j.confidence,j.language,j.error_code
+                    j.ocr_text,j.confidence,j.language,j.error_code{outline_columns}
                 FROM {n['ocr']} j JOIN {n['docs']} d ON d.doc_id=j.doc_id
                   AND d.source_hash=j.source_hash AND d.extraction_hash=j.extraction_hash
+                {outline_join}
                 WHERE j.doc_id=%s AND j.source_hash=%s AND j.ocr_hash=%s
                 ORDER BY j.page_number,j.asset_id""",(doc_id,source_hash,fingerprint))
             rows=cur.fetchall()
@@ -1201,14 +1220,26 @@ def retrieval_results(profile,doc_id,source_hash,expected_candidates,expected_as
             raise ValueError("OCR asset identity mismatch")
     parts=[]
     visual=set()
-    for aid,page,kind,bbox,status,text,confidence,language,error in rows:
+    for row in rows:
+        aid,page,kind,bbox,status,text,confidence,language,error=row[:9]
+        reconciliation=None
+        if reconcile:
+            ref,regions,width,height,rotation,elements=row[9:]
+            if ref is not None:
+                if kind!="vector_region" or status!="TEXT_READY" or not text.strip():
+                    raise ValueError("Outline OCR transcription incomplete; review before publication")
+                text,reconciliation=reconcile_outline_words(
+                    text,regions,ref,bbox,page=page,width=width,height=height,
+                    rotation=rotation,elements=elements,dpi=cfg["render_dpi"])
         if kind in ("chart","vector_region") or status=="VISUAL_PENDING":
             visual.add(page)
         if status=="TEXT_READY" and text.strip():
-            parts.append({"page":page,"kind":"ocr","text":text,
-                          "provenance":{"asset_id":aid,"ocr_hash":fingerprint,"bbox":bbox,
-                                        "confidence":confidence,"language":language,
-                                        "source_facts_verified":False}})
+            provenance={"asset_id":aid,"ocr_hash":fingerprint,"bbox":bbox,
+                        "confidence":confidence,"language":language,"source_facts_verified":False}
+            if reconciliation is not None:
+                provenance.update({"native_ocr_reconciliation":reconciliation,
+                                   "text_offset_reference":"reconciled_ocr_projection"})
+            parts.append({"page":page,"kind":"ocr","text":text,"provenance":provenance})
     return parts,sorted(visual)
 
 
@@ -1392,3 +1423,4 @@ def main(argv=None):
 
 if __name__=="__main__":
     raise SystemExit(main())
+

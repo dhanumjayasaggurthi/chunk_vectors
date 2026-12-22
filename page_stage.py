@@ -190,7 +190,7 @@ def extraction_fingerprint(profile) -> str:
     if cfg["native_open_sided_evidence"]:
         semantic["native_open_sided_evidence_version"]=1
     if cfg["native_open_sided_key_column"] is not None:
-        semantic["native_open_sided_keyed_grid"]={"version":1,"key_column":cfg["native_open_sided_key_column"]}
+        semantic["native_open_sided_keyed_grid"]={"version":2,"key_column":cfg["native_open_sided_key_column"]}
     if cfg["capture_form_widgets"]:
         semantic["form_widget_projection_version"]=2
     # Deferred visual preservation changes page content; version it independently.
