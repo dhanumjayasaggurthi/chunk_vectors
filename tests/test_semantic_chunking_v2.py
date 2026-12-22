@@ -54,6 +54,32 @@ def config(**overrides):
 
 
 class SemanticChunkV2Tests(unittest.TestCase):
+    def test_wrapped_labeled_title_requires_aligned_value_and_complete_runs(self):
+        from semantic_chunking_v2 import wrapped_title_field_matches
+        from processing_profile import load_profile
+        cfg=load_profile("profiles/regulatory_strict_prose.example.yml")["chunking"]["paragraph_layout"]
+        def run(text,x,y,end,bold=True,font="Body"):
+            return {"text":text,"font":font,"size_pt":10,"line":0,"bold":bold,
+                    "bbox":[x,y,end,y+11]}
+        def block(runs,order):
+            b=[min(r["bbox"][0] for r in runs),min(r["bbox"][1] for r in runs),
+               max(r["bbox"][2] for r in runs),max(r["bbox"][3] for r in runs)]
+            return PageElement(ElementType.TEXT,BBox(*b),text=" ".join(r["text"] for r in runs),
+                               reading_order=order,runs=runs)
+        title=block([run("TITLE:",10,10,40),run("A LONG TITLE",70,10,170)],0)
+        continuation=block([run("CONTINUES HERE",70,26,160)],1)
+        next_label=block([run("DATE:",10,48,40),run("TODAY",70,48,100)],2)
+        page=PageContent(page_number=1,width=200,height=300,elements=[])
+        self.assertEqual(wrapped_title_field_matches(page,[title,continuation,next_label],cfg),
+                         {0:(2,("TITLE: A LONG TITLE","CONTINUES HERE"))})
+        for wrong in (block([run("CONTINUATION",50,26,160)],1),
+                      block([run("CONTINUATION",70,36,160)],1),
+                      block([run("CONTINUATION",70,26,160,font="Other")],1)):
+            self.assertEqual(wrapped_title_field_matches(page,[title,wrong,next_label],cfg),{})
+        continuation.text+=" unmatched"
+        self.assertEqual(wrapped_title_field_matches(page,[title,continuation,next_label],cfg),{})
+        self.assertEqual(wrapped_title_field_matches(page,[title,continuation,next_label],{}),{})
+
     def test_strict_layout_join_retains_source_slices_and_repeated_footers(self):
         from semantic_chunking_v2 import chunk_semantic_v2
         from processing_profile import load_profile

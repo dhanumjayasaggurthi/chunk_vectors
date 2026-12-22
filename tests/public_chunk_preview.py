@@ -601,6 +601,17 @@ def full_preview(path,spec,profile,output_dir):
             if any(not c["matching_chunk_indexes"] for c in join_checks):
                 report["status"]="QUALIFICATION_FAILED"
                 report["error"]="Verified cross-page paragraph missing"
+        if profile["chunking"].get("paragraph_layout",{}).get("wrapped_title_field_pattern"):
+            title_checks=[]
+            for expected in spec.get("strict_wrapped_title_oracles",[]):
+                matched=[r["chunk_index"] for r in rows if r["content_types"]==["text"]
+                         and r["page_start"]<=expected["physical_page"]<=r["page_end"]
+                         and expected["joined_text"] in r["chunk_text"]]
+                title_checks.append({"physical_page":expected["physical_page"],"matching_chunk_indexes":matched})
+            report["strict_wrapped_title_oracle_checks"]=title_checks
+            if any(len(check["matching_chunk_indexes"])!=1 for check in title_checks):
+                report["status"]="QUALIFICATION_FAILED"
+                report["error"]="Verified labeled title continuation missing"
         if "table_note_publication" in profile["chunking"]:
             note_checks=[]
             for expected in spec.get("strict_note_oracles",[]):
@@ -611,6 +622,18 @@ def full_preview(path,spec,profile,output_dir):
                     and meta.get("definition_count")==expected["definition_count"]
                     and meta.get("reference_token_count")==expected["reference_token_count"])
                 note_checks.append({"expected":expected,"passed":ok})
+            if profile["chunking"]["table_note_publication"].get("inline_numeric_note_max_gap_pt"):
+                for expected in spec.get("strict_inline_note_oracles",[]):
+                    matched=[r for r in rows if r["content_types"]==["table"] and any(
+                        link["reference"]["grid_sha256"]==expected["grid_sha256"]
+                        for link in r["chunk_metadata"].get("table_note_association",{}).get("reference_links",[]))]
+                    meta=matched[0]["chunk_metadata"].get("table_note_association",{}) if len(matched)==1 else {}
+                    ok=(meta.get("source_pages")==[expected["physical_page"]]
+                        and meta.get("definition_count")==1 and meta.get("reference_token_count")==1
+                        and meta.get("source_block_count")==1
+                        and meta["reference_links"][0]["reference"]["row"]==expected["row"]
+                        and meta["reference_links"][0]["reference"]["column"]==expected["column"])
+                    note_checks.append({"expected":expected,"passed":ok})
             report["strict_note_oracle_checks"]=note_checks
             if any(not check["passed"] for check in note_checks):
                 report["status"]="QUALIFICATION_FAILED"

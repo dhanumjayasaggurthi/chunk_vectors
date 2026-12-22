@@ -17,6 +17,14 @@
       "strict_paragraph_join_oracles": [
         {"left_page": 26, "right_page": 27, "joined_text": "Data from the completed Phase II studies in DME and nAMD"}
       ],
+      "strict_wrapped_title_oracles": [
+        {"physical_page": 1, "joined_text": "Official Title: A Phase III, Multicenter, Randomized, Double-masked, Active Comparator Controlled Study to Evaluate the Efficacy and Safety of Faricimab in Patients with Macular Edema Secondary To Branch Retinal Vein Occlusion"},
+        {"physical_page": 14, "joined_text": "TITLE: A PHASE III, MULTICENTER, RANDOMIZED, DOUBLE-MASKED, ACTIVE COMPARATOR-CONTROLLED STUDY TO EVALUATE THE EFFICACY AND SAFETY OF FARICIMAB IN PATIENTS WITH MACULAR EDEMA SECONDARY TO BRANCH RETINAL VEIN OCCLUSION"}
+      ],
+      "strict_inline_note_oracles": [
+        {"physical_page": 125, "grid_sha256": "dbe3316696e62ad4befd20f4aa4e3994569a0b6861c664dd2ab18a546bf06aca", "row": 0, "column": 1},
+        {"physical_page": 125, "grid_sha256": "44e067771b6d1cc51f292de803167c242a233a13dda1a2653252f0609a9bccba", "row": 6, "column": 1}
+      ],
       "strict_note_oracles": [
         {"grid_pages": [111,112,113], "note_pages": [114,115,116,117],
          "definition_count": 23, "reference_token_count": 55},

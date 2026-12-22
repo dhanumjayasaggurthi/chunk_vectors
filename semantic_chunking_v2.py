@@ -111,6 +111,54 @@ def wrapped_heading_matches(page,elements,levels,cfg):
     return matches
 
 
+def wrapped_title_field_matches(page,elements,cfg):
+    """One labeled title value, continued in its own aligned text column.
+
+    Restrict to explicit configured title labels and exact native run coverage.
+    A distinct label, style, intervening element or gap terminates the field.
+    """
+    if not cfg or not cfg.get("wrapped_title_field_pattern") or getattr(page,"rotation",0):
+        return {}
+    label=re.compile(cfg["wrapped_title_field_pattern"])
+    def runs(el):
+        if getattr(el.element_type,"value","")!="text" or not el.text:
+            return []
+        r=[r for r in el.runs or [] if r["text"].strip()]
+        if "".join("".join(x["text"].split()) for x in r)!="".join(el.text.split()):
+            return []
+        return r
+    def style(r):
+        return (r["font"],r["size_pt"],r.get("bold"),r.get("italic"))
+    matches={}
+    for i,el in enumerate(elements):
+        r=runs(el)
+        if (len(r)!=2 or not label.fullmatch(r[0]["text"].strip()) or not r[0].get("bold")
+                or r[1]["bbox"][0]-r[0]["bbox"][2]<6
+                or abs(r[0]["bbox"][1]-r[1]["bbox"][1])>2):
+            continue
+        value=r[1]
+        x=value["bbox"][0]
+        prev=el
+        parts=[" ".join(el.text.split())]
+        limit=min(len(elements),i+8)
+        end=i+1
+        for j in range(i+1,limit):
+            other=elements[j]
+            rr=runs(other)
+            if (not rr or any(style(xr)!=style(value) or abs(xr["bbox"][0]-x)>1.0 for xr in rr)
+                    or not -4<=other.bbox.y0-prev.bbox.y1<=6
+                    or any(label.fullmatch(xr["text"].strip()) for xr in rr)):
+                break
+            parts.append(" ".join(other.text.split()))
+            end=j+1
+            prev=other
+        # Reaching an artificial cap is not evidence of a complete field.
+        if len(parts)>1 and (end<limit or limit==len(elements)):
+            matches[i]=(end,tuple(parts))
+    return matches
+
+
+
 def verified_printed_toc(struct,config,layout=None):
     """Read dot-leader entries and corroborate each against physical headings.
 
@@ -745,6 +793,7 @@ def _units(struct,policy,links=None,note_groups=None,note_owners=None,furniture=
         proved,_=grid_text_duplicate_evidence(page,elements,policy)
         redundant.update(proved)
         wrapped=wrapped_heading_matches(page,elements,strict_levels,policy.get("paragraph_layout"))
+        wrapped_fields=wrapped_title_field_matches(page,elements,policy.get("paragraph_layout")) if strict else {}
         consumed=set()
         for element_index,el in enumerate(elements):
             if element_index in consumed:
@@ -763,6 +812,20 @@ def _units(struct,policy,links=None,note_groups=None,note_owners=None,furniture=
                     consumed.update(range(element_index+1,end))
                     yield Unit(title,page.page_number,source_end,tuple(headings),"text",
                                section_boundary=True,source_parts=sources)
+                    continue
+            field=wrapped_fields.get(element_index)
+            if field:
+                end,parts=field
+                members=elements[element_index:end]
+                if all(id(member) not in redundant
+                       and (page.page_number,member.reading_order) not in (note_owners or ())
+                       and (page.page_number,member.reading_order) not in (furniture or {})
+                       for member in members):
+                    sources=tuple(((page.page_number,member.reading_order,index,0),part)
+                                  for index,(member,part) in enumerate(zip(members,parts),element_index))
+                    consumed.update(range(element_index+1,end))
+                    yield Unit(" ".join(parts),page.page_number,source_end,tuple(headings),"text",
+                               source_parts=sources)
                     continue
             if (page.page_number,el.reading_order) in (note_owners or ()):
                 # Note ownership is exclusive and verified before publication.

@@ -360,7 +360,7 @@ def validate_profile(profile: dict) -> None:
                 "min_lines","page_edge_fraction","x_tolerance_fraction",
                 "font_size_tolerance_pt","min_last_line_fullness","join_same_page",
                 "max_same_page_gap_pt","terminal_pattern","exclude_start_pattern"}
-        if prose!="strict_section_v1" or not isinstance(layout,dict) or not fields<=set(layout) or not set(layout)-fields<={"wrapped_heading_max_blocks","wrapped_heading_gap_pt","prose_symbol_maps"}:
+        if prose!="strict_section_v1" or not isinstance(layout,dict) or not fields<=set(layout) or not set(layout)-fields<={"wrapped_heading_max_blocks","wrapped_heading_gap_pt","prose_symbol_maps","wrapped_title_field_pattern"}:
             raise ValueError("paragraph_layout requires strict prose and complete settings")
         for key in ("footer_number_pattern","terminal_pattern","exclude_start_pattern"):
             value=layout[key]
@@ -376,6 +376,10 @@ def validate_profile(profile: dict) -> None:
                 raise ValueError("Invalid paragraph_layout."+key)
         if ("wrapped_heading_max_blocks" in layout)!=("wrapped_heading_gap_pt" in layout):
             raise ValueError("Wrapped heading requires block and gap limits")
+        if "wrapped_title_field_pattern" in layout:
+            value=layout["wrapped_title_field_pattern"]
+            if not isinstance(value,str) or not 1<=len(value)<=128 or re.compile(value).search(""):
+                raise ValueError("Invalid wrapped title field label pattern")
         if "prose_symbol_maps" in layout:
             from table_extractor import validate_table_symbol_maps
             validate_table_symbol_maps(layout["prose_symbol_maps"])

@@ -99,6 +99,7 @@ chunking:
     max_same_page_gap_pt: 3
     wrapped_heading_max_blocks: 3
     wrapped_heading_gap_pt: 4
+    wrapped_title_field_pattern: '(?i)^(?:official\s+)?title:$'
     # Unicode Consortium Adobe Symbol encoding; ambiguous mu/arrow extenders
     # and private-use trademark variants deliberately stay source verbatim.
     prose_symbol_maps:
@@ -120,6 +121,7 @@ chunking:
   table_grid_projection: json_rows_v1
   table_note_publication:
     stop_at_verified_section: true
+    inline_numeric_note_max_gap_pt: 6
     caption_pattern: "(?im)^[ \\t]*table[ \\t]+(?P<table_id>[A-Za-z0-9.-]+)[ \\t]*:?[ \\t\\r\\n]+(?P<title>[^\\r\\n]+?)[ \\t]*$"
     continued_pattern: "(?i)\\bcont(?:inued)?\\.?\\b"
     notes_start_pattern: "(?i)^\\s*notes\\s*:"

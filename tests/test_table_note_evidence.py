@@ -59,6 +59,38 @@ class TableNoteEvidenceTests(unittest.TestCase):
         self.assertEqual([(r["marker"],r["row"],r["column"]) for r in got["references"]],[("a",0,0)])
         self.assertEqual(len(got["marker_run_diagnostics"]),3)
 
+    def test_inline_numeric_note_requires_exact_immediate_marker_and_grid(self):
+        from table_note_evidence import inline_numeric_note_scope,build_note_projection
+        cfg=dict(PROFILE,inline_numeric_note_max_gap_pt=6)
+        t=el("",[10,20,90,70],1,"table")
+        t.source_table={"sha256":"grid","cell_bboxes":[[[10,20,50,70],[50,20,90,70]]],
+                        "numeric_rule_recovery":{"source_character_projection_verified":True}}
+        def run(text,b,flags,size):
+            return {"text":text,"bbox":b,"flags":flags,"font":"Test","size_pt":size,"line":0}
+        marker=el("a",[55,22,58,28],0,runs=[run("a",[55,22,58,28],1,6)])
+        note=el("a Correct source note.",[12,72,84,82],2,runs=[
+            run("a",[12,72,15,78],0,6),run(" Correct source note.",[15,72,84,82],0,10)])
+        after=el("Unrelated prose.",[12,95,84,99],3)
+        source=page(1,[marker,t,note,after])
+        refs=cell_marker_evidence(source,t,cfg)["references"]
+        self.assertEqual(len(refs),1)
+        scope=inline_numeric_note_scope(source,t,refs,cfg)
+        self.assertIsNotNone(scope)
+        result=build_note_projection(scope,refs,cfg)
+        self.assertEqual(result["locators"],{(1,2)})
+        self.assertEqual(result["metadata"]["reference_token_count"],1)
+        self.assertIsNone(inline_numeric_note_scope(source,t,refs,PROFILE))
+        self.assertIsNone(inline_numeric_note_scope(source,t,[],cfg))
+        for change in ("mismatch","distance","competing","unproved"):
+            from copy import deepcopy
+            p=deepcopy(source)
+            grid=p.elements[1]
+            if change=="mismatch":p.elements[2].runs[0]["text"]="b"
+            if change=="distance":p.elements[2].bbox.y0=80
+            if change=="competing":p.elements[3].bbox.y0=84
+            if change=="unproved":grid.source_table["numeric_rule_recovery"]["source_character_projection_verified"]=False
+            self.assertIsNone(inline_numeric_note_scope(p,grid,refs,cfg),change)
+
     def test_invalid_profile(self):
         with self.assertRaises(ValueError):
             settings({**PROFILE,"caption_pattern":".*"})
