@@ -59,6 +59,7 @@ on:
       - profiles/retention_batch_linux_8core_30gb.example.json
       - ocr_quota.py
       - pdf_processor.py
+      - numeric_ruled_tables.py
       - vision_ocr.py
       - profiles/regulatory_page_stage_example.yml
       - .github/workflows/ingestion-reuse-tests.yml

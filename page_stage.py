@@ -74,6 +74,7 @@ def settings(profile):
         "table_symbol_maps":{},
         "table_ignore_white_fill_edges":False,
         "vector_outline_ocr":None,
+        "numeric_ruled_tables":None,
         "max_table_source_json_bytes":8_000_000,
         "visual_processing":"blocking",
         "max_visual_regions_per_page":256,
@@ -100,6 +101,11 @@ def settings(profile):
         validate_key_column(result["native_open_sided_key_column"])
         if not result["native_open_sided_evidence"] or result["native_open_grid_body"]:
             raise ValueError("Keyed open-sided grid requires physical evidence without competing body recovery")
+    from numeric_ruled_tables import settings as numeric_settings
+    numeric=numeric_settings(result["numeric_ruled_tables"])
+    if numeric and (not result["capture_table_structure"] or result["table_cell_x_tolerance"] is None
+                    or result["native_open_grid_body"] or result["native_open_sided_evidence"]):
+        raise ValueError("Numeric ruled table recovery requires strict cells without competing grid recovery")
     from pdf_processor import validate_vector_outline_ocr
     outline=validate_vector_outline_ocr(result["vector_outline_ocr"])
     if outline and (result["ocr_enabled"] or result["visual_processing"]!="preserve_defer"):
@@ -167,6 +173,8 @@ def extraction_fingerprint(profile) -> str:
     }
     # Deliberately isolate the opt-in detector from previous native checkpoints.
     # The default identity remains byte-for-byte unchanged.
+    if cfg["numeric_ruled_tables"]:
+        semantic["numeric_ruled_table_policy"]={"version":1,**cfg["numeric_ruled_tables"]}
     if cfg["vector_outline_ocr"]:
         semantic["vector_outline_ocr_policy"]={"version":1,**cfg["vector_outline_ocr"]}
     if cfg["table_ignore_white_fill_edges"]:
@@ -877,6 +885,7 @@ def stage_one(
             table_symbol_maps=cfg["table_symbol_maps"],
             table_ignore_white_fill_edges=cfg["table_ignore_white_fill_edges"],
             vector_outline_ocr=cfg["vector_outline_ocr"],
+            numeric_ruled_tables=cfg["numeric_ruled_tables"],
             max_table_source_json_bytes=cfg["max_table_source_json_bytes"],
             preserve_uninterpreted_visuals=cfg["visual_processing"]=="preserve_defer",
             max_visual_regions_per_page=cfg["max_visual_regions_per_page"],

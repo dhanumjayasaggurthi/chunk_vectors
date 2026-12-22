@@ -756,6 +756,7 @@ class PDFProcessor:
         table_symbol_maps: dict | None = None,
         table_ignore_white_fill_edges: bool = False,
         vector_outline_ocr: dict | None = None,
+        numeric_ruled_tables: dict | None = None,
     ):
         if type(experimental_table_prepass) is not bool:
             raise ValueError("experimental_table_prepass must be a boolean")
@@ -795,6 +796,10 @@ class PDFProcessor:
                 table_ignore_white_fill_edges and not (strict and capture_table_structure)):
             raise ValueError("White fill edge filtering requires strict structured extraction")
         self.table_ignore_white_fill_edges=table_ignore_white_fill_edges
+        from numeric_ruled_tables import settings as numeric_settings
+        self.numeric_ruled_tables=numeric_settings(numeric_ruled_tables)
+        if self.numeric_ruled_tables and not (strict and capture_table_structure and table_cell_x_tolerance is not None):
+            raise ValueError("Numeric ruled table recovery requires strict structured cell extraction")
         self.vector_outline_ocr=validate_vector_outline_ocr(vector_outline_ocr)
         if self.vector_outline_ocr and not (strict and preserve_uninterpreted_visuals):
             raise ValueError("Vector outline OCR evidence requires strict native preservation")
@@ -1254,6 +1259,10 @@ class PDFProcessor:
                 self.table_prepass_stats[reason] = self.table_prepass_stats.get(reason, 0) + 1
             else:
                 detected = detector_page.find_tables(TABLE_SETTINGS)
+            if self.numeric_ruled_tables and not page.rotation and page.cropbox==page.mediabox:
+                from numeric_ruled_tables import recover
+                detected=list(detected)+recover(detector_page,self.numeric_ruled_tables,detected,
+                                                x_tolerance=self.table_cell_x_tolerance)
             if self.profile_page_timings:
                 self.profiled_table_detection_seconds += perf_counter()-started
                 started=perf_counter()

@@ -76,6 +76,38 @@ class EmptyTableDeferredTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_numeric_ruled_table_requires_unique_split_rule_and_increasing_keys(self):
+        import fitz
+        import pdfplumber
+        from numeric_ruled_tables import recover
+        from table_extractor import build_source_table,validate_source_table
+        cfg={"min_column_rule_width_pt":30,"rule_tolerance_pt":1.2,"max_header_gap_pt":8,
+             "max_row_gap_pt":12,"min_body_rows":3,"max_body_rows":128}
+        path=Path(self.temp.name)/"numeric-ruled.pdf"
+        with fitz.open() as pdf:
+            for keys in (["0","1","2","3"],["0","2","1","3"],["A","B","C","D"]):
+                page=pdf.new_page(width=400,height=400)
+                page.insert_text((40,42),"Grade",fontsize=10)
+                page.insert_text((180,42),"Description",fontsize=10)
+                page.draw_line((20,47),(99.8,47))
+                page.draw_line((100.2,47),(320,47))
+                for i,key in enumerate(keys):
+                    page.insert_text((45,60+i*16),key,fontsize=10)
+                    page.insert_text((150,60+i*16),"Entry "+str(i),fontsize=10)
+            pdf.save(path)
+        with pdfplumber.open(path) as pdf:
+            found=recover(pdf.pages[0],cfg,x_tolerance=1)
+            self.assertEqual(len(found),1)
+            table=found[0]
+            self.assertEqual(table.extract(x_tolerance=1),[["Grade","Description"],
+                ["0","Entry 0"],["1","Entry 1"],["2","Entry 2"],["3","Entry 3"]])
+            grid=build_source_table(table.extract(x_tolerance=1),table,max_json_bytes=100000)
+            self.assertTrue(grid["numeric_rule_recovery"]["inferred_body_row_bounds"])
+            self.assertEqual(validate_source_table(grid),grid)
+            self.assertEqual(recover(pdf.pages[0],cfg,existing=found,x_tolerance=1),[])
+            for page in pdf.pages[1:]:
+                self.assertEqual(recover(page,cfg,x_tolerance=1),[])
+
     def test_vector_outline_candidate_preserves_exact_page_and_deferred_ocr_identity(self):
         from pdf_processor import vector_outline_candidate,validate_vector_outline_ocr,validate_unresolved_region
         from deferred_ocr import discover_element

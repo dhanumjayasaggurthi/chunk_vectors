@@ -10,6 +10,7 @@ on:
       - profiles/regulatory_whole_tables.example.yml
       - profiles/regulatory_strict_prose.example.yml
       - pdf_processor.py
+      - numeric_ruled_tables.py
       - table_extractor.py
       - table_continuity.py
       - table_note_evidence.py

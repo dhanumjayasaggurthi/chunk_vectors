@@ -40,6 +40,7 @@ def source_processor(path,doc_id,name,profile):
         table_symbol_maps=cfg["table_symbol_maps"],
         table_ignore_white_fill_edges=cfg["table_ignore_white_fill_edges"],
         vector_outline_ocr=cfg["vector_outline_ocr"],
+        numeric_ruled_tables=cfg["numeric_ruled_tables"],
         max_table_source_json_bytes=cfg["max_table_source_json_bytes"],
         preserve_uninterpreted_visuals=True,
         max_visual_regions_per_page=cfg["max_visual_regions_per_page"],
@@ -553,6 +554,16 @@ def full_preview(path,spec,profile,output_dir):
     if profile["extraction"].get("table_ignore_white_fill_edges"):
         actual={e.source_table["sha256"] for page in loaded.pages for e in page.elements if e.source_table}
         expected=set(spec.get("strict_visible_ruled_grid_sha256s",[]))
+        numeric_expected=set(spec.get("strict_numeric_ruled_grid_sha256s",[])) if profile["extraction"].get("numeric_ruled_tables") else set()
+        if numeric_expected:
+            numeric_actual={e.source_table["sha256"] for page in loaded.pages for e in page.elements
+                            if e.source_table and e.source_table.get("numeric_rule_recovery")}
+            report["numeric_ruled_grid_oracle"]={"expected":len(numeric_expected),"preserved":len(numeric_expected&numeric_actual),
+                "unexpected":len(numeric_actual-numeric_expected)}
+            if numeric_actual!=numeric_expected:
+                report["status"]="QUALIFICATION_FAILED"
+                report["error"]="Rendered numeric ruled table oracle mismatch"
+            expected.update(numeric_expected)
         rejected=set(spec.get("strict_rejected_white_fill_grid_sha256s",[]))
         if expected:
             independent=independent_native_glyph_audit(path,output_dir)

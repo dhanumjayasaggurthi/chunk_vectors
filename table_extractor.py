@@ -288,6 +288,8 @@ def build_source_table(raw_table, table, *, max_json_bytes: int, symbol_maps=Non
         "max_columns": max(map(len,cells),default=0),
         "sha256": hashlib.sha256(_json_bytes(cells)).hexdigest(),
     }
+    if getattr(table,"numeric_rule_recovery",None):
+        data["numeric_rule_recovery"]=dict(table.numeric_rule_recovery)
     if symbol_maps:
         evidence=_symbol_evidence(data,table,validate_table_symbol_maps(symbol_maps))
         if evidence is not None:
@@ -300,7 +302,7 @@ def build_source_table(raw_table, table, *, max_json_bytes: int, symbol_maps=Non
 
 def validate_source_table(data, *, max_json_bytes=100_000_000):
     """Validate source grid at the persistence and read boundaries."""
-    if not isinstance(data,dict) or set(data)-{"symbol_normalization","open_sided_grid"} != {
+    if not isinstance(data,dict) or set(data)-{"symbol_normalization","open_sided_grid","numeric_rule_recovery"} != {
         "format","source_cells","cell_bboxes","row_count","max_columns","sha256"
     } or data["format"] not in ("pdfplumber_cells_v1","open_sided_ruled_cells_v1"):
         raise ValueError("Invalid source table representation")
@@ -336,6 +338,18 @@ def validate_source_table(data, *, max_json_bytes=100_000_000):
                 b[0]>b[2] or b[1]>b[3]
             ):
                 raise ValueError("Invalid source table cell geometry")
+    if "numeric_rule_recovery" in data:
+        evidence=data["numeric_rule_recovery"]
+        if (data["format"]!="pdfplumber_cells_v1" or not isinstance(evidence,dict)
+                or set(evidence)!={"version","header_rule_y","divider_x","inferred_body_row_bounds","source_character_projection_verified"}
+                or evidence["version"]!=1 or evidence["inferred_body_row_bounds"] is not True
+                or evidence["source_character_projection_verified"] is not True
+                or any(type(evidence[k]) not in (int,float) or not math.isfinite(evidence[k]) for k in ("header_rule_y","divider_x"))
+                or len(cells)<4 or any(len(row)!=2 for row in cells)
+                or any(len(row)!=2 or None in row for row in boxes)
+                or any(abs(row[0][2]-evidence["divider_x"])>1e-6 or abs(row[1][0]-evidence["divider_x"])>1e-6 for row in boxes)
+                or abs(boxes[0][0][3]-evidence["header_rule_y"])>1e-6):
+            raise ValueError("Invalid numeric ruled source-grid evidence")
     if hashlib.sha256(_json_bytes(cells)).hexdigest()!=data["sha256"]:
         raise ValueError("Source table checksum mismatch")
     _validate_symbol_evidence(data)

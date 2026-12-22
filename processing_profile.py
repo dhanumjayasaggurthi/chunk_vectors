@@ -95,7 +95,7 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
             "extraction.schema", "extraction.table", "extraction.retained_evidence",
             "extraction.native_table_prepass", "extraction.native_open_grid_body",
             "extraction.native_open_sided_evidence", "extraction.native_open_sided_key_column", "extracted_content.source_hash_column",
-            "extraction.capture_form_widgets", "extraction.table_cell_x_tolerance", "extraction.table_symbol_maps", "extraction.table_ignore_white_fill_edges", "extraction.vector_outline_ocr",
+            "extraction.capture_form_widgets", "extraction.table_cell_x_tolerance", "extraction.table_symbol_maps", "extraction.table_ignore_white_fill_edges", "extraction.vector_outline_ocr", "extraction.numeric_ruled_tables",
             "output.schema", "output.table", "output.text_contract", "embedding.dimensions",
             "deferred_ocr.render_dpi", "deferred_ocr.retained_evidence",
             "extracted_content.schema", "extracted_content.table",
@@ -175,7 +175,7 @@ def validate_profile(profile: dict) -> None:
             "max_window_raster_bytes", "max_render_pixels",
             "chart_workers", "capture_rich_text", "capture_form_widgets",
             "publish_unreviewed_vector_regions", "approved_image_manifest",
-            "capture_table_structure", "max_table_source_json_bytes", "table_cell_x_tolerance", "table_symbol_maps", "table_ignore_white_fill_edges", "vector_outline_ocr",
+            "capture_table_structure", "max_table_source_json_bytes", "table_cell_x_tolerance", "table_symbol_maps", "table_ignore_white_fill_edges", "vector_outline_ocr", "numeric_ruled_tables",
             "visual_processing", "max_visual_regions_per_page",
             "worker_backend", "worker_recycle_documents", "profile_stage_timings",
             "empty_table_policy", "empty_table_boundary_word_evidence", "retained_evidence", "native_table_prepass", "native_open_grid_body",
@@ -451,6 +451,12 @@ def validate_profile(profile: dict) -> None:
                       "table_summaries_enabled"):
             if field in extract and type(extract[field]) is not bool:
                 raise ValueError("extraction." + field + " must be boolean")
+        if "numeric_ruled_tables" in extract:
+            from numeric_ruled_tables import settings as numeric_settings
+            numeric=numeric_settings(extract["numeric_ruled_tables"])
+            if numeric and (not extract.get("capture_table_structure") or extract.get("table_cell_x_tolerance") is None
+                            or extract.get("native_open_grid_body") or extract.get("native_open_sided_evidence")):
+                raise ValueError("Numeric ruled table recovery requires strict cells without competing grid recovery")
         if "vector_outline_ocr" in extract:
             from pdf_processor import validate_vector_outline_ocr
             outline=validate_vector_outline_ocr(extract["vector_outline_ocr"])

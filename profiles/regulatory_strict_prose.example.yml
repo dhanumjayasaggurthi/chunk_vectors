@@ -16,6 +16,13 @@ extraction:
   worker_backend: processes
   table_cell_x_tolerance: 1.0
   table_ignore_white_fill_edges: true
+  numeric_ruled_tables:
+    min_column_rule_width_pt: 30
+    rule_tolerance_pt: 1.2
+    max_header_gap_pt: 8
+    max_row_gap_pt: 12
+    min_body_rows: 3
+    max_body_rows: 128
   vector_outline_ocr:
     min_curved_fill_paths: 200
     max_native_chars: 512
@@ -24,8 +31,11 @@ extraction:
   # Restrict to the verified Symbol font and selected unambiguous codepoints.
   table_symbol_maps:
     Symbol:
+      "F02B": "002B"
       "F02D": "2212"
+      "F03C": "003C"
       "F03D": "003D"
+      "F03E": "003E"
       "F0B1": "00B1"
       "F0B3": "2265"
 extracted_content:
