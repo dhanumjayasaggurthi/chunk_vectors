@@ -169,7 +169,7 @@ def capture_one(row,profile,n,docx_config,cfg):
 
 
 def _capture_one_scoped(row,profile,n,docx_config,cfg,started,timer):
-    from visual_evidence import StagingSpaceLow
+    from visual_evidence import SourceDecodeIntegrityError, StagingSpaceLow
     path=row.get("local_path",row["path"])
     try:
         if Path(path).suffix.lower()==".pdf":
@@ -221,6 +221,10 @@ def _capture_one_scoped(row,profile,n,docx_config,cfg,started,timer):
                         elapsed_seconds=round(time.monotonic()-timer,3),**fields)
     except StagingSpaceLow:
         raise
+    except SourceDecodeIntegrityError as exc:
+        return _receipt(row,"FAILED",error_type="SOURCE_PDF_DECODE_WARNING",
+                        failed_page=exc.page_number,started_at_utc=started.isoformat(),
+                        elapsed_seconds=round(time.monotonic()-timer,3))
     except Exception as exc:
         # No raw paths, source text or provider responses in audit receipts.
         return _receipt(row,"FAILED",error_type=type(exc).__name__,

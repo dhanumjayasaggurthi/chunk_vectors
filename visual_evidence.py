@@ -47,6 +47,103 @@ class StagingSpaceLow(RuntimeError):
     """Capture cannot continue without crossing the configured disk reserve."""
 
 
+class SourceDecodeIntegrityError(RuntimeError):
+    """A rendered page may contain substituted or missing source pixels."""
+
+    def __init__(self, page_number):
+        self.page_number = page_number
+        super().__init__(f"SOURCE_PDF_DECODE_WARNING: physical page {page_number}")
+
+    def __reduce__(self):
+        return (type(self), (self.page_number,))
+
+
+def _decode_warning(warnings):
+    # MuPDF can return a pixmap after a format error by padding a damaged
+    # image or treating a read error as EOF. Successful PNG decoding and its
+    # checksum cannot establish that the source pixels were intact.
+    message = warnings.casefold()
+    return any(marker in message for marker in (
+        "format error:", "premature end of data", "padding truncated image",
+        "read error; treating as end of file", "cannot decode image",
+    ))
+
+
+def _check_decode_warnings(fitz, number):
+    if _decode_warning(fitz.TOOLS.mupdf_warnings(reset=True)):
+        raise SourceDecodeIntegrityError(number)
+
+
+def audit_decode(source, *, first=1, last=None, dpi=300, max_pixels=MAX_PIXELS):
+    """Read-only, bounded-memory source render audit; not a semantic QA pass."""
+    import pymupdf as fitz
+    source = Path(source).resolve(strict=True)
+    if not source.is_file() or source.suffix.lower() != ".pdf":
+        raise ValueError("Expected an existing local PDF")
+    if type(dpi) is not int or not 150 <= dpi <= 400:
+        raise ValueError("Audit DPI must be 150..400")
+    if type(max_pixels) is not int or not 100_000 <= max_pixels <= MAX_PIXELS:
+        raise ValueError("Invalid audit pixel limit")
+    state = _source_state(source)
+    source_hash = digest_file(source)
+    if _source_state(source) != state:
+        raise RuntimeError("Source changed during audit hashing")
+    issues = []
+    scanned = 0
+    # This runs in a dedicated process, not a concurrent PyMuPDF worker.
+    error_display = fitz.TOOLS.mupdf_display_errors()
+    warning_display = fitz.TOOLS.mupdf_display_warnings()
+    try:
+        fitz.TOOLS.mupdf_display_errors(False)
+        fitz.TOOLS.mupdf_display_warnings(False)
+        fitz.TOOLS.mupdf_warnings(reset=True)
+        with fitz.open(source) as pdf:
+            if pdf.is_encrypted:
+                raise ValueError("Encrypted source PDF")
+            count = pdf.page_count
+            last = count if last is None else last
+            _full_range(first, last, count)
+            document_warning = _decode_warning(fitz.TOOLS.mupdf_warnings(reset=True))
+            repaired = pdf.is_repaired
+            for number in range(first, last + 1):
+                try:
+                    # A decoded image may be shared across pages. Do not let
+                    # cached padded pixels hide repeated source decode errors.
+                    fitz.TOOLS.store_shrink(100)
+                    fitz.TOOLS.mupdf_warnings(reset=True)
+                    page = pdf[number - 1]
+                    pixels = (page.rect * fitz.Matrix(dpi / 72, dpi / 72)).irect
+                    if (pixels.width <= 0 or pixels.height <= 0
+                            or pixels.width * pixels.height > max_pixels):
+                        issues.append({"page_number": number, "code": "PAGE_RENDER_PIXEL_LIMIT"})
+                        continue
+                    pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB,
+                                          alpha=False, annots=True)
+                    del pix
+                    scanned += 1
+                    _check_decode_warnings(fitz, number)
+                except SourceDecodeIntegrityError:
+                    issues.append({"page_number": number, "code": "SOURCE_PDF_DECODE_WARNING"})
+                except Exception:
+                    issues.append({"page_number": number, "code": "PAGE_RENDER_ERROR"})
+                finally:
+                    fitz.TOOLS.mupdf_warnings(reset=True)
+    finally:
+        fitz.TOOLS.mupdf_display_errors(error_display)
+        fitz.TOOLS.mupdf_display_warnings(warning_display)
+    if _source_state(source) != state or digest_file(source) != source_hash:
+        raise RuntimeError("Source changed during decode audit")
+    return {"source_sha256": source_hash, "renderer": str(fitz.VersionBind),
+            "source_pages": count, "first_page": first, "last_page": last,
+            "rendered_pages": scanned, "dpi": dpi, "document_decode_warning": document_warning,
+            "document_repaired": repaired, "issues": issues,
+            "decode_gate_passed": not issues and not document_warning and not repaired
+                                  and scanned == last - first + 1,
+            "all_pages_audited": first == 1 and last == count,
+            "writes": False, "cloud_calls": False,
+            "semantic_quality_verified": False}
+
+
 _staging_floor = contextvars.ContextVar("staging_floor_bytes",default=0)
 
 
@@ -655,6 +752,7 @@ _DEFAULT_SETTINGS = {
     "max_pixels": MAX_PIXELS, "max_png_bytes": MAX_PNG_BYTES,
     "selection_mode": "all_pages", "min_native_chars": 100,
     "png_encoding": "mupdf",
+    "strict_decode_guard": False,
     "max_native_json_bytes": MAX_NATIVE_BYTES,
     "capture_rasters": False, "max_raster_occurrences": 256,
     "max_raster_pixels": MAX_PIXELS, "max_raster_bytes": MAX_PNG_BYTES,
@@ -691,6 +789,10 @@ def _settings(value):
         raise ValueError("capture_vectors must be boolean")
     if type(result["capture_figures"]) is not bool:
         raise ValueError("capture_figures must be boolean")
+    if type(result["strict_decode_guard"]) is not bool:
+        raise ValueError("strict_decode_guard must be boolean")
+    if result["strict_decode_guard"] and result["selection_mode"] != "all_pages":
+        raise ValueError("strict_decode_guard requires all_pages rendering")
     if any(result[k] for k in ("capture_rasters","capture_vectors","capture_figures")) and result["selection_mode"] != "all_pages":
         raise ValueError("Raster/vector/figure pilot requires all_pages to retain compositing fallback")
     if result["png_encoding"] not in ("mupdf", "rgb_filter0_zlib1"):
@@ -778,6 +880,9 @@ def _capture_open_page(source, root, pdf, number, identity, state, source_count,
         return (record["image_bytes"],0,1,0,int(record.get("representation") == "native_text_only_candidate"))
     # An orphan PNG from a crash before manifest publication is replayed
     # and accepted only if its bytes agree with the new rendering.
+    if settings["strict_decode_guard"]:
+        fitz.TOOLS.store_shrink(100)
+        fitz.TOOLS.mupdf_warnings(reset=True)
     page = pdf[number - 1]
     if settings["selection_mode"] == "native_text_or_render":
         # Any detector exception must keep the conservative render fallback.
@@ -814,6 +919,8 @@ def _capture_open_page(source, root, pdf, number, identity, state, source_count,
         raise ValueError(f"PAGE_RENDER_PIXEL_LIMIT: physical page {number}")
     pix = _timed(timings, "render", page.get_pixmap, dpi=dpi, colorspace=fitz.csRGB,
                  alpha=False, annots=True)
+    if settings["strict_decode_guard"]:
+        _check_decode_warnings(fitz, number)
     if pix.width * pix.height > max_pixels:
         raise ValueError(f"PAGE_RENDER_PIXEL_LIMIT: physical page {number}")
     data = _timed(timings, "png_encode", _encode_page_png, pix, settings)
@@ -844,6 +951,8 @@ def _capture_open_page(source, root, pdf, number, identity, state, source_count,
     if settings["capture_figures"]:
         figures=_timed(timings, "figure_inventory", _figure_inventory, pdf,number,identity,settings)
         record.update(figure_inventory=figures,figure_inventory_sha256=_sha(_json_bytes(figures)))
+    if settings["strict_decode_guard"]:
+        _check_decode_warnings(fitz, number)
     if _source_state(source) != state:
         raise RuntimeError("Source changed during page rendering")
     _timed(timings, "png_write", _write_once, png, data)
@@ -921,6 +1030,8 @@ def capture_identity(source_hash, settings, policy_id, renderer):
     if settings["png_encoding"] == "rgb_filter0_zlib1":
         identity.update(png_encoding="rgb_filter0_zlib1_v1",
                         png_zlib_version=zlib.ZLIB_RUNTIME_VERSION)
+    if settings["strict_decode_guard"]:
+        identity["decode_guard"] = "mupdf_format_error_v1"
     if settings["selection_mode"] == "native_text_or_render":
         identity.update(selection_mode="native_text_or_render_v1",
                         min_native_chars=settings["min_native_chars"],
@@ -1090,17 +1201,34 @@ def capture(source, root, first, last, *, dpi=None, policy_id="",
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("capture", "verify"))
-    parser.add_argument("--root", required=True)
+    parser.add_argument("action", choices=("capture", "verify", "audit-decode"))
+    parser.add_argument("--root")
     parser.add_argument("--file")
     parser.add_argument("--capture-id")
-    parser.add_argument("--page", type=int, required=True)
+    parser.add_argument("--page", type=int)
     parser.add_argument("--end-page", type=int)
     parser.add_argument("--dpi", type=int)
     parser.add_argument("--profile", help="Versioned JSON visual evidence runtime profile")
     parser.add_argument("--policy-id", default="")
     parser.add_argument("--authorized-page-derivatives", action="store_true")
     args = parser.parse_args(argv)
+    if args.action == "audit-decode":
+        if (not args.file or args.root or args.capture_id or args.policy_id
+                or args.authorized_page_derivatives):
+            parser.error("audit-decode requires only --file and optional page range/DPI/profile")
+        if args.profile and args.dpi is not None:
+            parser.error("Set DPI in the profile, not both profile and CLI")
+        settings = load_visual_profile(args.profile) if args.profile else {}
+        result = audit_decode(args.file, first=1 if args.page is None else args.page,
+                              last=args.end_page,
+                              dpi=settings.get("dpi", 300 if args.dpi is None else args.dpi),
+                              max_pixels=settings.get("max_pixels", MAX_PIXELS))
+        print(json.dumps(result, indent=2))
+        if not result["decode_gate_passed"]:
+            raise SystemExit(1)
+        return
+    if not args.root or args.page is None:
+        parser.error("capture and verify require --root and --page")
     last = args.page if args.end_page is None else args.end_page
     settings = load_visual_profile(args.profile) if args.profile else None
     if args.action == "capture":
