@@ -341,7 +341,8 @@ def prepare_docx_document(root,capture_id,profile,*,config,doc_id,file_name):
     from docx_evidence import iter_logical_blocks
     source_hash=_docx_identity(doc_id,file_name,capture_id)
     policy=profile["chunking"]
-    if policy.get("table_storage_mode")=="whole_v1":
+    logical_cell_mode=(policy.get("docx_table_mode")=="logical_cells_v1")
+    if policy.get("table_storage_mode")=="whole_v1" and not logical_cell_mode:
         raise ValueError("Whole-table mode is not yet qualified for DOCX logical blocks")
     tokenizer=policy.get("tokenizer","cl100k_base")
     if tokenizer not in ("cl100k_base","o200k_base"):
@@ -369,6 +370,7 @@ def prepare_docx_document(root,capture_id,profile,*,config,doc_id,file_name):
     omitted_review=omitted_whitespace=omitted_split_whitespace=0
     indexed_chars=withheld_chars=0
     source_sha=None
+    has_table=False
 
     def emit():
         nonlocal pending
@@ -382,6 +384,7 @@ def prepare_docx_document(root,capture_id,profile,*,config,doc_id,file_name):
 
     for block in iter_logical_blocks(root,capture_id,config=config):
         source_sha=block["source_docx_sha256"]
+        has_table=has_table or block["kind"]=="table" or bool(block["table_ancestry"])
         if block["kind"] not in ("paragraph","unscoped_text"):
             continue
         text="".join(s["text"] for s in block["segments"])
@@ -434,6 +437,11 @@ def prepare_docx_document(root,capture_id,profile,*,config,doc_id,file_name):
               "previous_chunk_id":ids[i-1] if i else None,
               "next_chunk_id":ids[i+1] if i+1<len(ids) else None}
         content_types=["table_cell_text" if spans[0]["table_ancestry"] else "text"]
+        if logical_cell_mode:
+            meta["docx_table_mode"]="logical_cells_v1"
+            meta["docx_whole_table_projection_verified"]=False
+            if spans[0]["table_ancestry"]:
+                meta["docx_table_review_required"]=True
         chunk=SimpleNamespace(chunk_text=text,section_title="",file_name=file_name,
                               file_path=source_uri,document_metadata=doc_meta,chunk_metadata=meta)
         composed=compose_embedding_text(chunk,fields,sources,max_tokens=max_input,tokenizer=tokenizer)
@@ -447,6 +455,13 @@ def prepare_docx_document(root,capture_id,profile,*,config,doc_id,file_name):
             "omitted_optional_pdf_metadata_rules":omitted,
             "pagination":"NOT_RENDERED","chunk_contract":DOCX_CHUNK_CONTRACT,
             "overlap_tokens_applied":0,"purge_safe":False}
+    if logical_cell_mode:
+        # These are exact cell-addressable logical text, not qualified whole
+        # table payloads. Retain original evidence and require review whenever
+        # a table exists, including empty or entirely withheld tables.
+        report.update(docx_table_mode="logical_cells_v1",
+                      docx_table_review_required=has_table,
+                      docx_whole_table_projection_verified=False)
     quality=quality_summary(rows,policy)
     if quality["structural_errors"]:
         raise ValueError("Logical DOCX chunk structural integrity failed")
@@ -1114,6 +1129,98 @@ def _pack_ocr_page_regions(parts, budget, count):
         yield from other
 
 
+def _provider_line_slices(text,budget,count):
+    """Pack complete provider lines without normalizing or inventing text."""
+    start=offset=0
+    for line in text.splitlines(keepends=True):
+        end=offset+len(line)
+        if offset>start and count(text[start:end])>budget:
+            yield start,offset,text[start:offset],False
+            start=offset
+        if count(line)>budget:
+            for a,b,piece in _exact_slices(line,budget,count):
+                yield offset+a,offset+b,piece,True
+            start=end
+        offset=end
+    if start<len(text):
+        yield start,len(text),text[start:],False
+
+
+def _ocr_word_offsets(text,regions):
+    """All-or-nothing alignment against the original provider transcription.
+
+    Require exact monotone non-whitespace coverage. Coordinates are original
+    OCR input pixels, not inferred PDF rows/cells or validated reading order.
+    """
+    import math
+    if not isinstance(regions,list) or not regions:
+        return None
+    cursor=0
+    words=[]
+    for region in regions:
+        if not isinstance(region,dict) or region.get("kind")!="word":
+            return None
+        word=region.get("text")
+        poly=region.get("polygon")
+        conf=region.get("confidence")
+        if (not isinstance(word,str) or not word or not word.strip()
+                or not isinstance(poly,list) or len(poly)!=4
+                or any(not isinstance(v,list) or len(v)!=2 or
+                       any(type(x) not in (int,float) or not math.isfinite(x) for x in v)
+                       for v in poly)
+                or type(conf) not in (int,float) or not math.isfinite(conf) or not 0<=conf<=1):
+            return None
+        while cursor<len(text) and text[cursor].isspace():
+            cursor+=1
+        if not text.startswith(word,cursor):
+            return None
+        end=cursor+len(word)
+        words.append({"char_start":cursor,"char_end":end,
+                      "polygon":poly,"confidence":conf})
+        cursor=end
+    if text[cursor:].strip():
+        return None
+    return words
+
+
+def _ocr_line_publication(part,budget,count):
+    """Preserve provider line boundaries and per-chunk exact word geometry."""
+    from bisect import bisect_right
+    text=part["text"]
+    provenance=dict(part["provenance"])
+    words=_ocr_word_offsets(text,provenance.pop("ocr_word_regions",None))
+    ends=[w["char_end"] for w in words] if words is not None else []
+    digest=hashlib.sha256(text.encode("utf-8")).hexdigest()
+    for start,end,piece,split in _provider_line_slices(text,budget,count):
+        selected=[]
+        if words is not None:
+            i=bisect_right(ends,start)
+            while i<len(words) and words[i]["char_start"]<end:
+                w=words[i]
+                selected.append({**w,
+                    "chunk_char_start":max(w["char_start"],start)-start,
+                    "chunk_char_end":min(w["char_end"],end)-start})
+                i+=1
+        # Store only the word geometry belonging to this chunk. Original word
+        # offsets are relative to the source OCR asset, clipped offsets to the
+        # chunk; a word split by the budget is not reconstructed.
+        line_ranges=[]
+        cursor=start
+        for line in piece.splitlines(keepends=True):
+            line_ranges.append([cursor,cursor+len(line)])
+            cursor+=len(line)
+        yield start,end,piece,{**provenance,
+            "ocr_layout_status":("EXACT_WORD_ALIGNMENT" if words is not None
+                                 else "UNALIGNED_PROVIDER_TEXT"),
+            "ocr_geometry_reference":"ocr_input_pixels",
+            "raw_ocr_text_sha256":digest,
+            "provider_line_ranges":line_ranges,
+            "word_geometry":selected,
+            "oversized_line_split":split,
+            "logical_rows_verified":False,
+            "source_facts_verified":False}
+
+
 def append_enrichment_rows(struct,profile,rows,parts):
     """Same existing publication contract, independent source-linked text.
 
@@ -1148,7 +1255,11 @@ def append_enrichment_rows(struct,profile,rows,parts):
         if part["kind"] not in ("ocr","visual_model") or not 1<=part["page"]<=struct.page_count:
             raise ValueError("Invalid enriched source")
         text=part["text"]
-        for start,end,piece in _exact_slices(text,policy["max_tokens"],count):
+        provider_lines=(part["kind"]=="ocr" and policy.get("ocr_context_mode")=="provider_lines_v1")
+        slices=(_ocr_line_publication(part,policy["max_tokens"],count) if provider_lines else
+                ((start,end,piece,part["provenance"])
+                 for start,end,piece in _exact_slices(text,policy["max_tokens"],count)))
+        for start,end,piece,provenance in slices:
             if not piece.strip():
                 continue
             index=len(rows)
@@ -1156,8 +1267,11 @@ def append_enrichment_rows(struct,profile,rows,parts):
             page=part["page"]
             cm={"source_format":"pdf","source_kind":part["kind"],"source_facts_verified":False,
                 "section_id":hashlib.sha256((struct.doc_id+":"+str(page)).encode()).hexdigest(),
-                "source_provenance":part["provenance"],"char_start":start,"char_end":end}
-            if "ocr_components" in part["provenance"]:
+                "source_provenance":provenance,"char_start":start,"char_end":end}
+            if provider_lines:
+                cm["ocr_context_mode"]="provider_lines_v1"
+                cm["char_offsets"]="raw_ocr_asset_text"
+            if "ocr_components" in provenance:
                 # The packer guarantees one complete in-budget composite.
                 # Never publish offsets which address only part of a composite.
                 if start!=0 or end!=len(text):

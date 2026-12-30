@@ -76,6 +76,46 @@ class TestOcrContextPacking(unittest.TestCase):
         self.assertEqual(meta["next_chunk_id"],rows[1][0])
 
 
+class TestProviderLineStructure(unittest.TestCase):
+    def test_exact_lines_geometry_and_fallback(self):
+        from reuse_materialize import _ocr_line_publication
+        text="Dose −0.25\n\n剂量 20 mg"
+        words=["Dose","−0.25","剂量","20","mg"]
+        p=part(text,1,[0,0,100,100])
+        p["provenance"]["ocr_word_regions"]=[
+            {"kind":"word","text":w,"confidence":.9,
+             "polygon":[[i,0],[i+1,0],[i+1,1],[i,1]]}
+             for i,w in enumerate(words)]
+        result=list(_ocr_line_publication(p,12,len))
+        self.assertEqual("".join(x[2] for x in result),text)
+        self.assertTrue(all(len(x[2])<=12 for x in result))
+        self.assertTrue(all(x[3]["ocr_layout_status"]=="EXACT_WORD_ALIGNMENT" for x in result))
+        self.assertTrue(all(x[3]["logical_rows_verified"] is False for x in result))
+        for _,_,piece,meta in result:
+            for word in meta["word_geometry"]:
+                self.assertEqual(piece[word["chunk_char_start"]:word["chunk_char_end"]],
+                    text[max(word["char_start"],meta["provider_line_ranges"][0][0]):
+                         min(word["char_end"],meta["provider_line_ranges"][-1][-1])])
+        p["provenance"]["ocr_word_regions"][1]["text"]="0.25"
+        fallback=list(_ocr_line_publication(p,12,len))
+        self.assertEqual("".join(x[2] for x in fallback),text)
+        self.assertTrue(all(x[3]["ocr_layout_status"]=="UNALIGNED_PROVIDER_TEXT" for x in fallback))
+        self.assertTrue(all(not x[3]["word_geometry"] for x in fallback))
+
+    def test_profile_and_output_provenance(self):
+        profile=load_profile(None,["chunking.strategy=toc_then_semantic",
+            "chunking.boundary_mode=semantic_v2","chunking.ocr_context_mode=provider_lines_v1"])
+        struct=SimpleNamespace(doc_id="d",file_name="source.pdf",file_path="s3://example/source.pdf",
+                               page_count=1,source_metadata={})
+        p=part("Patient\nDose 20",1,[0,0,10,10])
+        with patch("metadata_extractor.attach_metadata",return_value={}):
+            rows=append_enrichment_rows(struct,profile,[],[p])
+        self.assertEqual(rows[0][6],p["text"])
+        cm=json.loads(rows[0][13])
+        self.assertEqual(cm["char_offsets"],"raw_ocr_asset_text")
+        self.assertEqual(cm["source_provenance"]["ocr_layout_status"],"UNALIGNED_PROVIDER_TEXT")
+        self.assertEqual(rows[0][8:10],(1,1))
+
 class TestNumericVisualRecovery(unittest.TestCase):
     def test_numeric_rejection_gets_one_validated_retry(self):
         error=visual.VisualObservationContractError(
@@ -92,6 +132,22 @@ class TestNumericVisualRecovery(unittest.TestCase):
             self.assertEqual(execute.call_count,2)
             self.assertEqual(execute.call_args.args[3]["max_attempts"],1)
             self.assertEqual(metrics["targeted_recovery_transitions"],1)
+
+    def test_length_limited_result_uses_one_recovery_but_refusal_does_not(self):
+        for message,calls in (("Structured visual response reached token limit",2),
+                              ("Structured visual response refused",1)):
+            error=ValueError(message)
+            with patch.object(visual,"_cache_path") as cache, \
+                 patch.object(visual,"targeted_recovery",return_value=({},{})), \
+                 patch.object(visual,"_execute_page",side_effect=[error,{"status":"COMPLETED_UNVERIFIED"}]) as execute:
+                cache.return_value.exists.return_value=False
+                if calls==2:
+                    result=visual.execute_with_targeted_recovery(None,{}, {},{"max_attempts":3},None,None)
+                    self.assertEqual(result["status"],"COMPLETED_UNVERIFIED")
+                else:
+                    with self.assertRaisesRegex(ValueError,"refused"):
+                        visual.execute_with_targeted_recovery(None,{}, {},{"max_attempts":3},None,None)
+                self.assertEqual(execute.call_count,calls)
 
     def test_second_numeric_rejection_is_not_accepted(self):
         error=visual.VisualObservationContractError(

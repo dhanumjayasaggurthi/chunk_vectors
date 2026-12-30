@@ -1181,6 +1181,9 @@ def retrieval_results(profile,doc_id,source_hash,expected_candidates,expected_as
     fingerprint=ocr_fingerprint(cfg)
     from ocr_reconciliation import MODE, reconcile_outline_words
     reconcile=profile.get("chunking",{}).get("ocr_native_reconciliation")==MODE
+    provider_lines=profile.get("chunking",{}).get("ocr_context_mode")=="provider_lines_v1"
+    if provider_lines and (reconcile or cfg["bbox_detail"]!="word"):
+        raise ValueError("Provider-line OCR requires raw word-level OCR")
     outline_columns=""
     outline_join=""
     if reconcile:
@@ -1196,11 +1199,12 @@ def retrieval_results(profile,doc_id,source_hash,expected_candidates,expected_as
               AND p.page_number=j.page_number AND p.source_hash=j.source_hash
               AND p.extraction_hash=j.extraction_hash
               AND j.source_ref->>'detector'='vector_outline_density_v1'"""
+    geometry_columns=",j.ocr_regions" if provider_lines else ""
     conn=get_conn()
     try:
         with conn.cursor() as cur:
             cur.execute(f"""SELECT j.asset_id,j.page_number,j.kind,j.bbox,j.status,
-                    j.ocr_text,j.confidence,j.language,j.error_code{outline_columns}
+                    j.ocr_text,j.confidence,j.language,j.error_code{outline_columns}{geometry_columns}
                 FROM {n['ocr']} j JOIN {n['docs']} d ON d.doc_id=j.doc_id
                   AND d.source_hash=j.source_hash AND d.extraction_hash=j.extraction_hash
                 {outline_join}
@@ -1236,6 +1240,8 @@ def retrieval_results(profile,doc_id,source_hash,expected_candidates,expected_as
         if status=="TEXT_READY" and text.strip():
             provenance={"asset_id":aid,"ocr_hash":fingerprint,"bbox":bbox,
                         "confidence":confidence,"language":language,"source_facts_verified":False}
+            if provider_lines:
+                provenance["ocr_word_regions"]=row[9]
             if reconciliation is not None:
                 provenance.update({"native_ocr_reconciliation":reconciliation,
                                    "text_offset_reference":"reconciled_ocr_projection"})

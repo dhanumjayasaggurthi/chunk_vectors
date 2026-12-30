@@ -1,18 +1,13 @@
-# Bounded live pilot policy: do not change semantic fields on existing tables.
-# Configured quotas require approved allocation before enabling cloud calls.
-# Processing policies only. Table names and dimensions come from config.ini via production.py.
-# Edit metadata rules here; do not add host paths or table names.
+# Fresh isolated destination only. Candidate, not production certification.
+# Provider authorization and quotas remain operator-controlled.
 name: regulatory_production_v1
 version: 1
-
 extraction:
   enabled: true
   page_batch_size: 32
   worker_backend: processes
   worker_recycle_documents: 0
   profile_stage_timings: true
-  # Max encoded raster bytes held per window; window shrinks automatically
-  # when scanned/image-heavy pages are encountered.
   max_window_raster_bytes: 160000000
   max_render_pixels: 50000000
   ocr_enabled: false
@@ -23,8 +18,6 @@ extraction:
   capture_rich_text: true
   ocr_batch_images: 8
   ocr_workers: 4
-  # Explicit combined limits per project ACROSS all servers using this DB.
-  # Inspect live 429/error and quality data before raising.
   ocr_requests_rpm: 1500
   ocr_images_ipm: 1500
   ocr_max_batch_bytes: 6000000
@@ -32,13 +25,32 @@ extraction:
   ocr_timeout_seconds: 90
   max_quota_wait_seconds: 600
   ocr_bbox_detail: word
-  ocr_confidence_min: 0.60
-  # Keep lossless table cells. Summaries are optional narrative additions.
+  ocr_confidence_min: 0.6
   table_summaries_enabled: false
-  # Charts must have OCR labels AND a description, or the page fails review.
   chart_descriptions_enabled: false
   chart_workers: 4
-
+  empty_table_boundary_word_evidence: true
+  table_cell_x_tolerance: 1.0
+  table_ignore_white_fill_edges: true
+  numeric_ruled_tables:
+    min_column_rule_width_pt: 30
+    rule_tolerance_pt: 1.2
+    max_header_gap_pt: 8
+    max_row_gap_pt: 12
+    min_body_rows: 3
+    max_body_rows: 128
+  vector_outline_ocr:
+    min_curved_fill_paths: 200
+    max_native_chars: 512
+  table_symbol_maps:
+    Symbol:
+      F02B: 002B
+      F02D: '2212'
+      F03C: 003C
+      F03D: 003D
+      F03E: 003E
+      F0B1: 00B1
+      F0B3: '2265'
 extracted_content:
   doc_id_column: doc_id
   text_column: chunk_text
@@ -54,38 +66,113 @@ extracted_content:
   rotation_column: page_rotation
   source_columns:
     source_file_name: file_name
-
+  source_hash_column: source_hash
 chunking:
   strategy: toc_then_semantic
   boundary_mode: semantic_v2
-  merge_cross_page_paragraphs: true
   table_row_mode: rows
-  # none | structural | extractive (bounded original row examples).
-  # Narrative LLM summaries are not yet qualified.
+  table_storage_mode: whole_v1
+  table_text_dedup_mode: grid_glyph_parity_v1
+  table_text_dedup_tolerance_pt: 1.0
+  whole_table_max_bytes: 524288
   table_summary_mode: extractive
-  table_continuation: conservative
+  table_continuation: captioned_multirow_v1
+  table_caption_pattern: (?im)^\s*Table\s+\d+\s*:?\s*[^\n]+$
+  table_continued_pattern: (?i)\bcont(?:inued)?\.?\b
+  table_max_header_rows: 6
   max_table_pages: 8
-  table_edge_fraction: 0.25
-  table_x_tolerance: 0.05
+  table_edge_fraction: 0.3
+  table_x_tolerance: 0.02
   min_tokens: 120
   max_tokens: 800
-  overlap_tokens: 80
-  small_section_policy: merge_forward
-  preserve_headers: true
+  overlap_tokens: 0
+  small_section_policy: keep
+  preserve_headers: false
+  prose_policy: strict_section_v1
+  default_section_title: Default section
+  printed_toc:
+    entry_pattern: (?P<title>.+?)\s*\.{5,}\s*(?P<page>[0-9]+)
+    exclude_title_pattern: (?i)^(?:table|figure)\s+[0-9]
+    depth_pattern: ^(?P<number>[0-9]+(?:\.[0-9]+)*)(?:\.)?\s+
+    max_title_chars: 240
+    min_entries_per_page: 3
+    min_confirmations: 5
+    max_page_offset: 32
+  paragraph_layout:
+    footer_number_pattern: (?m)^\s*\d+(?=\s*/\s*\S)
+    footer_top_fraction: 0.87
+    min_repeated_pages: 3
+    min_lines: 2
+    page_edge_fraction: 0.22
+    x_tolerance_fraction: 0.012
+    font_size_tolerance_pt: 0.3
+    min_last_line_fullness: 0.75
+    join_same_page: false
+    max_same_page_gap_pt: 3
+    wrapped_heading_max_blocks: 3
+    wrapped_heading_gap_pt: 4
+    wrapped_title_field_pattern: (?i)^(?:official\s+)?title:$
+    prose_symbol_maps:
+      Symbol:
+        F02B: 002B
+        F02C: 002C
+        F02D: '2212'
+        F03C: 003C
+        F03D: 003D
+        F03E: 003E
+        F067: 03B3
+        F0A3: '2264'
+        F0B1: 00B1
+        F0B3: '2265'
+        F0B4: 00D7
+        F0B7: '2022'
+    terminal_pattern: '[.!?;:。！？؟।]\s*$'
+    exclude_start_pattern: ^\s*(?:[\u2022\uF0B7\-–—]|\(?[0-9]+[.)])
+  table_grid_projection: json_rows_v1
+  table_note_publication:
+    stop_at_verified_section: true
+    inline_numeric_note_max_gap_pt: 6
+    caption_pattern: (?im)^[ \t]*table[ \t]+(?P<table_id>[A-Za-z0-9.-]+)[ \t]*:?[
+      \t\r\n]+(?P<title>[^\r\n]+?)[ \t]*$
+    continued_pattern: (?i)\bcont(?:inued)?\.?\b
+    notes_start_pattern: '(?i)^\s*notes\s*:'
+    marker_pattern: '[a-z](?:\s*,\s*[a-z])*'
+    max_following_pages: 8
+    caption_top_fraction: 0.35
+    cell_tolerance_pt: 0.75
+    max_evidence_bytes: 1048576
+    definition_marker_pattern: '[a-z]'
+    marker_separator_pattern: \s*,\s*
+    definition_marker_max_size_ratio: 0.8
+    definition_min_indent_pt: 3
+    definition_indent_tolerance_pt: 0.75
+    definition_max_gap_pt: 6
+    footer_top_fraction: 0.87
+    footer_number_pattern: (?m)^\s*\d+(?=\s*/\s*\S)
+    max_definitions: 128
   tokenizer: cl100k_base
-
+  ocr_context_mode: provider_lines_v1
+  strict_prose_grouping: bounded_paragraphs_v1
+  docx_table_mode: logical_cells_v1
+existing_chunks:
+  note_column: embedding_processing_note
+  exclude_note_value: RAW_TABLE_NO_EMBEDDING
 metadata:
   inherit_document_fields: true
   document:
     protocol_number:
       method: regex
-      pattern: '(?im)^[ \t]*(?:Sponsor[ \t]+)?(?:Protocol[ \t]+(?:Number|No\.?|ID)|Numéro[ \t]+de[ \t]+protocole|Número[ \t]+de[ \t]+protocolo|Protokollnummer)[ \t]*(?:[:#][ \t]*|[ \t]+|\r?\n[ \t]*)(?=[A-Za-z0-9._/-]*[0-9])([A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*)(?=[ \t]*(?:\r?$|\(|\||;))'
+      pattern: (?im)^[ \t]*(?:Sponsor[ \t]+)?(?:Protocol[ \t]+(?:Number|No\.?|ID)|Numéro[
+        \t]+de[ \t]+protocole|Número[ \t]+de[ \t]+protocolo|Protokollnummer)[ \t]*(?:[:#][
+        \t]*|[ \t]+|\r?\n[ \t]*)(?=[A-Za-z0-9._/-]*[0-9])([A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*)(?=[
+        \t]*(?:\r?$|\(|\||;))
       type: string
       enabled: true
       required: false
       first_pages: 25
       match_policy: unique
-      sample_values: [ABC-2026-001]
+      sample_values:
+      - ABC-2026-001
     document_title:
       method: label
       label: Title
@@ -94,40 +181,60 @@ metadata:
       required: false
       first_pages: 10
       match_policy: unique
-    # The two application fields share the exact same capture tuple.
-    # Conflicting pairs are omitted rather than combining unrelated matches.
     application_type:
       method: regex
-      pattern: '(?m)^[ \t]*(?:Application[ \t]*:[ \t]*)?(IND|NDA|BLA|sBLA|ANDA|sNDA|MAA|CTA)[ \t]+(?:No\.?[ \t]*[:#]?[ \t]*|Number[ \t]*[:#]?[ \t]*)?(\d{5,8})(?=[ \t]*(?:\r?$|\(|\||;))'
+      pattern: (?m)^[ \t]*(?:Application[ \t]*:[ \t]*)?(IND|NDA|BLA|sBLA|ANDA|sNDA|MAA|CTA)[
+        \t]+(?:No\.?[ \t]*[:#]?[ \t]*|Number[ \t]*[:#]?[ \t]*)?(\d{5,8})(?=[ \t]*(?:\r?$|\(|\||;))
       group: 1
       match_policy: unique
       type: enum
-      allowed_values: [IND, NDA, BLA, sBLA, ANDA, sNDA, MAA, CTA]
+      allowed_values:
+      - IND
+      - NDA
+      - BLA
+      - sBLA
+      - ANDA
+      - sNDA
+      - MAA
+      - CTA
       enabled: true
       required: false
       first_pages: 25
     application_number:
       method: regex
-      pattern: '(?m)^[ \t]*(?:Application[ \t]*:[ \t]*)?(IND|NDA|BLA|sBLA|ANDA|sNDA|MAA|CTA)[ \t]+(?:No\.?[ \t]*[:#]?[ \t]*|Number[ \t]*[:#]?[ \t]*)?(\d{5,8})(?=[ \t]*(?:\r?$|\(|\||;))'
+      pattern: (?m)^[ \t]*(?:Application[ \t]*:[ \t]*)?(IND|NDA|BLA|sBLA|ANDA|sNDA|MAA|CTA)[
+        \t]+(?:No\.?[ \t]*[:#]?[ \t]*|Number[ \t]*[:#]?[ \t]*)?(\d{5,8})(?=[ \t]*(?:\r?$|\(|\||;))
       group: 2
       match_policy: unique
       type: string
       enabled: true
       required: false
       first_pages: 25
-    # Explicit disease-code labels only. Examples are not extracted values.
     indication_code:
       method: regex
-      pattern: '(?im)^[ \t]*Indication[ \t]+Code[ \t]*:[ \t]*([A-Za-z][A-Za-z0-9-]*)[ \t]*$'
+      pattern: (?im)^[ \t]*Indication[ \t]+Code[ \t]*:[ \t]*([A-Za-z][A-Za-z0-9-]*)[
+        \t]*$
       match_policy: unique
       type: enum
-      allowed_values: [gMG, HDFN, wAIHA, SLE, pSD, SjD, pSS, RA, CIDP, IIM, BP, FNAIT]
+      allowed_values:
+      - gMG
+      - HDFN
+      - wAIHA
+      - SLE
+      - pSD
+      - SjD
+      - pSS
+      - RA
+      - CIDP
+      - IIM
+      - BP
+      - FNAIT
       enabled: true
       required: false
       first_pages: 25
     report_date:
       method: regex
-      pattern: '(?im)^\s*Report\s+Date\s*:\s*(\d{4}-\d{2}-\d{2})\s*$'
+      pattern: (?im)^\s*Report\s+Date\s*:\s*(\d{4}-\d{2}-\d{2})\s*$
       type: date
       enabled: true
       required: false
@@ -136,27 +243,23 @@ metadata:
   chunk:
     study_identifier:
       method: regex
-      pattern: '(?im)^[ \t]*Study[ \t]+(?:ID|Number|No\.?)[ \t]*[:#][ \t]*(?=[A-Za-z0-9._/-]*[0-9])([A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*)(?=[ \t]*(?:\r?$|\(|\||;))'
+      pattern: (?im)^[ \t]*Study[ \t]+(?:ID|Number|No\.?)[ \t]*[:#][ \t]*(?=[A-Za-z0-9._/-]*[0-9])([A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*)(?=[
+        \t]*(?:\r?$|\(|\||;))
       type: string
       enabled: true
       required: false
-
 embedding:
   enabled: false
   reuse_existing: true
   batch_size: 128
   batch_tokens: 24000
-  # dimensions supplied once by config.ini [AZURE_OPENAI_EMBEDDING]
   rpm: 30
   tpm: 750000
   input_max_tokens: 6000
   input_fields:
-    - document.protocol_number
-    - section_title
-    - chunk_text
-
-
-# Existing OCR engine; actual quota allocation must be approved before enabling calls.
+  - document.protocol_number
+  - section_title
+  - chunk_text
 deferred_ocr:
   workers: 8
   full_page_ocr_min_native_chars: 100

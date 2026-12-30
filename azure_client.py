@@ -109,7 +109,11 @@ def call_visual_structured(messages, schema, *, section, deployment, model,
     resp.raise_for_status()
     data=resp.json()
     choice=data["choices"][0]
-    if choice.get("finish_reason")!="stop" or choice["message"].get("refusal"):
+    if choice["message"].get("refusal") or choice.get("finish_reason")=="content_filter":
+        raise ValueError("Structured visual response refused")
+    if choice.get("finish_reason")=="length":
+        raise ValueError("Structured visual response reached token limit")
+    if choice.get("finish_reason")!="stop":
         raise ValueError("Incomplete or refused structured visual response")
     return choice["message"]["content"],data.get("usage",{})
 

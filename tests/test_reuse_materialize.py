@@ -103,6 +103,25 @@ class TestConsumerIntake(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"Required PDF metadata"):
                 prepare_docx_document(root,cid,profile,**args)
 
+    def test_opt_in_whole_pdf_profile_can_preview_docx_with_review(self):
+        from reuse_materialize import prepare_docx_document
+        with tempfile.TemporaryDirectory() as tmp:
+            root,cid,cfg=retained_docx(Path(tmp))
+            profile=load_profile(str(REPO/"profiles/regulatory_whole_tables.example.yml"))
+            args=dict(config=cfg,doc_id="docx:test",file_name="source.docx")
+            with self.assertRaisesRegex(ValueError,"Whole-table mode"):
+                prepare_docx_document(root,cid,profile,**args)
+            profile=load_profile(str(REPO/"profiles/regulatory_whole_tables.example.yml"),
+                                 ["chunking.docx_table_mode=logical_cells_v1"])
+            rows,report=prepare_docx_document(root,cid,profile,**args)
+            self.assertTrue(report["docx_table_review_required"])
+            self.assertFalse(report["docx_whole_table_projection_verified"])
+            self.assertEqual(report["quality"]["structural_errors"],0)
+            self.assertTrue(all(r[8:10]==(None,None) for r in rows))
+            cells=[r for r in rows if "table_cell_text" in json.loads(r[14])]
+            self.assertEqual([r[6] for r in cells],["First cell","Second cell"])
+            self.assertTrue(all(json.loads(r[13])["docx_table_review_required"] for r in cells))
+
     def test_yaml_input_fields_and_existing_source_mapping(self):
         profile=load_profile(str(SAMPLE))
         self.assertEqual(profile["chunking"]["max_tokens"],800)

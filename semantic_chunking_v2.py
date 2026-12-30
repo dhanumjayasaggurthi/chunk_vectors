@@ -1206,7 +1206,7 @@ def _pack_short_chunks(chunks, policy, count):
     return output
 
 
-def _strict_groups(units,maximum,count):
+def _strict_groups(units,maximum,count,*,bounded_paragraphs=False):
     """One contiguous prose run if it fits; otherwise each original unit.
 
     Once a run exceeds budget, flush all buffered paragraphs individually
@@ -1232,7 +1232,18 @@ def _strict_groups(units,maximum,count):
             continue
         if not unit.text:
             continue
-        if large:
+        if bounded_paragraphs:
+            # Flush a full compatible section window, not the entire run as
+            # singleton paragraphs. Keep the original paragraph intact even
+            # when that paragraph itself exceeds the soft retrieval budget.
+            if pending and count("\n\n".join(p.text for p in [*pending,unit]))>maximum:
+                yield pending
+                pending=[]
+            if count(unit.text)>maximum:
+                yield [unit]
+            else:
+                pending.append(unit)
+        elif large:
             yield [unit]
         else:
             pending.append(unit)
@@ -1441,7 +1452,8 @@ def chunk_semantic_v2(struct,policy):
     if strict:
         default=(policy.get("default_section_title","Default section"),)
         source_units=(replace(unit,path=unit.path or default) for unit in source_units)
-        for group in _strict_groups(source_units,maximum,count):
+        for group in _strict_groups(source_units,maximum,count,
+                bounded_paragraphs=policy.get("strict_prose_grouping")=="bounded_paragraphs_v1"):
             emit(group)
     else:
         for unit in source_units:
