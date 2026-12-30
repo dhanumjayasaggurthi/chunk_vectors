@@ -1,0 +1,189 @@
+{
+  "source_sha256": "617775273dda0dfd951a920d3b073a0b11517ffeab23990f0831711d747ab7f4",
+  "source_pages": 1171,
+  "renderer": "1.28.2",
+  "regions": [
+    {
+      "physical_page": 415,
+      "annotated_bbox": [
+        131.9,
+        654.4,
+        480.1,
+        707.5
+      ],
+      "native_page_success": true,
+      "detected_grids": [],
+      "source_nonspace_glyphs": 282,
+      "covered_once": 0,
+      "uncovered": 282,
+      "multiply_covered": 0,
+      "all_glyph_centers_uniquely_covered": false,
+      "annotated_physical_cells": [
+        [
+          "g1........................",
+          "Sweet vernal grass.....................................................",
+          "Anthoxanthum odoratum."
+        ],
+        [
+          "g3........................",
+          "Cocksfoot grass, Orchard grass.................................",
+          "Dactylis glomerata."
+        ]
+      ],
+      "annotated_cells_match": true,
+      "open_sided_probe": {
+        "status": "PHYSICAL_BANDS_ONLY",
+        "logical_rows_verified": false,
+        "geometry_gate_met": true,
+        "source_nonspace_glyphs": 282,
+        "covered_once": 282,
+        "uncovered": 0,
+        "multiply_covered": 0,
+        "all_glyph_centers_uniquely_covered": true,
+        "candidate_bbox": [
+          132.0,
+          654.4992,
+          480.0,
+          704.90016
+        ],
+        "column_boundaries": [
+          132.0,
+          184.53959999999998,
+          333.84,
+          480.0
+        ],
+        "physical_bands": 4,
+        "spanning_bands": 1,
+        "candidate_nonspace_glyphs": 282,
+        "candidate_annotated_cells": [
+          [
+            "g1........................",
+            "Sweet vernal grass.....................................................",
+            "Anthoxanthum odoratum."
+          ],
+          [
+            "g3........................",
+            "Cocksfoot grass, Orchard grass.................................",
+            "Dactylis glomerata."
+          ]
+        ],
+        "candidate_annotated_cells_match": true
+      }
+    },
+    {
+      "physical_page": 416,
+      "annotated_bbox": [
+        131.9,
+        199,
+        480.1,
+        707.5
+      ],
+      "native_page_success": true,
+      "detected_grids": [
+        {
+          "rows": 2,
+          "columns": 1
+        }
+      ],
+      "source_nonspace_glyphs": 7652,
+      "covered_once": 1624,
+      "uncovered": 6028,
+      "multiply_covered": 0,
+      "all_glyph_centers_uniquely_covered": false,
+      "open_sided_probe": {
+        "status": "PHYSICAL_BANDS_ONLY",
+        "logical_rows_verified": false,
+        "geometry_gate_met": true,
+        "source_nonspace_glyphs": 7652,
+        "covered_once": 7652,
+        "uncovered": 0,
+        "multiply_covered": 0,
+        "all_glyph_centers_uniquely_covered": true,
+        "candidate_bbox": [
+          132.0,
+          199.0992,
+          480.0,
+          705.49452
+        ],
+        "column_boundaries": [
+          132.0,
+          184.53959999999998,
+          333.84,
+          480.0
+        ],
+        "physical_bands": 68,
+        "spanning_bands": 1,
+        "candidate_nonspace_glyphs": 7652
+      }
+    },
+    {
+      "physical_page": 417,
+      "annotated_bbox": [
+        131.9,
+        199,
+        480.1,
+        707.5
+      ],
+      "native_page_success": true,
+      "detected_grids": [
+        {
+          "rows": 2,
+          "columns": 1
+        }
+      ],
+      "source_nonspace_glyphs": 7982,
+      "covered_once": 933,
+      "uncovered": 7049,
+      "multiply_covered": 0,
+      "all_glyph_centers_uniquely_covered": false,
+      "open_sided_probe": {
+        "status": "PHYSICAL_BANDS_ONLY",
+        "logical_rows_verified": false,
+        "geometry_gate_met": true,
+        "source_nonspace_glyphs": 7982,
+        "covered_once": 7982,
+        "uncovered": 0,
+        "multiply_covered": 0,
+        "all_glyph_centers_uniquely_covered": true,
+        "candidate_bbox": [
+          132.0,
+          199.0992,
+          480.0,
+          705.49452
+        ],
+        "column_boundaries": [
+          132.0,
+          184.53959999999998,
+          333.84,
+          480.0
+        ],
+        "physical_bands": 69,
+        "spanning_bands": 1,
+        "candidate_nonspace_glyphs": 7982
+      }
+    }
+  ],
+  "geometry_coverage_gate_met": false,
+  "open_sided_probe_gate_met": true,
+  "logical_row_semantics_verified": false,
+  "source_to_chunk_verified": false,
+  "scope": "Annotated original glyph-center coverage by structured source cells only. Unique coverage is necessary, not sufficient for correct text or logical rows.",
+  "base_revision": "b621ea05e365e3c5c611662c34a719feee5daaa0",
+  "python": "3.12.16",
+  "pdfplumber": "0.11.9",
+  "source_bytes": 7580421,
+  "source_url": "https://www.govinfo.gov/content/pkg/CFR-2025-title21-vol8/pdf/CFR-2025-title21-vol8.pdf",
+  "probe_command": "python tests/public_table_region_audit.py --pdf ORIGINAL --annotation tests/cfr_table_region_annotation.json --report REPORT --probe-open-sided --require-probe-complete",
+  "probe_exit": 0,
+  "with_production_require_complete_exit": 1,
+  "focused_regressions": {
+    "count": 31,
+    "status": "PASS"
+  },
+  "additional_unannotated_samples": {
+    "414": "NO_REPEATED_WIDE_RULES",
+    "418": "PHYSICAL_BANDS_ONLY (unqualified)",
+    "970": "NO_REPEATED_WIDE_RULES",
+    "971": "NO_REPEATED_WIDE_RULES"
+  }
+}

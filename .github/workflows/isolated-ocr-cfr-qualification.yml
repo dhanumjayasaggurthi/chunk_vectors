@@ -1,0 +1,67 @@
+name: Isolated OCR and CFR source qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/isolated-ocr-cfr-qualification.yml'
+      - 'ocr_reconciliation.py'
+      - 'deferred_ocr.py'
+      - 'processing_profile.py'
+      - 'page_stage.py'
+      - 'pdf_processor.py'
+      - 'open_sided_grid.py'
+      - 'table_continuity.py'
+      - 'semantic_chunking_v2.py'
+      - 'profiles/regulatory_open_sided_projection.example.yml'
+      - 'profiles/regulatory_strict_prose.example.yml'
+      - 'tests/test_ocr_reconciliation.py'
+      - 'tests/test_open_sided_grid.py'
+      - 'tests/public_outline_ocr_audit.py'
+      - 'tests/public_cfr_logical_projection_audit.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-qualification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [outline-ocr, cfr-table]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install "PyMuPDF==1.28.2" "pdfplumber==0.11.10" "pdfminer.six==20260107" pillow requests psycopg2-binary pgvector tiktoken PyYAML
+      - run: cp config.ini.example config.ini
+      - name: Exact native/OCR projection guard tests
+        if: matrix.case == 'outline-ocr'
+        run: python -m unittest discover -s tests -p test_ocr_reconciliation.py -v
+      - name: Pinned original BALATON OCR geometry diagnostic (not cloud OCR qualification)
+        if: matrix.case == 'outline-ocr'
+        run: |
+          if ! command -v tesseract; then
+            sudo apt-get update
+            sudo apt-get install -y tesseract-ocr tesseract-ocr-eng
+          fi
+          curl --fail --location --max-time 120 --max-filesize 104857600 https://cdn.clinicaltrials.gov/large-docs/05/NCT04740905/Prot_000.pdf -o "$RUNNER_TEMP/original.pdf"
+          python tests/public_outline_ocr_audit.py --local-pdf "$RUNNER_TEMP/original.pdf" --report outline-report.json
+      - name: Keyed physical-rule guard tests
+        if: matrix.case == 'cfr-table'
+        run: python -m unittest discover -s tests -p test_open_sided_grid.py -v
+      - name: Pinned CFR Table 1 independent ordered-cell and stage-to-chunk audit
+        if: matrix.case == 'cfr-table'
+        run: |
+          curl --fail --location --max-time 180 --max-filesize 104857600 https://www.govinfo.gov/content/pkg/CFR-2025-title21-vol8/pdf/CFR-2025-title21-vol8.pdf -o "$RUNNER_TEMP/original.pdf"
+          python tests/public_cfr_logical_projection_audit.py --pdf "$RUNNER_TEMP/original.pdf" --profile profiles/regulatory_open_sided_projection.example.yml --output cfr-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: source-qualification-${{ matrix.case }}
+          path: '*-report.json'
+          retention-days: 14

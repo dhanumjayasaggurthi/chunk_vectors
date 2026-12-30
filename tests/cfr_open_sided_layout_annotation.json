@@ -1,0 +1,20 @@
+{
+  "source_sha256": "617775273dda0dfd951a920d3b073a0b11517ffeab23990f0831711d747ab7f4",
+  "source_pages": 1171,
+  "scope": "Visual sample of different table layouts and exclusions; expected status is probe eligibility, not overall table detection. Selected cell values manually inspected on rendered pages.",
+  "cases": [
+    {"page": 1, "layout": "cover", "status": "NO_REPEATED_WIDE_RULES"},
+    {"page": 21, "layout": "closed/mixed grid with nested column header", "status": "CLOSED_OR_MIXED_SIDES"},
+    {"page": 899, "layout": "rotated regulatory table", "status": "UNSUPPORTED_PAGE_GEOMETRY"},
+    {"page": 934, "layout": "unequal nested column rules", "status": "UNSYNCHRONIZED_SEGMENTS"},
+    {"page": 970, "layout": "illustrated warning label and surrounding prose", "status": "NO_REPEATED_WIDE_RULES"},
+    {"page": 999, "layout": "single-column lists within horizontal rules", "status": "INSUFFICIENT_INTERNAL_RULES"},
+    {"page": 210, "layout": "wrapped three-column prose decision table", "status": "PHYSICAL_BANDS_ONLY", "columns": 3, "empty_leading_expected": false, "cells": [{"band": 0, "column": 0, "text": "If your plan:"}, {"band": 1, "column": 2, "text": "Conduct postmarket surveillance of your device in accordance with the approved plan"}]},
+    {"page": 856, "layout": "five-column product-code listing", "status": "PHYSICAL_BANDS_ONLY", "columns": 5, "empty_leading_expected": false, "cells": [{"band": 1, "column": 1, "text": "73 BZQ"}, {"band": 1, "column": 4, "text": "Monitor, Breathing Frequency."}]},
+    {"page": 426, "layout": "short terminating continuation above prose", "status": "PHYSICAL_BANDS_ONLY", "columns": 3, "empty_leading_expected": false, "cells": [{"band": 0, "column": 0, "text": "Allergen code"}, {"band": 1, "column": 2, "text": "Bacillus spp."}]},
+    {"page": 990, "layout": "hierarchical product/property list with visually spanning leading cells", "status": "PHYSICAL_BANDS_ONLY", "columns": 3, "empty_leading_expected": true, "cells": [{"band": 2, "column": 0, "text": ""}, {"band": 2, "column": 1, "text": ""}, {"band": 2, "column": 2, "text": "—Product quantity (e.g., 20 cigarettes, 25 cigarettes)."}]},
+    {"page": 995, "layout": "continued hierarchical property list with no category on first body line", "status": "PHYSICAL_BANDS_ONLY", "columns": 3, "empty_leading_expected": true, "cells": [{"band": 1, "column": 0, "text": ""}, {"band": 1, "column": 1, "text": ""}, {"band": 1, "column": 2, "text": "—Product quantity (e.g., 150 g, 680 g)."}]},
+    {"page": 1026, "layout": "distinct hierarchical property table with narrower category columns", "status": "PHYSICAL_BANDS_ONLY", "columns": 3, "empty_leading_expected": true, "cells": [{"band": 2, "column": 0, "text": ""}, {"band": 2, "column": 2, "text": "—Product quantity (e.g., 20 cigarettes, 25 cigarettes)."}]},
+    {"page": 1031, "layout": "terminating hierarchical property table", "status": "PHYSICAL_BANDS_ONLY", "columns": 3, "empty_leading_expected": true, "cells": [{"band": 2, "column": 0, "text": ""}, {"band": 2, "column": 2, "text": "—Product quantity (e.g., 1 device, 1 HTP)."}]}
+  ]
+}

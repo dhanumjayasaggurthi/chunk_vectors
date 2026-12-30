@@ -1,0 +1,246 @@
+{
+  "source_sha256": "617775273dda0dfd951a920d3b073a0b11517ffeab23990f0831711d747ab7f4",
+  "source_pages": 1171,
+  "renderer": "1.28.2",
+  "pdfplumber": "0.11.10",
+  "sample_pages": 18,
+  "pages": [
+    {
+      "page": 1,
+      "expected_evidence": false,
+      "actual_evidence": false,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": false,
+      "evidence_bytes": 0,
+      "gate_met": true
+    },
+    {
+      "page": 21,
+      "expected_evidence": false,
+      "actual_evidence": false,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": false,
+      "evidence_bytes": 0,
+      "gate_met": true
+    },
+    {
+      "page": 210,
+      "expected_evidence": true,
+      "actual_evidence": true,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": true,
+      "evidence_bytes": 3692,
+      "gate_met": true
+    },
+    {
+      "page": 415,
+      "expected_evidence": true,
+      "actual_evidence": true,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": true,
+      "evidence_bytes": 1787,
+      "gate_met": true
+    },
+    {
+      "page": 416,
+      "expected_evidence": true,
+      "actual_evidence": true,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": true,
+      "evidence_bytes": 24840,
+      "gate_met": true
+    },
+    {
+      "page": 417,
+      "expected_evidence": true,
+      "actual_evidence": true,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": true,
+      "evidence_bytes": 25984,
+      "gate_met": true
+    },
+    {
+      "page": 418,
+      "expected_evidence": true,
+      "actual_evidence": true,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": true,
+      "evidence_bytes": 24173,
+      "gate_met": true
+    },
+    {
+      "page": 419,
+      "expected_evidence": true,
+      "actual_evidence": true,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": true,
+      "evidence_bytes": 24972,
+      "gate_met": true
+    },
+    {
+      "page": 426,
+      "expected_evidence": true,
+      "actual_evidence": true,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": true,
+      "evidence_bytes": 7280,
+      "gate_met": true
+    },
+    {
+      "page": 856,
+      "expected_evidence": true,
+      "actual_evidence": true,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": true,
+      "evidence_bytes": 6103,
+      "gate_met": true
+    },
+    {
+      "page": 899,
+      "expected_evidence": false,
+      "actual_evidence": false,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": false,
+      "evidence_bytes": 0,
+      "gate_met": true
+    },
+    {
+      "page": 934,
+      "expected_evidence": false,
+      "actual_evidence": false,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": false,
+      "evidence_bytes": 0,
+      "gate_met": true
+    },
+    {
+      "page": 970,
+      "expected_evidence": false,
+      "actual_evidence": false,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": false,
+      "evidence_bytes": 0,
+      "gate_met": true
+    },
+    {
+      "page": 990,
+      "expected_evidence": true,
+      "actual_evidence": true,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": true,
+      "evidence_bytes": 3179,
+      "gate_met": true
+    },
+    {
+      "page": 995,
+      "expected_evidence": true,
+      "actual_evidence": true,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": true,
+      "evidence_bytes": 18022,
+      "gate_met": true
+    },
+    {
+      "page": 999,
+      "expected_evidence": false,
+      "actual_evidence": false,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": false,
+      "evidence_bytes": 0,
+      "gate_met": true
+    },
+    {
+      "page": 1026,
+      "expected_evidence": true,
+      "actual_evidence": true,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": true,
+      "evidence_bytes": 5362,
+      "gate_met": true
+    },
+    {
+      "page": 1031,
+      "expected_evidence": true,
+      "actual_evidence": true,
+      "element_array_unchanged": true,
+      "native_text_unchanged": true,
+      "content_digest_changed": true,
+      "evidence_bytes": 11917,
+      "gate_met": true
+    }
+  ],
+  "reloaded_evidence_pages": [
+    210,
+    415,
+    416,
+    417,
+    418,
+    419,
+    426,
+    856,
+    990,
+    995,
+    1026,
+    1031
+  ],
+  "expected_evidence_pages": [
+    210,
+    415,
+    416,
+    417,
+    418,
+    419,
+    426,
+    856,
+    990,
+    995,
+    1026,
+    1031
+  ],
+  "chunk_counts": [
+    62,
+    62
+  ],
+  "chunk_snapshot_sha256": [
+    "976f7f160dc01edffb0cf4c37b7dfa0ca0d0f1bc84afb43acd0bf7cf5a9a6664",
+    "976f7f160dc01edffb0cf4c37b7dfa0ca0d0f1bc84afb43acd0bf7cf5a9a6664"
+  ],
+  "semantic_chunk_snapshot_unchanged": true,
+  "extraction_fingerprints": [
+    "a48ab7d813206e93b45737687fc494b994d8b5caec6dc4941444720435052302",
+    "0027db401239d6d8f60c5be4206fb55ae5558cd0316f0e5134d098c62f7dd404"
+  ],
+  "gate_met": true,
+  "scope": "Sampled native serializer/reload and chunk parity; evidence is not indexed. DB cursor mocked.",
+  "database_persistence_verified": false,
+  "full_source_to_chunk_fidelity_verified": false,
+  "base_revision": "8fdf22ed14b9eaacfc400d439a102fbe27402ce2",
+  "python": "3.12.16",
+  "source_bytes": 7580421,
+  "unit_suite": {
+    "run": 62,
+    "passed": 56,
+    "skipped": 6,
+    "failed": 0,
+    "scope": "disposable PostgreSQL tests skipped, including new test"
+  },
+  "command": "python tests/public_open_sided_page_integration.py --pdf ORIGINAL --annotation tests/cfr_open_sided_layout_annotation.json --report REPORT",
+  "exit_code": 0
+}

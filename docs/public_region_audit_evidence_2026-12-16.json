@@ -1,0 +1,219 @@
+{
+  "revision": "370d3e2df7d2d902029de64866df1173fcda2263",
+  "scope": "Independent fixed source annotations and test-only audit code; no production changes; results reflect local followup on recorded revision.",
+  "cfr": {
+    "source_sha256": "617775273dda0dfd951a920d3b073a0b11517ffeab23990f0831711d747ab7f4",
+    "source_pages": 1171,
+    "renderer": "1.28.2",
+    "regions": [
+      {
+        "physical_page": 415,
+        "annotated_bbox": [
+          131.9,
+          654.4,
+          480.1,
+          707.5
+        ],
+        "native_page_success": true,
+        "detected_grids": [],
+        "source_nonspace_glyphs": 282,
+        "covered_once": 0,
+        "uncovered": 282,
+        "multiply_covered": 0,
+        "all_glyph_centers_uniquely_covered": false,
+        "annotated_physical_cells": [
+          [
+            "g1........................",
+            "Sweet vernal grass.....................................................",
+            "Anthoxanthum odoratum."
+          ],
+          [
+            "g3........................",
+            "Cocksfoot grass, Orchard grass.................................",
+            "Dactylis glomerata."
+          ]
+        ],
+        "annotated_cells_match": true
+      },
+      {
+        "physical_page": 416,
+        "annotated_bbox": [
+          131.9,
+          199,
+          480.1,
+          707.5
+        ],
+        "native_page_success": true,
+        "detected_grids": [
+          {
+            "rows": 2,
+            "columns": 1
+          }
+        ],
+        "source_nonspace_glyphs": 7652,
+        "covered_once": 1624,
+        "uncovered": 6028,
+        "multiply_covered": 0,
+        "all_glyph_centers_uniquely_covered": false
+      },
+      {
+        "physical_page": 417,
+        "annotated_bbox": [
+          131.9,
+          199,
+          480.1,
+          707.5
+        ],
+        "native_page_success": true,
+        "detected_grids": [
+          {
+            "rows": 2,
+            "columns": 1
+          }
+        ],
+        "source_nonspace_glyphs": 7982,
+        "covered_once": 933,
+        "uncovered": 7049,
+        "multiply_covered": 0,
+        "all_glyph_centers_uniquely_covered": false
+      }
+    ],
+    "geometry_coverage_gate_met": false,
+    "logical_row_semantics_verified": false,
+    "source_to_chunk_verified": false,
+    "scope": "Annotated original glyph-center coverage by structured source cells only. Unique coverage is necessary, not sufficient for correct text or logical rows."
+  },
+  "fda": {
+    "source_sha256": "d9f3e6b6b9fcd5c8d38fda4989c50e73ce77e15ef657476a5e04a968dc2bd382",
+    "source_pages": 9,
+    "renderer": "1.28.2",
+    "counts": {
+      "button_widgets": 131,
+      "selected_off": 131,
+      "normal_off_missing": 131,
+      "down_off_present": 131,
+      "annotation_pixel_equal": 131
+    },
+    "field_value_categories": {
+      "ancestor_empty_string": 77,
+      "direct_off_name": 54
+    },
+    "projected_states": {
+      "UNRESOLVED": 131
+    },
+    "pages": [
+      {
+        "physical_page": 1,
+        "button_widgets": 24,
+        "selected_off": 24,
+        "normal_off_missing": 24,
+        "down_off_present": 24,
+        "annotation_pixel_equal": 24
+      },
+      {
+        "physical_page": 2
+      },
+      {
+        "physical_page": 3
+      },
+      {
+        "physical_page": 4,
+        "button_widgets": 14,
+        "selected_off": 14,
+        "normal_off_missing": 14,
+        "down_off_present": 14,
+        "annotation_pixel_equal": 14
+      },
+      {
+        "physical_page": 5,
+        "button_widgets": 14,
+        "selected_off": 14,
+        "normal_off_missing": 14,
+        "down_off_present": 14,
+        "annotation_pixel_equal": 14
+      },
+      {
+        "physical_page": 6
+      },
+      {
+        "physical_page": 7,
+        "button_widgets": 16,
+        "selected_off": 16,
+        "normal_off_missing": 16,
+        "down_off_present": 16,
+        "annotation_pixel_equal": 16
+      },
+      {
+        "physical_page": 8,
+        "button_widgets": 39,
+        "selected_off": 39,
+        "normal_off_missing": 39,
+        "down_off_present": 39,
+        "annotation_pixel_equal": 39
+      },
+      {
+        "physical_page": 9,
+        "button_widgets": 24,
+        "selected_off": 24,
+        "normal_off_missing": 24,
+        "down_off_present": 24,
+        "annotation_pixel_equal": 24
+      }
+    ],
+    "rendered_mark_truth_inferred": false,
+    "clinical_answer_inferred": false,
+    "scope": "Raw appearance/value diagnostics and annotation-on/off crop pixel comparison only"
+  },
+  "visual_review": {
+    "cfr_annotation": "Physical pages 415-417; page 415 two independently inspected body rows; source glyph containment measured by structured cell geometry, not raw text loss.",
+    "fda_widget_montages": "All 131 original button crop interiors appeared blank visually at 5x rendering; annotation-on/off equality is a measured comparison, not clinical-answer ground truth."
+  },
+  "hcq_local_samples": {
+    "scope": "five independently selected physical pages on checksum-verified unchanged original; strict native and structured table injection, not full extraction",
+    "source_sha256": "6e13a22fe710f9b906e3f059fc2edb08016a3690fea0602e2ce8db14a0f88dec",
+    "source_pages": 8732,
+    "pages": [
+      {
+        "page": 1,
+        "structured_tables": 2,
+        "native_chars": 2117,
+        "elapsed_seconds": 16.23
+      },
+      {
+        "page": 2,
+        "structured_tables": 2,
+        "native_chars": 3474,
+        "elapsed_seconds": 19.01
+      },
+      {
+        "page": 100,
+        "structured_tables": 4,
+        "native_chars": 1922,
+        "elapsed_seconds": 19.33
+      },
+      {
+        "page": 1000,
+        "structured_tables": 3,
+        "native_chars": 1754,
+        "elapsed_seconds": 16.85
+      },
+      {
+        "page": 8732,
+        "structured_tables": 4,
+        "native_chars": 1404,
+        "elapsed_seconds": 16.94
+      }
+    ],
+    "streaming_prefix_batch_scope": "original native page iterator, no table injection for this timing",
+    "prefix_page_counts": [
+      8,
+      16,
+      24
+    ],
+    "cumulative_seconds": [
+      16.21,
+      17.33,
+      18.28
+    ]
+  }
+}

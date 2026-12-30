@@ -66,7 +66,7 @@ logger = get_logger("epod.s3_crawler")
 _tls = threading.local()
 
 
-def _make_session() -> "boto3.Session":
+def _make_session(settings=None) -> "boto3.Session":
     """
     Build a boto3 Session using the same priority order as the working
     rimdocs_s3_extracts project:
@@ -81,19 +81,22 @@ def _make_session() -> "boto3.Session":
             "boto3 is required for S3 mode.  Install it: pip install boto3"
         )
 
-    session_kwargs: dict = {"region_name": S3_REGION}
-    if S3_PROFILE:
-        session_kwargs["profile_name"] = S3_PROFILE
-    elif S3_ACCESS_KEY_ID:
-        session_kwargs["aws_access_key_id"]     = S3_ACCESS_KEY_ID
-        session_kwargs["aws_secret_access_key"] = S3_SECRET_ACCESS_KEY
-        if S3_SESSION_TOKEN:
-            session_kwargs["aws_session_token"] = S3_SESSION_TOKEN
+    aws=settings["aws"] if settings is not None else {
+        "region":S3_REGION,"profile":S3_PROFILE,"access_key_id":S3_ACCESS_KEY_ID,
+        "secret_access_key":S3_SECRET_ACCESS_KEY,"session_token":S3_SESSION_TOKEN}
+    session_kwargs: dict = {"region_name": aws["region"]}
+    if aws["profile"]:
+        session_kwargs["profile_name"] = aws["profile"]
+    elif aws["access_key_id"]:
+        session_kwargs["aws_access_key_id"] = aws["access_key_id"]
+        session_kwargs["aws_secret_access_key"] = aws["secret_access_key"]
+        if aws["session_token"]:
+            session_kwargs["aws_session_token"] = aws["session_token"]
 
     return boto3.Session(**session_kwargs)
 
 
-def _make_client(session: "boto3.Session"):
+def _make_client(session: "boto3.Session", settings=None):
     """
     Create an S3 client from a Session, mirroring the working project:
       - adaptive retry (10 attempts)
@@ -103,9 +106,22 @@ def _make_client(session: "boto3.Session"):
     client_kwargs: dict = {
         "config": BotoConfig(retries={"max_attempts": 10, "mode": "adaptive"})
     }
-    if S3_ENDPOINT_URL:
-        client_kwargs["endpoint_url"] = S3_ENDPOINT_URL
+    endpoint=S3_ENDPOINT_URL
+    if settings is not None:
+        endpoint=settings["aws"]["endpoint_url"]
+        client_kwargs["config"]=BotoConfig(
+            retries={"total_max_attempts":settings["request_attempts"],"mode":settings["retry_mode"]},
+            connect_timeout=settings["connect_timeout_seconds"],
+            read_timeout=settings["read_timeout_seconds"],
+            max_pool_connections=settings["download_workers"]+1)
+    if endpoint:
+        client_kwargs["endpoint_url"] = endpoint
     return session.client("s3", **client_kwargs)
+
+
+def make_source_client(settings):
+    """Construct once before starting threads; never share Session across threads."""
+    return _make_client(_make_session(settings),settings)
 
 
 def _thread_client():
