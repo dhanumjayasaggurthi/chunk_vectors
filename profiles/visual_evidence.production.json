@@ -8,6 +8,7 @@
     "capture_vectors": true,
     "capture_figures": true,
     "max_pixels": 40000000,
-    "max_png_bytes": 100000000
+    "max_png_bytes": 100000000,
+    "strict_decode_guard": true
   }
 }

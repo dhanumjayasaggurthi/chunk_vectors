@@ -82,6 +82,7 @@ def load_profile(path: str | None, overrides: list[str] | None = None) -> dict |
             "chunking.page_join_edge_fraction",
             "chunking.small_chunk_max_pages", "chunking.small_chunk_max_tables",
             "chunking.ocr_context_mode", "chunking.ocr_native_reconciliation", "chunking.table_storage_mode",
+            "chunking.strict_prose_grouping", "chunking.docx_table_mode",
             "chunking.whole_table_max_bytes", "existing_chunks.exclude_note_value",
             "embedding.enabled", "embedding.batch_size",
             "embedding.dimensions", "embedding.deployment", "embedding.model",
@@ -144,7 +145,7 @@ def validate_profile(profile: dict) -> None:
                      "small_chunk_max_pages", "small_chunk_max_tables", "ocr_context_mode", "ocr_native_reconciliation",
                      "table_storage_mode", "whole_table_max_bytes", "table_caption_pattern",
                      "table_continued_pattern", "table_max_header_rows", "table_text_dedup_mode", "table_text_dedup_tolerance_pt",
-                     "prose_policy", "default_section_title", "printed_toc", "table_grid_projection", "table_note_publication", "paragraph_layout", "open_sided_projection"},
+                     "prose_policy", "strict_prose_grouping", "docx_table_mode", "default_section_title", "printed_toc", "table_grid_projection", "table_note_publication", "paragraph_layout", "open_sided_projection"},
         "embedding": {"enabled", "reuse_existing", "batch_size",
                       "dimensions", "deployment", "model", "progress_every_batches",
                       "batch_tokens", "rpm", "tpm", "max_attempts",
@@ -211,10 +212,14 @@ def validate_profile(profile: dict) -> None:
             raise ValueError("Outline native/OCR reconciliation requires semantic_v2, "
                              "preserve_defer vector_outline_ocr and uncoalesced word OCR")
     ocr_context=chunking.get("ocr_context_mode","regions")
-    if ocr_context not in ("regions","page_regions_v1"):
+    if ocr_context not in ("regions","page_regions_v1","provider_lines_v1"):
         raise ValueError("Invalid chunking.ocr_context_mode")
-    if ocr_context=="page_regions_v1" and mode!="semantic_v2":
+    if ocr_context in ("page_regions_v1","provider_lines_v1") and mode!="semantic_v2":
         raise ValueError("OCR context packing requires semantic_v2")
+    if ocr_context=="provider_lines_v1" and (
+            profile.get("deferred_ocr",{}).get("bbox_detail","word")!="word"
+            or "ocr_native_reconciliation" in chunking):
+        raise ValueError("Provider-line OCR requires preserved word geometry and raw transcription")
     continuation=chunking.get("table_continuation","none")
     row_mode=chunking.get("table_row_mode","legacy")
     if continuation not in {"none","conservative","captioned_multirow_v1"}:
@@ -332,6 +337,14 @@ def validate_profile(profile: dict) -> None:
                 raise ValueError("Invalid output table identifier")
     storage=chunking.get("table_storage_mode","row_chunks")
     prose=chunking.get("prose_policy","legacy")
+    if "strict_prose_grouping" in chunking and (
+            chunking["strict_prose_grouping"]!="bounded_paragraphs_v1"
+            or prose!="strict_section_v1"):
+        raise ValueError("Bounded paragraph grouping requires strict_section_v1")
+    if "docx_table_mode" in chunking and (
+            chunking["docx_table_mode"]!="logical_cells_v1" or storage!="whole_v1"
+            or mode!="semantic_v2"):
+        raise ValueError("DOCX logical-cell mode requires semantic_v2 whole PDF tables")
     if prose not in ("legacy","strict_section_v1"):
         raise ValueError("Invalid chunking.prose_policy")
     if prose=="strict_section_v1":

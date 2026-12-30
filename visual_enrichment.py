@@ -674,6 +674,12 @@ def execute_with_targeted_recovery(root,prepared,config,cfg,quota,locks,*,sessio
         # the rejected response as evidence.
         if safe_failure_code(exc)!="VISUAL_NUMERIC_OBSERVATION":
             raise
+    except ValueError as exc:
+        # A length-limited structured response may fit the existing bounded
+        # enum recovery schema. Never retry a refusal or content filter as
+        # a way to bypass it, and never accept the partial response.
+        if safe_failure_code(exc)!="VISUAL_RESPONSE_TOKEN_LIMIT":
+            raise
     if metrics is not None:
         metrics["targeted_recovery_transitions"]=metrics.get("targeted_recovery_transitions",0)+1
     # One additional call only. Empty, numeric or otherwise invalid prose
@@ -695,6 +701,15 @@ def safe_failure_code(exc):
     known = {
         "Configured model/deployment differs from requested enrichment identity": "MODEL_DEPLOYMENT_MISMATCH",
         "Incomplete or refused structured visual response": "VISUAL_RESPONSE_INCOMPLETE_OR_REFUSED",
+        "Structured visual response refused": "VISUAL_RESPONSE_REFUSED",
+        "Structured visual response reached token limit": "VISUAL_RESPONSE_TOKEN_LIMIT",
+        "Whole-table mode is not yet qualified for DOCX logical blocks": "DOCX_WHOLE_TABLE_UNQUALIFIED",
+        "DOCX publication requires nullable physical page columns": "DOCX_PHYSICAL_PAGE_COLUMNS_NOT_NULLABLE",
+        "DOCX yielded no eligible logical text chunks": "DOCX_NO_ELIGIBLE_TEXT",
+        "DOCX evidence identity mismatch": "DOCX_EVIDENCE_IDENTITY_MISMATCH",
+        "DOCX receipt source version mismatch": "DOCX_SOURCE_VERSION_MISMATCH",
+        "DOCX source binding mismatch": "DOCX_SOURCE_BINDING_MISMATCH",
+        "DOCX publication reconciliation failed": "DOCX_PUBLICATION_RECONCILIATION_FAILED",
         "Numeric observation prohibited; retain source quote separately": "VISUAL_NUMERIC_OBSERVATION",
         "Caption quote not found in source candidate": "VISUAL_CAPTION_MISMATCH",
         "Caption quote must be empty in bounded primary mode": "VISUAL_CAPTION_NOT_EMPTY",

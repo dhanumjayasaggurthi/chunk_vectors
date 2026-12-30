@@ -7,7 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import deferred_ocr as ocr
 
@@ -53,6 +53,31 @@ def make_pdf(where):
 
 
 class DeferredOcrUnitTests(unittest.TestCase):
+    def test_provider_lines_retrieval_retains_geometry_without_changing_legacy_rows(self):
+        p=profile()
+        p["chunking"]={"ocr_context_mode":"provider_lines_v1"}
+        cfg=ocr.settings(p)
+        cfg["bbox_detail"]="word"
+        region=[{"text":"Example","bbox":[1,2,3,4],"confidence":0.9}]
+        row=("asset",1,"image",[0,0,10,10],"TEXT_READY","Example",0.9,"en",None)
+        conn=MagicMock()
+        cur=conn.cursor.return_value.__enter__.return_value
+        cur.fetchall.return_value=[row+(region,)]
+        with patch("db.get_conn",return_value=conn),patch.object(ocr,"settings",return_value=cfg):
+            parts,visual=ocr.retrieval_results(p,"doc","source",1)
+            self.assertIn("j.ocr_regions",cur.execute.call_args.args[0])
+            self.assertEqual(parts[0]["text"],"Example")
+            self.assertEqual(parts[0]["provenance"]["ocr_word_regions"],region)
+            self.assertFalse(parts[0]["provenance"]["source_facts_verified"])
+            self.assertEqual(visual,[])
+            p["chunking"]={}
+            cur.fetchall.return_value=[row]
+            legacy,_=ocr.retrieval_results(p,"doc","source",1)
+            self.assertNotIn("j.ocr_regions",cur.execute.call_args.args[0])
+            self.assertNotIn("ocr_word_regions",legacy[0]["provenance"])
+        conn.rollback.assert_called()
+        conn.close.assert_called()
+
     def test_shared_scope_concurrent_documents_preserve_global_claim_budget(self):
         from collections import Counter
         from concurrent.futures import ThreadPoolExecutor

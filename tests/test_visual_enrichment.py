@@ -610,8 +610,13 @@ class VisualEnrichmentTests(unittest.TestCase):
             self.assertNotIn("temperature",body)
             self.assertTrue(body["response_format"]["json_schema"]["strict"])
             response.json.return_value["choices"][0]["finish_reason"]="length"
-            with self.assertRaisesRegex(ValueError,"Incomplete"):
+            with self.assertRaisesRegex(ValueError,"token limit"):
                 call_visual_structured([],RESPONSE_SCHEMA,**kw)
+            for reason in ("content_filter", "stop"):
+                response.json.return_value["choices"][0].update(
+                    finish_reason=reason, message={"content":"{}", "refusal":"provider refusal"})
+                with self.assertRaisesRegex(ValueError,"refused"):
+                    call_visual_structured([],RESPONSE_SCHEMA,**kw)
             with self.assertRaisesRegex(ValueError,"differs"):
                 call_visual_structured([],RESPONSE_SCHEMA,**{**kw,"model":"different"})
 

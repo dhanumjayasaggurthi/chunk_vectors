@@ -14,12 +14,13 @@ chunk_table = regulatory_chunks
 folder = regulatory
 connect_timeout_seconds = 10
 pool_enabled = true
-pool_min_connections = 1
+pool_min_connections = 2
 ; Six native processes normally lease <=2 connections each; materializer threads share this pool.
-pool_max_connections = 12
+pool_max_connections = 32
 pool_acquire_timeout_seconds = 30
 
 [DEPLOYMENT]
+native_only = false
 # Automatic native CPU/memory capacity planning; false restores fixed batch settings.
 auto_tune = true
 auto_worker_cap = 32
@@ -35,7 +36,7 @@ preflight_sample_files = 3
 preflight_min_free_gib = 50
 preflight_statement_timeout_ms = 15000
 ; Bounded document-stage overlap, independent of per-feature workers (1..8).
-finish_workers = 4
+finish_workers = 8
 shard_count = 1
 shard_index = 0
 retain_failed_evidence = true
@@ -45,13 +46,13 @@ shared_visual_runtime = false
 ; Share OCR readers and leased network slots across documents, after qualification.
 shared_ocr_runtime = false
 ; Separate full-document materialization admission; qualify memory and pool before increasing.
-finish_materialize_workers = 1
+finish_materialize_workers = 4
 ; Opt-in qualification on isolated native/chunk tables. Changes native extraction identity.
 native_table_prepass = false
 ; Separate source-linked physical lines, not logical rows. Isolated qualification only.
 native_open_grid_body = false
 materialize_workers = 4
-materialize_max_docs = 10000
+materialize_max_docs = 100000
 ocr_max_docs = 1000
 ocr_max_jobs = 10000
 ; Maximum idle OCR retry wait; does not cap productive claim batches.
@@ -110,6 +111,13 @@ api_version = REPLACE_WITH_API_VERSION
 deployment = REPLACE_WITH_DEPLOYMENT
 model = REPLACE_WITH_MODEL
 
+[AZURE_OPENAI_GPT5]
+api_base = https://REPLACE_WITH_APPROVED_ENDPOINT
+api_key = REPLACE_WITH_KEY
+api_version = 2025-04-01-preview
+deployment = gpt-5
+model = gpt-5
+
 [AZURE_OPENAI_EMBEDDING]
 api_base = https://REPLACE_WITH_APPROVED_ENDPOINT
 api_key = REPLACE_WITH_KEY
@@ -123,8 +131,11 @@ dimensions = 1536
 source_type = postgres
 ; Recursive PDF/DOCX production root; DEPLOYMENT.source_root is an optional override.
 docs_root = /data/ingest/input/server01
+supported_extensions = .pdf,.docx
+log_dir = logs
 
 [PIPELINE]
+text_contract = multilingual_v1
 ; Translation false stages PDF text for later translate --apply; requires embeddings false.
 ; Translation true publishes English inline or permits standalone translate.
 ; Automatic embeddings are independent; see README for embed --watch 15.
@@ -154,9 +165,9 @@ secret_access_key =
 session_token =
 temp_dir = /data/ingest/downloads
 temp_max_bytes = 53687091200
-download_chunk_bytes = 8388608
+download_chunk_bytes = 4194304
 ; Remote GET threads share native admission and byte reservations.
-download_workers = 4
+download_workers = 16
 list_page_size = 1000
 connect_timeout_seconds = 10
 read_timeout_seconds = 300
@@ -164,7 +175,7 @@ request_attempts = 10
 retry_mode = adaptive
 download_attempts = 3
 download_backoff_seconds = 1
-admission_timeout_seconds = 600
+admission_timeout_seconds = 7200
 
 [POSTGRES_SOURCE]
 ; Required: use the actual existing source relation and column. No view required.
@@ -174,6 +185,6 @@ path_column = REPLACE_WITH_S3_PATH_COLUMN
 ; Optional for full object paths. Leave blank when no reliable filename column exists.
 filename_column =
 ; uri = s3://bucket/key; bucket_key = /bucket/key or bucket/key; prefix = s3://bucket/prefix + filename.
-path_mode = uri
+path_mode = bucket_key
 row_id_column =
-fetch_size = 1000
+fetch_size = 2000

@@ -1,9 +1,20 @@
 # Project continuity and qualification checkpoint
 
-**Last updated:** 2026-12-21 (America/New_York)  
+**Last updated:** 2026-12-30 (America/New_York)  
 **Status:** IN PROGRESS — NOT RELEASE QUALIFIED. No production deployment or merge authorized by this checkpoint.
 
 This document is the resumption entry point for future sessions. It is a dated snapshot of evidence, not a substitute for checking the live PR and current code. For design/contracts read [ARCHITECTURE.md](ARCHITECTURE.md); for commands and recovery read [OPERATIONS.md](OPERATIONS.md); for fidelity/release criteria read [PRODUCTION_QUALIFICATION.md](PRODUCTION_QUALIFICATION.md); for operator-observed quota ceilings read [GCP_QUOTAS.md](GCP_QUOTAS.md). Update this checkpoint at the end of each work session.
+
+## Production chunk/OCR/DOCX quality candidate — 2026-12-30
+
+**GO for isolated, authorized qualification only; NO-GO for unreviewed production migration or embedding.** Base `de78bf593dd2e9cec988d65d7b4f27159812c1fe` (qualification branch after PR #11). Opt-in semantic fingerprint changes: `bounded_paragraphs_v1`, `provider_lines_v1`, `logical_cells_v1`. Leave existing destination/profile untouched. Source PDFs and OOXML remain immutable. No live database, external-provider, credential, quota or production writes.
+
+Actual local evidence (PyMuPDF 1.28.2):
+- BALATON original 145 pages, SHA-256 `3f05089d21bbb632d07c43f24b42182132b3feec555748d2d2738959d9ba933d`: old strict grouping 709 chunks, 550 below soft 120 tokens, median 29; production-candidate 290 chunks, 127 below soft minimum, median 144. 145/145 exact native nonspace glyph multisets, 264,704 glyphs, 17 physical grids, zero non-parity grids or structural errors, zero above-budget embedding-eligible chunks; existing source-ownership, heading, paragraph and note oracles pass. Candidate native preview 19.847 s, not end-to-end throughput.
+- FDA BMER original 116 pages, SHA-256 `dd9210a1881045f0d8ee4a09b31b7d048d9ca156ee76da5b9165b1b7d4431b19`: candidate preview 213 chunks, 68 below soft minimum, median 210, 53 physical grids, zero structural errors, one above-budget retained source paragraph. 10.167 s native-only diagnostic; no independent table/glyph or semantic qualification.
+- NIH protocol DOCX original SHA-256 `1bce49d7958dbe241d9479b1278e46e78372944fe9d254deb226e2e3cec70de2`: 352 logical chunks, 139,258/139,258 eligible non-whitespace characters, 7 grids/125 rows/547 cells retained in native evidence, zero structural errors. 306 short chunks (mostly logical-cell/structure boundaries); 168 review-withheld blocks/9,754 characters. Logical tables explicitly review-required; no claim of whole-table projection or physical page numbers. Isolated LibreOffice render: 66 pages; source unchanged; 24,637 eligible logical token occurrences vs 27,385 rendered, 6 logical occurrences absent and 2,754 extra rendered occurrences (different scopes/repetition; diagnostic, not measured conversion error). No verified equivalence; do not auto-dispose original or promote derivative as complete.
+- Local Tesseract 5.5.0 word-box diagnostic on rendered BALATON pages 132–145: 2,433 recognized words; 23 projection parts, exact raw transcription projection (includes oversized-line stress), geometry when aligned. Actual provider accuracy, logical OCR cells and reading order remain unverified; this is not a Google Vision production call.
+- Focused isolated tests: semantic 37, OCR packing 10, reuse 10 (1 DB skip), visual 12, deferred OCR 26 (7 DB skips), all passing. 49/50 module invocations pass in fresh interpreters after correcting module search path; launcher integration blocked by absent /usr/bin/time in sandbox. Single-process test discovery is contaminated by legacy test config stubs; database/provider integrations remain unqualified. Configuration resolution passes with explicit storage authorization and auto-tune disabled in sandbox (unavailable unified cgroup mount). Production hosts must validate actual capacity and preflight. No release-qualified throughput claim. Existing public/legacy profiles and evidence retained for regression/reproducibility.
 
 ## Latest verified checkpoint — isolated actual capture, native/OCR reconciliation and CFR source-bound projection (2026-12-21)
 

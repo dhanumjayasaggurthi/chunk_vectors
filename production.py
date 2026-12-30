@@ -751,7 +751,10 @@ def finish_captured(d,receipt,*,records=None,admit=None,published=None,completed
                     result=run_one(doc,q,names,enrichment=parts,expected_source_hash=row["source_sha256"],translator=translator,defer_translation=deferred,**source_kw)
             log.info("finish doc=%s stage=%s status=%s total_elapsed=%.2fs",
                      doc[:12],stage,result["status"],time.monotonic()-started)
-            if completed is not None and row["format"]=="docx" and (row.get("unresolved_entries") or row.get("asset_parts") or row.get("chart_parts") or result.get("withheld_review_blocks")):
+            if completed is not None and row["format"]=="docx" and (row.get("unresolved_entries") or row.get("asset_parts") or row.get("chart_parts") or result.get("withheld_review_blocks") or result.get("docx_table_review_required")):
+                if result.get("docx_table_review_required"):
+                    row.update(failure_stage="docx_table_projection",
+                               failure_code="DOCX_LOGICAL_TABLE_REVIEW_REQUIRED")
                 return "REVIEW_REQUIRED"
             if published is not None and result["status"] in ("SUCCESS","SKIPPED"):
                 published(doc)

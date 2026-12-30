@@ -280,6 +280,21 @@ class SemanticChunkV2Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             chunk_semantic_v2(document(paragraphs),dict(policy,overlap_tokens=1))
 
+    def test_bounded_strict_prose_keeps_paragraphs_and_boundaries(self):
+        from semantic_chunking_v2 import Unit, _strict_groups
+        units=[Unit("aaaa",1,1,("A",),"text"),
+               Unit("bbbb",1,1,("A",),"text"),
+               Unit("cc",1,1,("A",),"text"),
+               Unit("long paragraph",1,1,("A",),"text"),
+               Unit("tail",1,1,("A",),"text"),
+               Unit("",1,1,("A",),"table_boundary"),
+               Unit("after",1,1,("A",),"text"),
+               Unit("heading",2,2,("B",),"text",section_boundary=True)]
+        groups=list(_strict_groups(units,10,len,bounded_paragraphs=True))
+        self.assertEqual([[x.text for x in g] for g in groups],
+            [["aaaa","bbbb"],["cc"],["long paragraph"],["tail"],["after"],["heading"]])
+        self.assertEqual([u for g in groups for u in g],[u for u in units if u.text])
+
     def test_strict_prose_table_gap_and_heading_are_boundaries(self):
         from semantic_chunking_v2 import Unit, _strict_groups
         units=[Unit("first",1,1,("A",),"text"),
